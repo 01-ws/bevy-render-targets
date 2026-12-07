@@ -1,0 +1,15 @@
+# Read by the launcher. See crates/bevy_render_launcher/README.md.
+title = "Bistro"
+game = "bistro_demo"
+backends = ["vulkan", "dx12", "metal"]
+preferred_backend = "vulkan"
+
+[notes]
+vulkan = "The default. FSR 1, FSR 3.1 and Solari; XeSS and DLSS when their runtime DLLs are next to the game."
+metal = "The only choice on a Mac. MetalFX and FSR 1."
+dx12 = "Adds FSR 4 when its runtime DLLs are next to the game."
+
+[[modes]]
+label = "Benchmark"
+args = ["--benchmark"]
+hint = "Flies the camera tour once and shows the frame rate."

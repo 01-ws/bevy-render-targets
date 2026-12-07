@@ -1,0 +1,243 @@
+# Local patches to dependencies
+
+The workspace `Cargo.toml` replaces these crates through `[patch.crates-io]`.
+Each one is a copy of the published crate with the changes listed here, marked
+`CORTAO patch` in the source. To drop the patch, delete both folders and their
+`[patch.crates-io]` lines.
+
+## `wgpu-hal` 30.0.2: core Vulkan features for XeSS
+
+XeSS on Vulkan asks for `shaderStorageImageWriteWithoutFormat`, a Vulkan 1.0
+feature. Bevy's `raw_vulkan_init` device callback can add extensions and
+feature structs to the chain, but wgpu builds `pEnabledFeatures` from its own
+private `PhysicalDeviceFeatures::core`, so a callback could not switch a core
+feature on.
+
+- Added `PhysicalDeviceFeatures::core_mut()` in `src/vulkan/adapter.rs`.
+  `crates/bevy_upscalers/src/xess/vulkan.rs` ORs XeSS's core features into it.
+
+Without XeSS this part has no effect.
+
+## `wgpu-hal` 30.0.2: DX12 command allocators and lists
+
+### What was wrong
+
+FSR 3.1 frame generation lost the device on AMD's DX12 driver within 6-10 s
+(`DXGI_ERROR_DEVICE_RESET`; DRED blamed another context and showed none of
+ours in flight). The D3D12 debug layer reported "Kernel memory failure"
+(message 834) at the loss, with ~20,000 live command lists at exit.
+
+- wgpu-core opens a D3D12 command list for every pass, plus one for the
+  barriers before it, and pools its command encoders (95 here).
+- Upstream keeps each encoder's closed lists and its allocator for reuse. An
+  allocator never shrinks: it keeps the memory of the biggest command buffer
+  it recorded, and each closed list holds on to the allocator it last used.
+- Frame generation records ~145 passes (~300 lists) into one encoder a frame.
+  Over a few seconds every pooled encoder hosted it once, so every pooled
+  allocator grew to its size. On AMD that memory is the driver's kernel
+  memory; it ran out and Windows reset the GPU.
+
+Intel's DX12 driver was not affected. Vulkan has the same problem with
+Intel's driver; see the next section.
+
+### What changed (`src/dx12/command.rs`, `mod.rs`, `device.rs`)
+
+`CommandPools`, shared by a device's encoders:
+
+- Closed lists go to one pool per device (at most 1,024 idle) instead of one
+  per encoder; a list is not tied to an allocator (`Reset` takes one). Live
+  lists fell from ~20,000 to the number in flight.
+- A recording that goes past 64 lists (`MAX_LISTS_PER_ALLOCATOR`) continues
+  on one of a few big allocators kept in the pool, and returns it on reset.
+  The pooled encoders' own allocators stay small, and nothing is created per
+  frame.
+
+A first version replaced a big recording's allocator with a new one on every
+reset. It fixed AMD but cost Intel's driver ~40% with frame generation on
+(6.1/6.6 against 10.4/10.5 FPS), so allocators are now reused.
+
+### Effect
+
+FSR 3.1 Quality + frame generation x2, 1920x1200, DX12 (dev build, debug
+layer off):
+
+| GPU | Before | After |
+| --- | --- | --- |
+| RX 6850M XT, still camera | device lost after 6-10 s | 38.4 FPS rendered, 90 s clean |
+| RX 6850M XT, tour | device lost | 43.7 FPS rendered |
+| Iris Xe, still camera | 10.4/10.5 FPS, p99 254 ms | 11.0/11.2 FPS, p99 148 ms |
+
+Kernel non-paged pool stays flat. Without frame generation nothing changes
+(RX 6850M XT 70.8-74.8 FPS either way, run-to-run noise). The shared list pool
+alone (allocators kept per encoder) still lost the device after 6 s.
+
+## `wgpu-hal` 30.0.2: DX12 upload buffers on the Iris Xe
+
+### What was wrong
+
+wgpu turns suballocation off on DX12 for adapters named "Iris(R) Xe"
+(`suballocation_supported`, wgpu issue 3552: wrong texture contents with
+placed resources on that driver). Every buffer is then a committed resource,
+and the driver takes close to 0.1 ms to create one and as long to release it.
+
+wgpu-core makes a staging buffer for every `Queue::write_buffer` and
+`write_texture` and destroys it when its submission has finished. Bevy writes
+about 500 buffers a frame in the Bistro scene. A trace of the Iris Xe on DX12
+(1920x1200, 4 s, about 50 frames):
+
+| Span | Calls | Total | Per frame |
+| --- | ---: | ---: | ---: |
+| `StagingBuffer::new` | 25,015 | 2176 ms | 43.5 ms |
+| `drop command buffer trackers` (releases them) | | 1311 ms | 26 ms |
+
+### What changed (`src/dx12/suballocation.rs`)
+
+- `UploadPool`: without suballocation, a buffer created with
+  `MemoryFlags::TRANSIENT` that the CPU writes (wgpu-core's staging buffers,
+  and nothing else) is taken from a pool and goes back to it when freed.
+  Sizes are rounded up to a power of two from 64 KiB (what a committed buffer
+  takes anyway) to 16 MiB; larger ones are not pooled.
+- A class keeps at most 64 MiB idle, and a buffer nobody asked for in 5 s is
+  released, 64 a class every half second, so a loading burst is given back.
+- Reuse is safe as it is: wgpu-core writes all of a staging buffer before
+  using it (and zeroes the ones it needs zeroed), and frees it only after the
+  GPU has finished the submission. Buffers always decay to the common state.
+- Adapters with suballocation (everything but the Iris Xe) do not take this
+  path.
+
+### Effect
+
+Iris Xe, DX12, 1920x1200, no upscaler, Courtyard camera (dev build without
+validation):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Recording | 34.2 ms | 6.5 ms |
+| `queue.submit` | 21.7 ms | 5.5 ms |
+| Present call | 6.4 ms | 0.5 ms |
+| Frame times | 66 / 40 / 93 ms repeating | p50 65.5, p99 72.3 ms |
+| FPS | 14.9 | 15.8 |
+
+The frame rate moved little because the GPU was the limit once the CPU was
+out of the way (51.8 ms of GPU work a frame). The demo's direct drawing on
+Intel DX12 takes that to 21.1 FPS (`docs/bistro.md`, "Direct drawing on Intel
+DX12"). The RX 6850M XT does not take this path and is unchanged on DX12
+(69.4 against 68.7 FPS).
+
+## `wgpu-hal` 30.0.2: Vulkan command pools
+
+### What was wrong
+
+FSR 3.1 frame generation lost the device on Intel's Vulkan driver (Iris Xe)
+5-10 s in, with "Out of memory". The cause is the same as on DX12: wgpu-core
+records a command buffer per pass, and each pooled encoder kept every command
+buffer it ever allocated, along with the memory behind it (its pool is reset
+without `RELEASE_RESOURCES`). After the ~300-buffer frame-generation recording
+had passed through every pooled encoder, the driver ran out. AMD's Vulkan
+driver was not affected.
+
+### What changed (`src/vulkan/command.rs`, `mod.rs`, `device.rs`, `adapter.rs`)
+
+- A recording that goes past 64 command buffers (`MAX_KEPT_COMMAND_BUFFERS`)
+  continues on a `BigCommandPool`. The device keeps these few pools and lends
+  one to an encoder until its reset. The encoders' own pools stay small.
+- On reset, the big pool takes back what it lent and returns to the device.
+  The device destroys the pools when it is dropped.
+
+A first version freed every command buffer past 64 on reset and released the
+pool's memory. It fixed Intel but cost the RX 6850M XT a quarter of its frame
+rate with frame generation on (43.0-44.7 against 59.7 FPS), so pools are now
+reused.
+
+### Effect
+
+FSR 3.1 Quality + frame generation x2, 1920x1200, Vulkan, still camera (dev
+build):
+
+| GPU | Before | After |
+| --- | --- | --- |
+| Iris Xe | device lost after 5-10 s | 13.2 FPS rendered, 60 s clean |
+| RX 6850M XT | 59.7 FPS rendered | 59.2 FPS rendered (v-sync bound) |
+
+## `wgpu-hal` 30.0.2: Vulkan swapchain after a device loss
+
+After a device loss, dropping a surface panicked in `release_resources`
+("Trying to destroy a SwapchainAcquireSemaphore that is still in use by a
+SurfaceTexture"). wgpu-core keeps a texture that was acquired before the loss:
+neither presenting nor discarding it gets past its device check
+(`present.rs`), and the surface is then dropped with it. wgpu releases such a
+texture only while a thread is already panicking (wgpu issue 8243).
+
+- `src/vulkan/swapchain/native.rs`: a semaphore that a surface texture still
+  holds is left alone, with a warning, instead of the `expect`. It goes with
+  the lost device.
+
+Reproduced by destroying the device between acquiring and presenting on the
+frame-generation thread (RX 6850M XT, Vulkan): the thread panicked before, and
+the app now quits for the loss with nothing else in the log.
+
+## `bevy_render` and `bevy_render_macros` 0.20.1: bindless materials on DX12
+
+### What was wrong
+
+Bevy uses bindless materials only when the device can bind
+`(textures + samplers) × slab size` samplers in one shader stage. The
+`AsBindGroup` derive counts both textures and samplers.
+
+- Upstream's slab size is 2048 everywhere except Apple platforms (64).
+- D3D12's shader-visible sampler heap holds 2048
+  (`D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE`).
+- `StandardMaterial` counts 12 such bindings, and 18 with
+  `pbr_transmission_textures`, which the Bistro demo enables. All of Bevy's
+  texture features together bring it to 30.
+
+So bindless was off on every DX12 device. Every material became its own bind
+group and its own batch.
+
+### What it cost
+
+Bistro on DX12 made about 2,750 `Queue::write_buffer` calls and about 1,900
+`Device::create_bind_group` calls per frame. Each write creates a staging
+buffer, which takes about 7.5 µs on DX12. Vulkan, with bindless, made about
+115 writes and 130 bind-group creations.
+
+### What changed
+
+- `bevy_render`: `auto_bindless_slab_resource_limit()`, which
+  `BindlessSlabResourceLimit::Auto` resolves to. `RenderDevice::new` sets it
+  to the largest power of two that leaves room for 32 bindings, capped at
+  upstream's constant. That is 64 on DX12 and 2048 (unchanged) on Vulkan.
+- `bevy_render_macros`: the derive calls that function instead of reading
+  the constant `AUTO_BINDLESS_SLAB_RESOURCE_LIMIT`.
+
+### Effect
+
+1920x1200, AO and upscaler off, full scene:
+
+| GPU | Backend | Before | After |
+| --- | --- | ---: | ---: |
+| RX 6850M XT | DX12 | 35 FPS | 70 FPS |
+| RX 6850M XT | Vulkan | 75 FPS | 75 FPS |
+| Iris Xe | DX12 | 4.7 FPS | 15.9 FPS |
+| Iris Xe | Vulkan | 21 FPS | 21 FPS |
+
+A fixed slab of 64 on every backend also worked, but cost Vulkan about 5%,
+hence the per-device value.
+
+Found with the Bistro demo's `trace` feature (see `docs/bistro.md`, "Benchmark
+mode"). Details in `docs/perf-baseline-2026-12-05.md`. The process has one
+value: an app that opens devices with different sampler limits gets the one
+from the last `RenderDevice` created.
+
+## `bevy_render` 0.20.1: screenshots of windows presented elsewhere
+
+Frame generation (`bevy_upscalers`, `present/mod.rs`) takes a window's
+surface away from Bevy and presents it from a thread of its own. Bevy keeps
+rendering to the view the window's `ExtractedWindow` names. Screenshots,
+however, looked the window up by its `SurfaceData`. With frame generation on,
+both F12 and the bench's screenshot skipped the window ("Unknown window for
+screenshot").
+
+- `prepare_screenshots` (`src/view/window/screenshot.rs`) now uses the
+  window's own size and `swap_chain_texture_view_format` when it has no
+  `SurfaceData`. Windows with a surface are handled as before.

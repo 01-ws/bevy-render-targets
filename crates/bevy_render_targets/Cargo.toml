@@ -1,0 +1,38 @@
+[package]
+name = "bevy_render_targets"
+version = "0.1.0"
+edition = "2021"
+description = "Just-in-time renderer targets and integrations for Bevy: AO techniques, ambient-only AO, temporal upscaling, and vendor SDKs."
+license = "MIT"
+
+[dependencies]
+bevy = "0.20.1"
+bevy_cortao = { path = "../.." }
+bevy_upscalers = { path = "../bevy_upscalers", optional = true, default-features = false, features = ["fsr", "ui"] }
+
+[features]
+default = []
+# FSR 3.1 + (optionally) DLSS through our own upscaler crate.
+upscaling = ["dep:bevy_upscalers"]
+# Statically linked DXC, so FSR's subgroup shaders compile on DX12 (FXC
+# cannot). This is vendor-neutral and does not download an NVIDIA SDK.
+dxc = ["bevy/statically-linked-dxc"]
+# AMD FSR Upscaling 4.x through AMD's signed DX12 runtime (FSR SDK 2.4).
+fsr4 = ["upscaling", "bevy_upscalers/fsr4"]
+# Intel XeSS through Intel's signed DX12 runtime.
+xess = ["upscaling", "bevy_upscalers/xess"]
+# Convenience feature that also enables NVIDIA DLSS and downloads the SDK at build time.
+dlss = ["upscaling", "bevy_upscalers/dlss", "bevy_upscalers/auto-install"]
+# Solari, Bevy's raytraced lighting (`bevy_solari`). No vendor SDK; needs a
+# GPU and graphics API with ray queries at run time.
+solari = ["bevy/bevy_solari"]
+# One bundle with every implemented toggle.
+full = ["dlss", "dxc", "fsr4", "xess", "solari"]
+
+[dev-dependencies]
+# Shader syntax/type validation without creating a GPU device.
+naga = { version = "30", features = ["wgsl-in"] }
+
+[[example]]
+name = "renderer_lab"
+path = "examples/renderer_lab.rs"

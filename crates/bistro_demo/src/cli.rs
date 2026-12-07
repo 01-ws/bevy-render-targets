@@ -1,0 +1,327 @@
+//! Startup options for the Bistro demo.
+//!
+//! Only settings that cannot be changed live are CLI arguments. AO, upscaling,
+//! lighting, camera and path settings are controlled by the in-app settings
+//! panel. The `BISTRO_*` environment variables remain available for automated
+//! startup overrides.
+//!
+//! ```text
+//! cargo run -p bistro_demo --release -- --backend dx12 --width 1280 --height 720
+//! ```
+
+use std::path::Path;
+
+use bevy::prelude::Resource;
+use bevy_render_targets::{
+    AoTechnique, LightingTechnique, RenderTargetPolicy, UpscalerQuality, UpscalerTechnique,
+};
+
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Cli {
+    width: Option<u32>,
+    height: Option<u32>,
+    backend: Option<String>,
+    fake_gi: Option<bool>,
+    flat_materials: Option<bool>,
+    normals: Option<bool>,
+    benchmark: bool,
+    lock: Option<String>,
+}
+
+impl Cli {
+    pub fn parse() -> Self {
+        let mut cli = Self::default();
+        let mut args = std::env::args().skip(1);
+
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    Self::print_help();
+                    std::process::exit(0);
+                }
+                "--width" => cli.width = Some(number(&mut args, &arg)),
+                "--height" => cli.height = Some(number(&mut args, &arg)),
+                "--backend" => cli.backend = Some(text(&mut args, &arg)),
+                "--fake-gi" => cli.fake_gi = Some(true),
+                "--no-fake-gi" => cli.fake_gi = Some(false),
+                "--flat-materials" => cli.flat_materials = Some(true),
+                "--no-flat-materials" => cli.flat_materials = Some(false),
+                "--normals" => cli.normals = Some(true),
+                "--no-normals" => cli.normals = Some(false),
+                "--benchmark" => cli.benchmark = true,
+                "--lock" => {
+                    let names = text(&mut args, &arg);
+                    if let Err(error) = RenderTargetPolicy::from_names(&names) {
+                        eprintln!("error: --lock: {error}\n");
+                        std::process::exit(2);
+                    }
+                    cli.lock = Some(names);
+                }
+                unknown => {
+                    eprintln!("error: unknown argument `{unknown}`\n");
+                    Self::print_help();
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        cli
+    }
+
+    /// `--lock dlss,solari`: render targets this run does not offer, as a
+    /// game would lock what it does not ship. `BEVY_RENDER_TARGETS_LOCK` adds
+    /// to it (the render-targets crate reads that itself).
+    pub fn policy(&self) -> RenderTargetPolicy {
+        self.lock
+            .as_deref()
+            .and_then(|names| RenderTargetPolicy::from_names(names).ok())
+            .unwrap_or_default()
+    }
+
+    /// Run the player's benchmark once the scene is loaded.
+    pub fn benchmark(&self) -> bool {
+        self.benchmark
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width.unwrap_or(1600)
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height.unwrap_or(900)
+    }
+
+    // Runtime-adjustable defaults below are env-only. The settings panel is
+    // the normal way to change them; these exist for scripted launches.
+
+    pub fn ao(&self) -> AoTechnique {
+        let env = std::env::var("BISTRO_AO").ok();
+        match env.as_deref() {
+            Some("cortao") => AoTechnique::Cortao,
+            Some("cacao") => AoTechnique::Cacao,
+            Some("hbao") => AoTechnique::Hbao,
+            Some("off") => AoTechnique::Off,
+            Some("vbao") | Some("bevy-vbao") | Some("ssao") | Some("gtao") | Some("bevy-gtao") => {
+                AoTechnique::BevyVbao
+            }
+            Some(other) => {
+                eprintln!("warning: unknown AO `{other}`, using CORTAO");
+                AoTechnique::Cortao
+            }
+            // The cheapest technique and, of the three measured against it,
+            // the closest to ray-traced occlusion (README, "Measured against
+            // ray-traced occlusion").
+            None => AoTechnique::Cortao,
+        }
+    }
+
+    pub fn upscaler(&self) -> UpscalerTechnique {
+        let env = std::env::var("BISTRO_UPSCALER").ok();
+        match env.as_deref() {
+            Some("fsr1") | Some("fsr1.0") => UpscalerTechnique::Fsr1,
+            Some("fsr") | Some("fsr31") | Some("fsr3.1") => UpscalerTechnique::Fsr31,
+            Some("fsr4") | Some("fsr4.1") | Some("fsr4.1.2") => UpscalerTechnique::Fsr4,
+            Some("dlss") => UpscalerTechnique::Dlss,
+            Some("xess") | Some("xess3") => UpscalerTechnique::Xess,
+            Some("metalfx") | Some("mfx") => UpscalerTechnique::MetalFx,
+            Some("off") => UpscalerTechnique::Off,
+            Some(other) => {
+                eprintln!("warning: unknown upscaler `{other}`, using Off");
+                UpscalerTechnique::Off
+            }
+            None => UpscalerTechnique::Off,
+        }
+    }
+
+    pub fn quality(&self) -> UpscalerQuality {
+        let env = std::env::var("BISTRO_QUALITY").ok();
+        match env.as_deref() {
+            Some("native") | Some("native-aa") | Some("dlaa") => UpscalerQuality::NativeAa,
+            Some("balanced") => UpscalerQuality::Balanced,
+            Some("performance") | Some("perf") => UpscalerQuality::Performance,
+            Some("ultra") | Some("ultra-performance") => UpscalerQuality::UltraPerformance,
+            Some("quality") => UpscalerQuality::Quality,
+            Some(other) => {
+                eprintln!("warning: unknown quality `{other}`, using Quality");
+                UpscalerQuality::Quality
+            }
+            None => UpscalerQuality::Quality,
+        }
+    }
+
+    /// `BISTRO_LIGHTING=solari` starts with the raytraced lighting.
+    pub fn lighting(&self) -> LightingTechnique {
+        match std::env::var("BISTRO_LIGHTING").as_deref() {
+            Ok("solari") | Ok("raytraced") => LightingTechnique::Solari,
+            _ => LightingTechnique::Raster,
+        }
+    }
+
+    /// `BISTRO_SOLARI_DENOISER=dlss-rr` starts Solari with DLSS Ray
+    /// Reconstruction as its denoiser, `metalfx-denoiser` with Apple's
+    /// MetalFX denoised scaler, `svgf` with the workspace's own filter;
+    /// `none` (the default) with none.
+    pub fn solari_denoiser(&self) -> bevy_render_targets::SolariDenoiser {
+        use bevy_render_targets::SolariDenoiser;
+        match std::env::var("BISTRO_SOLARI_DENOISER") {
+            Ok(name) => SolariDenoiser::from_name(&name).unwrap_or_else(|| {
+                eprintln!("warning: unknown Solari denoiser `{name}`, using none");
+                SolariDenoiser::None
+            }),
+            Err(_) => SolariDenoiser::None,
+        }
+    }
+
+    pub fn framegen(&self) -> bool {
+        env_flag("BISTRO_FRAMEGEN")
+    }
+
+    pub fn fullscreen(&self) -> bool {
+        env_flag("BISTRO_FULLSCREEN")
+    }
+
+    pub fn camera(&self) -> Option<usize> {
+        env_number("BISTRO_CAMERA")
+    }
+
+    pub fn sun(&self) -> f32 {
+        env_number("BISTRO_SUN").unwrap_or(100_000.0)
+    }
+
+    pub fn sun_azimuth(&self) -> f32 {
+        env_number("BISTRO_SUN_AZIMUTH").unwrap_or(crate::settings::DEFAULT_SUN_AZIMUTH)
+    }
+
+    pub fn sun_elevation(&self) -> f32 {
+        env_number("BISTRO_SUN_ELEVATION").unwrap_or(crate::settings::DEFAULT_SUN_ELEVATION)
+    }
+
+    pub fn ambient(&self) -> f32 {
+        env_number("BISTRO_AMBIENT").unwrap_or(50.0)
+    }
+
+    pub fn ibl(&self) -> f32 {
+        env_number("BISTRO_IBL_INTENSITY").unwrap_or(600.0)
+    }
+
+    pub fn exposure(&self) -> f32 {
+        env_number("BISTRO_EXPOSURE").unwrap_or(13.5)
+    }
+
+    pub fn bloom(&self) -> f32 {
+        env_number("BISTRO_BLOOM").unwrap_or(0.04)
+    }
+
+    pub fn fake_gi(&self) -> bool {
+        self.fake_gi.unwrap_or_else(|| env_flag("BISTRO_FAKE_GI"))
+    }
+
+    pub fn flat_materials(&self) -> bool {
+        self.flat_materials
+            .unwrap_or_else(|| env_flag("BISTRO_FLAT_MATERIALS"))
+    }
+
+    /// Normal maps: on unless `--no-normals` or `BISTRO_NORMALS=0`.
+    pub fn normals(&self) -> bool {
+        self.normals
+            .unwrap_or_else(|| std::env::var("BISTRO_NORMALS").map_or(true, |value| value != "0"))
+    }
+
+    pub fn print_help() {
+        println!(
+            "Bistro startup options (pass after `--`):\n\
+             \n\
+             cargo run -p bistro_demo --release -- --backend dx12 --width 1280 --height 720\n\
+             \n\
+             --width <px> --height <px>          initial window size (default: 1600x900)\n\
+             --backend <vulkan|dx12>             graphics backend\n\
+             --fake-gi / --no-fake-gi            upstream fake-GI lights (startup only)\n\
+             --flat-materials / --no-flat-materials  debug material path (startup only)\n\
+             --normals / --no-normals            normal maps (default on; startup only)\n\
+             --benchmark                         fly the camera tour once, show the frame rate\n\
+             --lock <names>                      render targets not to offer, e.g. dlss,solari,framegen\n\
+             -h, --help\n\
+             \n\
+             AO, upscaler, quality, frame generation, lighting, camera and path\n\
+             are changed live in the settings panel. Use BISTRO_* environment\n\
+             variables only for scripted startup overrides.\n"
+        );
+    }
+}
+
+/// Resolve the workspace asset/DLSS paths for `cargo run` and local binaries.
+///
+/// Bevy and `bevy_upscalers` look at `CARGO_MANIFEST_DIR`, which for a workspace
+/// member points at `crates/bistro_demo`, while the assets live at the
+/// workspace root. Set the environment before the Bevy app starts so plain
+/// `cargo run -p bistro_demo --release` works.
+///
+/// A packaged build (`cargo xtask dist`) has `assets/` next to the
+/// executable, or in `Contents/Resources` of a macOS application bundle; that
+/// wins, and nothing of the build machine is used.
+pub fn configure_environment(cli: &Cli) {
+    let packaged = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .into_iter()
+        .flat_map(|dir| [dir.join("../Resources"), dir])
+        .find(|dir| dir.join("assets").is_dir());
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(dir) = packaged {
+        if std::env::var_os("BEVY_ASSET_ROOT").is_none() {
+            set_env("BEVY_ASSET_ROOT", dir);
+        }
+    } else if let Some(workspace) = manifest.parent().and_then(Path::parent)
+        && workspace.join("assets").is_dir()
+    {
+        if std::env::var_os("BEVY_ASSET_ROOT").is_none() {
+            set_env("BEVY_ASSET_ROOT", workspace);
+        }
+        // bevy_upscalers only searches target/dlss-sdk when this is set; it then
+        // walks the executable's ancestors, so the value itself is not used.
+        set_env("CARGO_MANIFEST_DIR", workspace);
+    }
+
+    if let Some(backend) = &cli.backend {
+        set_env("WGPU_BACKEND", backend);
+    }
+}
+
+/// Set an environment variable during single-threaded startup.
+fn set_env(key: &str, value: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: called before `App::new()` and before any Bevy worker threads.
+    unsafe { std::env::set_var(key, value) };
+}
+
+fn number<T>(args: &mut impl Iterator<Item = String>, flag: &str) -> T
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    let raw = text(args, flag);
+    raw.parse().unwrap_or_else(|error| {
+        eprintln!("error: invalid value for `{flag}`: `{raw}` ({error})\n");
+        Cli::print_help();
+        std::process::exit(2);
+    })
+}
+
+fn text(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
+    args.next().unwrap_or_else(|| {
+        eprintln!("error: `{flag}` requires a value\n");
+        Cli::print_help();
+        std::process::exit(2);
+    })
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true") || value == "yes")
+        .unwrap_or(false)
+}
+
+fn env_number<T: std::str::FromStr>(name: &str) -> Option<T> {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+}

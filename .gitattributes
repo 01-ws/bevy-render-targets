@@ -1,0 +1,6 @@
+# Files keep the line endings they have (some sources are CRLF, some LF).
+* -text
+
+# The Bistro geometry and textures are Git LFS objects.
+assets/**/*.ktx2 filter=lfs diff=lfs merge=lfs -text
+assets/**/*.bin filter=lfs diff=lfs merge=lfs -text

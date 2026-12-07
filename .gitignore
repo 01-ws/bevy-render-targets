@@ -1,0 +1,17 @@
+/target
+# Packages built by `cargo xtask dist`, and the zips cut from them.
+/dist/
+/release/
+*.log
+screenshot*.png
+
+# The Bistro assets are in the repository (Git LFS; assets/README.md). What
+# scripts/fetch_bistro.ps1 keeps of the upstream files when it rebuilds them
+# is not.
+/assets/bistro/Textures.nomips/
+/assets/bistro/*.gltf.original
+
+# Vendor SDKs and runtime DLLs are fetched or placed by the developer and
+# never committed (vendor/README.md).
+/vendor/*
+!/vendor/README.md

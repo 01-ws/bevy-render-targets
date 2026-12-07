@@ -1,0 +1,238 @@
+# Local fork of bevy_upscalers 0.1.0 (see README.md, "CORTAO fork note").
+# The manifest is in the form cargo writes when it publishes a crate, with
+# this workspace's additions (the fsr4 and xess features, MetalFX).
+
+[package]
+edition = "2024"
+rust-version = "1.97.1"
+name = "bevy_upscalers"
+version = "0.1.0"
+build = "build.rs"
+exclude = [
+    "/.forgejo",
+    "/.cargo",
+    "/.config",
+    "/rust-toolchain.toml",
+    "/renovate.json5",
+    "/release-plz.toml",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Frame generation and upscaling for Bevy: NVIDIA DLSS, AMD FSR 1/3/4, Intel XeSS and Apple MetalFX"
+documentation = "https://docs.rs/bevy_upscalers"
+readme = "README.md"
+keywords = [
+    "bevy",
+    "dlss",
+    "fsr",
+    "upscaling",
+    "frame-generation",
+]
+categories = [
+    "game-development",
+    "graphics",
+    "rendering",
+]
+license = "MIT"
+repository = "https://git.connected-rails.org/Connected-Rails/bevy_upscalers"
+
+[package.metadata.docs.rs]
+features = [
+    "fsr",
+    "dlss",
+]
+rustdoc-args = [
+    "--cfg",
+    "docsrs",
+]
+
+[features]
+auto-install = ["dep:sha2"]
+default = [
+    "fsr",
+    "ui",
+]
+dlss = [
+    "dep:ash",
+    "dep:windows",
+    "bevy/raw_vulkan_init",
+    "wgpu/dx12",
+    "wgpu/vulkan",
+]
+fsr = [
+    "dep:naga",
+    "dep:sp-fidelity",
+    "dep:wgpu-naga-bridge",
+]
+# AMD FSR Upscaling 4.x through AMD's signed DX12 runtime (FSR SDK 2.4).
+fsr4 = [
+    "dep:fsr-sdk",
+    "dep:windows",
+    "wgpu/dx12",
+]
+# Intel XeSS through Intel's signed runtime, on DX12 and Vulkan (Windows).
+# Vulkan needs Bevy's raw Vulkan init, which does not build on Apple
+# platforms: it is enabled through a Windows-only `bevy_render` dependency.
+xess = [
+    "dep:windows",
+    "dep:libloading",
+    "dep:ash",
+    "dep:bevy_render",
+    "bevy_render?/raw_vulkan_init",
+    "wgpu/dx12",
+    "wgpu/vulkan",
+]
+ui = ["bevy/bevy_ui_render"]
+
+[lib]
+name = "bevy_upscalers"
+path = "src/lib.rs"
+
+[[example]]
+name = "showcase"
+path = "examples/showcase.rs"
+
+[[test]]
+name = "app"
+path = "tests/app.rs"
+
+[[test]]
+name = "fsr"
+path = "tests/fsr.rs"
+
+[dependencies.ash]
+version = "0.38"
+features = ["std"]
+optional = true
+default-features = false
+
+[dependencies.bevy]
+version = "0.20"
+features = [
+    "std",
+    "bevy_log",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_camera",
+    "bevy_window",
+]
+default-features = false
+
+[dependencies.bytemuck]
+version = "1"
+
+[dependencies.naga]
+version = "30"
+features = ["wgsl-in"]
+optional = true
+default-features = false
+
+[dependencies.sp-fidelity]
+version = "=0.3.3"
+features = ["frame-generation"]
+optional = true
+
+[dependencies.wgpu]
+version = "30"
+features = [
+    "std",
+    "wgsl",
+]
+default-features = false
+
+[dependencies.wgpu-naga-bridge]
+version = "30"
+optional = true
+
+[dev-dependencies.bevy]
+version = "0.20"
+features = [
+    "std",
+    "bevy_log",
+    "bevy_window",
+    "bevy_winit",
+    "bevy_asset",
+    "bevy_mesh",
+    "bevy_light",
+    "bevy_pbr",
+    "bevy_post_process",
+    "bevy_ui",
+    "bevy_ui_render",
+    "default_font",
+    "multi_threaded",
+    "tonemapping_luts",
+    "zstd_rust",
+    "wayland",
+    "x11",
+]
+default-features = false
+
+[dev-dependencies.half]
+version = "2"
+features = ["bytemuck"]
+
+[dev-dependencies.pollster]
+version = "0.4"
+
+[dev-dependencies.wgpu]
+version = "30"
+features = [
+    "wgsl",
+    "vulkan",
+    "dx12",
+]
+default-features = false
+
+[build-dependencies.sha2]
+version = "0.10"
+optional = true
+
+[target."cfg(windows)".dependencies.fsr-sdk]
+version = "0.3"
+optional = true
+default-features = false
+features = ["dx12", "movable"]
+
+# Bevy's renderer, for a feature only Windows builds enable.
+[target."cfg(windows)".dependencies.bevy_render]
+version = "0.20"
+optional = true
+default-features = false
+
+[target."cfg(windows)".dependencies.libloading]
+version = "0.8"
+optional = true
+
+[target."cfg(windows)".dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+]
+optional = true
+default-features = false
+
+[lints.clippy]
+type_complexity = "allow"
+
+# Apple MetalFX, on Metal: part of the system, nothing to ship.
+[target.'cfg(target_vendor = "apple")'.dependencies.objc2]
+version = "0.6"
+
+[target.'cfg(target_vendor = "apple")'.dependencies.objc2-metal]
+version = "0.3"
+
+[target.'cfg(target_vendor = "apple")'.dependencies.objc2-metal-fx]
+version = "0.3"
+
+[target.'cfg(target_vendor = "apple")'.dependencies.wgpu]
+version = "30"
+features = ["metal"]
+default-features = false

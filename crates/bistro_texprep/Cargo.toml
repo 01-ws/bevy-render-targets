@@ -1,0 +1,13 @@
+[package]
+name = "bistro_texprep"
+version = "0.1.0"
+edition = "2024"
+description = "Offline Bistro texture prep: adds full mip chains to the single-level UASTC KTX2 textures."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# All three are already in the lockfile through Bevy's ktx2/basis-universal features.
+basis-universal = "0.3.1"
+ktx2 = "0.5"
+ruzstd = "0.9"

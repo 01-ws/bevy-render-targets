@@ -1,0 +1,521 @@
+//! Workspace tasks, in Rust so they run the same on every OS.
+//!
+//! ```text
+//! cargo xtask dist                 build (dist profile) and package
+//! cargo xtask dist --no-build      package what target/dist already has
+//! cargo xtask dist --clean         empty the output folder first
+//! cargo xtask dist --out <dir>     package somewhere else
+//! cargo xtask dist --ffx-sdk <dir> --xess-sdk <dir>
+//!                                  take the FSR 4 and XeSS runtimes from extracted SDKs
+//!                                  (or set FFX_SDK and XESS_SDK)
+//! cargo xtask dist --sign <identity>
+//!                                  macOS: sign with this identity and the hardened
+//!                                  runtime instead of ad hoc
+//! ```
+//!
+//! The package is `dist/Bistro`: the launcher, the game, the vendor upscaler
+//! runtimes that are present, `assets/` and the license and readme files,
+//! nothing to run but the two executables. On macOS it is `dist/Bistro.app`,
+//! an application bundle whose executable is the launcher:
+//!
+//! ```text
+//! Bistro.app/Contents/Info.plist
+//! Bistro.app/Contents/MacOS/      launcher, bistro_demo
+//! Bistro.app/Contents/Resources/  launcher.toml, assets/, readme and licenses
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const EXE: &str = std::env::consts::EXE_SUFFIX;
+
+/// Vendor runtimes, loaded from next to the game: the file, what it is for,
+/// and which SDK has it. A missing one only disables that upscaler.
+#[cfg(windows)]
+const VENDOR_LIBRARIES: &[(&str, &str, Option<Sdk>)] = &[
+    (
+        "amd_fidelityfx_loader_dx12.dll",
+        "FSR 4",
+        Some(Sdk::FidelityFx),
+    ),
+    (
+        "amd_fidelityfx_upscaler_dx12.dll",
+        "FSR 4",
+        Some(Sdk::FidelityFx),
+    ),
+    ("libxess.dll", "XeSS", Some(Sdk::Xess)),
+    ("nvngx_dlss.dll", "DLSS", None),
+    ("nvngx_dlssg.dll", "DLSS frame generation", None),
+    // Not in the SDK files the build downloads: packaged when the developer
+    // has put it in `vendor/`. NVIDIA's driver may have a copy of its own.
+    (
+        "nvngx_dlssd.dll",
+        "DLSS Ray Reconstruction (where the driver has no copy of its own)",
+        None,
+    ),
+];
+#[cfg(not(windows))]
+const VENDOR_LIBRARIES: &[(&str, &str, Option<Sdk>)] = &[];
+
+/// A vendor SDK the user extracted somewhere; never part of the repository.
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Sdk {
+    /// AMD FidelityFX SDK: `--ffx-sdk` or `FFX_SDK`.
+    FidelityFx,
+    /// Intel XeSS SDK: `--xess-sdk` or `XESS_SDK`.
+    Xess,
+}
+
+impl Sdk {
+    fn option(self) -> &'static str {
+        match self {
+            Sdk::FidelityFx => "--ffx-sdk",
+            Sdk::Xess => "--xess-sdk",
+        }
+    }
+
+    fn variable(self) -> &'static str {
+        match self {
+            Sdk::FidelityFx => "FFX_SDK",
+            Sdk::Xess => "XESS_SDK",
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let task = args.next();
+    let result = match task.as_deref() {
+        Some("dist") => dist(args.collect()),
+        _ => Err(
+            "usage: cargo xtask dist [--no-build] [--clean] [--out <dir>] [--ffx-sdk <dir>] [--xess-sdk <dir>] \
+             [--sign <identity>]"
+                .into(),
+        ),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("xtask: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dist(args: Vec<String>) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("no workspace root")?
+        .to_path_buf();
+    let mut build = true;
+    let mut clean = false;
+    let mut out = root
+        .join("dist")
+        .join(if BUNDLE { "Bistro.app" } else { "Bistro" });
+    let mut identity: Option<String> = None;
+    let mut sdks: Vec<(Sdk, PathBuf)> = [Sdk::FidelityFx, Sdk::Xess]
+        .into_iter()
+        .filter_map(|sdk| Some((sdk, PathBuf::from(std::env::var_os(sdk.variable())?))))
+        .collect();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--no-build" => build = false,
+            "--clean" => clean = true,
+            "--out" => out = PathBuf::from(args.next().ok_or("--out <dir>")?),
+            option @ ("--ffx-sdk" | "--xess-sdk") => {
+                let sdk = if option == "--ffx-sdk" {
+                    Sdk::FidelityFx
+                } else {
+                    Sdk::Xess
+                };
+                let dir = PathBuf::from(args.next().ok_or_else(|| format!("{option} <dir>"))?);
+                if !dir.is_dir() {
+                    return Err(format!("{option}: {} is not a folder", dir.display()));
+                }
+                // The option wins over the environment.
+                sdks.retain(|(named, _)| *named != sdk);
+                sdks.push((sdk, dir));
+            }
+            "--sign" if BUNDLE => identity = Some(args.next().ok_or("--sign <identity>")?),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+
+    if build {
+        // Two builds: in one, cargo unifies features and the launcher would
+        // carry the demo's statically linked DXC (32 MB instead of 9 MB).
+        // `full` compiles every target that exists on the platform; on macOS
+        // it is left off because it pulls in DLSS, and DLSS pulls in Bevy's
+        // raw Vulkan init, which does not build there.
+        let mut demo = vec!["build", "--profile", "dist", "-p", "bistro_demo"];
+        if cfg!(any(windows, target_os = "linux")) {
+            demo.extend(["--features", "full"]);
+        }
+        cargo(&root, &demo)?;
+        cargo(
+            &root,
+            &["build", "--profile", "dist", "-p", "bevy_render_launcher"],
+        )?;
+    }
+
+    let target = root.join("target");
+    let built = target.join("dist");
+    if clean && out.exists() {
+        std::fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    // Where the executables go, and where everything else does.
+    let (programs, resources) = if BUNDLE {
+        (out.join("Contents/MacOS"), out.join("Contents/Resources"))
+    } else {
+        (out.clone(), out.clone())
+    };
+    for dir in [&programs, &resources] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+
+    for name in ["bistro_demo", "launcher"] {
+        let file = format!("{name}{EXE}");
+        let from = built.join(&file);
+        if !from.is_file() {
+            return Err(format!(
+                "{} is missing; run without --no-build",
+                from.display()
+            ));
+        }
+        copy(&from, &programs.join(&file))?;
+    }
+
+    // Vendor runtimes: the SDK the user named, then `vendor/` (where
+    // scripts/fetch_vendor_sdks.ps1 puts the SDKs and a developer puts SDKs
+    // or DLLs by hand; never committed), then the dist build, then the
+    // release build (where scripts/stage_vendor_runtimes.ps1 copies them),
+    // then the DLSS SDK that bevy_upscalers' build downloads.
+    let vendor = root.join("vendor");
+    let search = [
+        built.clone(),
+        target.join("release"),
+        target.join("dlss-sdk/v310.9.16/lib/Windows_x86_64/rel"),
+    ];
+    for (library, what, sdk) in VENDOR_LIBRARIES {
+        let from_sdk = sdks
+            .iter()
+            .filter(|(named, _)| Some(*named) == *sdk)
+            .find_map(|(_, dir)| find_file(dir, library));
+        let found = from_sdk
+            .or_else(|| find_file(&vendor, library))
+            .or_else(|| {
+                search
+                    .iter()
+                    .map(|dir| dir.join(library))
+                    .find(|path| path.is_file())
+            });
+        match (found, sdk) {
+            (Some(from), _) => copy(&from, &programs.join(library))?,
+            (None, Some(sdk)) => eprintln!(
+                "warning: {library} not found; {what} will be unavailable in the package \
+                 (put the SDK in vendor/, pass {} <dir> or set {} to the extracted SDK)",
+                sdk.option(),
+                sdk.variable()
+            ),
+            (None, None) => {
+                eprintln!("warning: {library} not found; {what} will be unavailable in the package")
+            }
+        }
+    }
+
+    copy_vc_runtime(&programs)?;
+
+    let files = root.join("crates/bistro_demo/dist");
+    for (from, to) in [
+        (files.join("launcher.toml"), "launcher.toml"),
+        (files.join("README.txt"), "README.txt"),
+        (root.join("LICENSE"), "LICENSE"),
+        (
+            root.join("THIRD_PARTY_LICENSES.md"),
+            "THIRD_PARTY_LICENSES.md",
+        ),
+    ] {
+        copy(&from, &resources.join(to))?;
+    }
+
+    // bistro_texprep's backups of the original textures and glTF stay out.
+    let copied = copy_tree(&root.join("assets"), &resources.join("assets"), &|path| {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        name.ends_with(".nomips") || name.ends_with(".gltf.original")
+    })?;
+
+    if BUNDLE {
+        let version = package_version(&root.join("crates/bistro_demo/Cargo.toml"))?;
+        let plist = out.join("Contents/Info.plist");
+        std::fs::write(&plist, info_plist(&version))
+            .map_err(|e| format!("{}: {e}", plist.display()))?;
+        sign_bundle(&out, &programs.join("bistro_demo"), identity.as_deref())?;
+    }
+
+    let size = folder_size(&out);
+    println!(
+        "Packaged {} ({:.2} GB; {copied} asset files updated)",
+        out.display(),
+        size as f64 / (1u64 << 30) as f64
+    );
+    Ok(())
+}
+
+/// Whether the package is a macOS application bundle.
+const BUNDLE: bool = cfg!(target_os = "macos");
+
+/// Identifies the app to macOS. Use your own reverse-DNS name before signing
+/// with a Developer ID.
+const BUNDLE_IDENTIFIER: &str = "org.cortao.Bistro";
+
+/// MetalFX, which the game links, is part of macOS 13 and later.
+const MINIMUM_MACOS: &str = "13.0";
+
+/// `version = "..."` of the `[package]` in `manifest`.
+fn package_version(manifest: &Path) -> Result<String, String> {
+    let text =
+        std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("version"))
+        .and_then(|rest| rest.trim().strip_prefix('='))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .filter(|version| !version.is_empty())
+        .ok_or_else(|| format!("{}: no version", manifest.display()))
+}
+
+/// `Info.plist` of the bundle: the launcher is what macOS starts.
+fn info_plist(version: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Bistro</string>
+    <key>CFBundleDisplayName</key>
+    <string>Bistro</string>
+    <key>CFBundleIdentifier</key>
+    <string>{BUNDLE_IDENTIFIER}</string>
+    <key>CFBundleExecutable</key>
+    <string>launcher</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{version}</string>
+    <key>CFBundleVersion</key>
+    <string>{version}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>{MINIMUM_MACOS}</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.games</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// Signs the game, then the bundle (its executable and a seal over the rest).
+/// Ad hoc without an identity: enough to run where it was built, or after the
+/// player allows it. With one (a Developer ID), with the hardened runtime and
+/// a timestamp, as notarisation needs; see `docs/shipping.md`.
+fn sign_bundle(bundle: &Path, game: &Path, identity: Option<&str>) -> Result<(), String> {
+    for path in [game, bundle] {
+        let mut codesign = Command::new("codesign");
+        codesign.args(["--force", "--sign", identity.unwrap_or("-")]);
+        if identity.is_some() {
+            codesign.args(["--options", "runtime", "--timestamp"]);
+        }
+        let status = codesign
+            .arg(path)
+            .status()
+            .map_err(|e| format!("cannot run codesign: {e}"))?;
+        if !status.success() {
+            return Err(format!("codesign {} failed", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The game, the launcher and the FSR 4 / XeSS runtimes link the Visual C++
+/// runtime dynamically. Put Microsoft's redistributable copies next to them
+/// (app-local deployment), so the package also runs where the Visual C++
+/// Redistributable is not installed. Taken from `VCToolsRedistDir` (set in a
+/// Visual Studio developer prompt) or the newest Visual Studio install.
+#[cfg(windows)]
+fn copy_vc_runtime(out: &Path) -> Result<(), String> {
+    const DLLS: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+    let Some(crt) = vc_runtime_dir() else {
+        eprintln!(
+            "warning: Visual C++ redistributable DLLs not found (install Visual Studio Build Tools); \
+             the package then needs the Visual C++ Redistributable (x64) on the player's machine"
+        );
+        return Ok(());
+    };
+    for dll in DLLS {
+        copy(&crt.join(dll), &out.join(dll))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_vc_runtime(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// `...\VC\Redist\MSVC\<newest version>\x64\Microsoft.VC14x.CRT`.
+#[cfg(windows)]
+fn vc_runtime_dir() -> Option<PathBuf> {
+    fn subdirs(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect()
+    }
+    fn crt_in(redist_version: &Path) -> Option<PathBuf> {
+        let mut crts: Vec<PathBuf> = subdirs(&redist_version.join("x64"))
+            .into_iter()
+            .filter(|dir| {
+                dir.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with("Microsoft.VC14") && name.ends_with(".CRT")
+                    })
+            })
+            .collect();
+        crts.sort();
+        crts.pop()
+    }
+    fn version_key(path: &Path) -> Vec<u32> {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
+    }
+
+    if let Some(dir) = std::env::var_os("VCToolsRedistDir").and_then(|dir| crt_in(Path::new(&dir)))
+    {
+        return Some(dir);
+    }
+    // <Program Files>\Microsoft Visual Studio\<year>\<edition>\VC\Redist\MSVC\<version>
+    let mut versions = Vec::new();
+    for program_files in ["ProgramFiles(x86)", "ProgramFiles"] {
+        let Some(base) = std::env::var_os(program_files) else {
+            continue;
+        };
+        for year in subdirs(&Path::new(&base).join("Microsoft Visual Studio")) {
+            for edition in subdirs(&year) {
+                versions.extend(subdirs(&edition.join("VC/Redist/MSVC")));
+            }
+        }
+    }
+    versions.sort_by_key(|path| version_key(path));
+    versions.iter().rev().find_map(|version| crt_in(version))
+}
+
+fn cargo(root: &Path, args: &[&str]) -> Result<(), String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(args)
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("cargo {} failed", args.join(" ")))
+    }
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))
+}
+
+/// Copy `from` into `to`, skipping what `skip` names and files that are
+/// already there with the same size and an equal or newer time. Returns how
+/// many files were copied.
+fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<usize, String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut copied = 0;
+    let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if skip(&path) {
+            continue;
+        }
+        let dest = to.join(entry.file_name());
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        if meta.is_dir() {
+            copied += copy_tree(&path, &dest, skip)?;
+        } else if !up_to_date(&meta, &dest) {
+            copy(&path, &dest)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+/// The first file called `name` under `dir`, x64 builds before others (SDKs
+/// ship one per architecture).
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    fn collect(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, name, found);
+            } else if path
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(name))
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(dir, name, &mut found);
+    let other_architecture = |path: &PathBuf| {
+        let path = path.to_string_lossy().to_ascii_lowercase();
+        ["arm64", "aarch64", "x86\\", "x86/", "win32"]
+            .iter()
+            .any(|part| path.contains(part))
+    };
+    found.sort_by_key(|path| (other_architecture(path), path.clone()));
+    found.into_iter().next()
+}
+
+fn up_to_date(source: &std::fs::Metadata, dest: &Path) -> bool {
+    let Ok(existing) = std::fs::metadata(dest) else {
+        return false;
+    };
+    existing.len() == source.len()
+        && matches!((existing.modified(), source.modified()), (Ok(d), Ok(s)) if d >= s)
+}
+
+fn folder_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => folder_size(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}

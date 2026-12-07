@@ -1,0 +1,282 @@
+//! AMD FSR Upscaling 4.x on DirectX 12.
+//!
+//! The FSR SDK 2.4 API is the same one introduced by FSR 3.1. The signed
+//! `amd_fidelityfx_upscaler_dx12.dll` loader selects FSR 4 on RDNA 3/4 and falls
+//! back to FSR 3.1.6 elsewhere. The runtime DLL is not shipped by this crate.
+
+use bevy::log::info;
+use fsr_sdk::runtime::MovableRuntime;
+use fsr_sdk::upscaler::dx12::MovableUpscaler;
+use fsr_sdk::upscaler::{
+    CameraParameters, DepthConvention, Dimensions, ExposureInput, ExposureMode, FrameParameters,
+    FrameTimeMillis, HistoryAction, JitterOffsetPixels, MotionVectorScale, NativeMotionVectorScale,
+    UpscaleResources, UpscalerOptions,
+};
+use wgpu::hal::api::Dx12;
+
+use crate::FrameGenError;
+use crate::native::{self, CommandLists};
+
+const WHAT: &str = "FSR 4";
+const DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
+
+/// The FSR 4 provider version when the runtime selects FSR 4 on this device.
+///
+/// AMD's loader silently picks its FSR 3.1.6 provider on GPUs that cannot run
+/// FSR 4 (GPUs where AMD does not enable it). That is not FSR 4, so it is reported as
+/// unavailable, with the provider it would have used, instead of running a
+/// different upscaler under the FSR 4 name.
+pub(crate) fn available(device: &wgpu::Device) -> Result<String, (String, Option<String>)> {
+    match Fsr4Upscaler::new(device, [32, 32], [64, 64], true) {
+        Ok(mut upscaler) => {
+            let provider = upscaler
+                .upscaler
+                .provider()
+                .map(|provider| provider.name().to_string())
+                .map_err(|error| (format!("FSR runtime provider query failed: {error}"), None))?;
+            drop(upscaler);
+            info!("FSR provider: {provider}");
+            if provider.trim_start().starts_with('4') {
+                Ok(provider)
+            } else {
+                Err((
+                    format!(
+                        "AMD's runtime only offers FSR {provider} on this GPU \
+                         (FSR 4 needs an AMD RDNA GPU); not running it as FSR 4"
+                    ),
+                    Some(provider),
+                ))
+            }
+        }
+        Err(error) => {
+            let reason = match error {
+                FrameGenError::Native(reason) => reason,
+                other => other.to_string(),
+            };
+            info!("FSR 4 is off: {reason}");
+            Err((reason, None))
+        }
+    }
+}
+
+/// What FSR 4 reads and writes for one frame.
+#[derive(Clone, Debug)]
+pub(crate) struct Fsr4UpscaleInputs {
+    pub color: wgpu::Texture,
+    pub depth: wgpu::Texture,
+    pub motion_vectors: wgpu::Texture,
+    pub output: wgpu::Texture,
+    pub jitter: [f32; 2],
+    pub delta_ms: f32,
+    pub near: f32,
+    pub far: f32,
+    pub fov_y: f32,
+    pub aspect: f32,
+    pub depth_infinite: bool,
+    pub motion_vector_scale: [f32; 2],
+    pub reset: bool,
+}
+
+pub(crate) struct Fsr4Upscaler {
+    upscaler: MovableUpscaler,
+    render_size: [u32; 2],
+    output_size: [u32; 2],
+    lists: Option<CommandLists>,
+}
+
+impl Fsr4Upscaler {
+    pub fn new(
+        device: &wgpu::Device,
+        render_size: [u32; 2],
+        output_size: [u32; 2],
+        depth_infinite: bool,
+    ) -> Result<Self, FrameGenError> {
+        let dll = find_dll()?;
+        let hal = unsafe {
+            device
+                .as_hal::<Dx12>()
+                .ok_or_else(|| FrameGenError::Native("FSR 4 needs a DirectX 12 device".into()))?
+        };
+        let raw_device = hal.raw_device();
+
+        let mut runtime = unsafe { MovableRuntime::load(&dll) }
+            .map_err(|error| FrameGenError::Native(format!("FSR 4 loader: {error}")))?;
+        let mut setup = unsafe { runtime.upscaler_dx12(raw_device) };
+        let mut options = UpscalerOptions::new(
+            Dimensions::new(render_size[0], render_size[1])
+                .map_err(|error| FrameGenError::Native(format!("FSR 4 render size: {error}")))?,
+            Dimensions::new(output_size[0], output_size[1])
+                .map_err(|error| FrameGenError::Native(format!("FSR 4 output size: {error}")))?,
+        );
+        // Bevy uses an infinite reverse-Z projection and publishes RGBA16F HDR
+        // colour before tonemapping. FSR's default profile is linear pre-exposure.
+        // Bevy's perspective projection is always an infinite reverse-Z
+        // projection; `far` is only a culling distance, not a depth clip.
+        options.set_depth_convention(if depth_infinite {
+            DepthConvention::ReversedInfinite
+        } else {
+            DepthConvention::ReversedFinite
+        });
+        // Bevy owns exposure in the HDR camera path; let FSR derive it from the
+        // colour signal and the frame time rather than requiring a 1x1 texture.
+        options.set_exposure_mode(ExposureMode::Automatic);
+        let upscaler = setup
+            .create(&options)
+            .map_err(|error| FrameGenError::Native(format!("FSR 4 context: {error}")))?;
+
+        info!(
+            "FSR 4 context ready: {:?} -> {:?}, {}",
+            render_size,
+            output_size,
+            dll.display()
+        );
+        Ok(Self {
+            upscaler,
+            render_size,
+            output_size,
+            lists: None,
+        })
+    }
+
+    pub fn render_size(&self) -> [u32; 2] {
+        self.render_size
+    }
+
+    pub fn jitter_phase_count(&self) -> u32 {
+        let ratio = self.output_size[0] as f32 / self.render_size[0].max(1) as f32;
+        (8.0 * ratio * ratio).ceil() as u32
+    }
+
+    /// Commands to submit before [`Self::evaluate`].
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        inputs: &Fsr4UpscaleInputs,
+    ) -> wgpu::CommandBuffer {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("fsr4_transitions"),
+        });
+        transition(
+            &mut encoder,
+            [&inputs.color, &inputs.depth, &inputs.motion_vectors],
+            [&inputs.output],
+        );
+        encoder.finish()
+    }
+
+    /// Runs FSR 4 on its own DirectX 12 command list.
+    pub fn evaluate(
+        &mut self,
+        inputs: &Fsr4UpscaleInputs,
+        device: &wgpu::Device,
+    ) -> Result<(), FrameGenError> {
+        let color = native::raw_resource(&inputs.color);
+        let depth = native::raw_resource(&inputs.depth);
+        let motion = native::raw_resource(&inputs.motion_vectors);
+        let output = native::raw_resource(&inputs.output);
+
+        let jitter = JitterOffsetPixels::new(inputs.jitter[0], inputs.jitter[1])
+            .map_err(|error| FrameGenError::Native(format!("FSR 4 jitter: {error}")))?;
+        let frame_time = FrameTimeMillis::new(inputs.delta_ms)
+            .map_err(|error| FrameGenError::Native(format!("FSR 4 frame time: {error}")))?;
+        let camera = if inputs.depth_infinite {
+            CameraParameters::new_infinite(inputs.near, inputs.fov_y, 1.0)
+        } else {
+            CameraParameters::new(inputs.near, inputs.far, inputs.fov_y, inputs.aspect)
+        }
+        .map_err(|error| FrameGenError::Native(format!("FSR 4 camera: {error}")))?;
+        let mut frame = FrameParameters::new(
+            jitter,
+            frame_time,
+            camera,
+            if inputs.reset {
+                HistoryAction::Reset
+            } else {
+                HistoryAction::Continue
+            },
+        );
+        frame.set_motion_vector_scale(MotionVectorScale::Native(
+            NativeMotionVectorScale::new(
+                inputs.motion_vector_scale[0],
+                inputs.motion_vector_scale[1],
+            )
+            .map_err(|error| FrameGenError::Native(format!("FSR 4 motion scale: {error}")))?,
+        ));
+
+        let resources = UpscaleResources::builder()
+            .color(&color)
+            .depth(&depth)
+            .motion_vectors(&motion)
+            .exposure(ExposureInput::Automatic)
+            .output(&output)
+            .build()
+            .map_err(|error| FrameGenError::Native(format!("FSR 4 resources: {error}")))?;
+
+        let upscaler = &mut self.upscaler;
+        let kept = vec![
+            inputs.color.clone(),
+            inputs.depth.clone(),
+            inputs.motion_vectors.clone(),
+            inputs.output.clone(),
+        ];
+        native::execute(&mut self.lists, device, WHAT, kept, |list| {
+            // SAFETY: the renderer transitions the resources in `prepare`, keeps
+            // them alive in `kept`, and owns the queue/fence ordering.
+            unsafe { upscaler.record(list, &resources, &frame) }
+                .map_err(|error| FrameGenError::Native(format!("FSR 4 record: {error}")))
+        })
+    }
+}
+
+fn transition<'a>(
+    encoder: &mut wgpu::CommandEncoder,
+    inputs: impl IntoIterator<Item = &'a wgpu::Texture>,
+    outputs: impl IntoIterator<Item = &'a wgpu::Texture>,
+) {
+    let to = |state| {
+        move |texture: &'a wgpu::Texture| wgpu::TextureTransition {
+            texture,
+            selector: None,
+            state,
+        }
+    };
+    let transitions: Vec<_> = inputs
+        .into_iter()
+        .map(to(wgpu::TextureUses::RESOURCE))
+        .chain(
+            outputs
+                .into_iter()
+                .map(to(wgpu::TextureUses::STORAGE_READ_WRITE)),
+        )
+        .collect();
+    encoder.transition_resources(std::iter::empty(), transitions.into_iter());
+}
+
+fn find_dll() -> Result<std::path::PathBuf, FrameGenError> {
+    if let Some(path) = std::env::var_os("CORTAO_FSR4_DLL") {
+        let path = std::path::PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join(DLL));
+    }
+    candidates.push(std::path::PathBuf::from(DLL));
+    if let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        candidates.push(
+            std::path::PathBuf::from(manifest)
+                .join("target")
+                .join("runtime")
+                .join(DLL),
+        );
+    }
+    candidates.into_iter().find(|path| path.is_file()).ok_or_else(|| {
+        FrameGenError::Native(format!(
+            "FSR 4 runtime not found: deploy {DLL} next to the executable or set CORTAO_FSR4_DLL"
+        ))
+    })
+}

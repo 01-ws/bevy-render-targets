@@ -1,0 +1,632 @@
+//! What the street's glass reflects.
+//!
+//! A window reflects the houses across the street. The sky's environment map
+//! has no houses in it, so a pane showed the horizon instead, wherever the
+//! reflection was strong enough to see. This takes a cubemap of the scene
+//! from the square in front of the bistro and gives it to everything outside
+//! the bistro as its surroundings (Bevy's reflection probes, with the cubemap
+//! filtered at run time by `GeneratedEnvironmentMapLight`). A pane then shows
+//! house fronts, the sky above the roofs and the paving, and a wall in the
+//! shade gets the light the sunlit paving throws back.
+//!
+//! The cubemap is taken one face a frame by a second camera, which is off the
+//! rest of the time: after the scene has loaded, and again when the light
+//! changes (the sun moves, the lamps come on, the exposure changes). It has
+//! no parallax correction: the probe is the whole outdoors, not a room, so a
+//! reflection is right in direction and only roughly right in place.
+//!
+//! `BISTRO_STREET_PROBE=0` leaves it out.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    light::{GeneratedEnvironmentMapLight, NotShadowCaster, ParallaxCorrection},
+    pbr::AtmosphereSettings,
+    prelude::*,
+    render::{
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+        render_asset::RenderAssets,
+        render_resource::{
+            CommandEncoderDescriptor, Extent3d, Origin3d, TexelCopyTextureInfo, TextureAspect,
+            TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+            TextureViewDimension,
+        },
+        renderer::{RenderDevice, RenderQueue},
+        texture::GpuImage,
+    },
+};
+
+use bevy_render_targets::{LightingTechnique, RenderFeatures};
+
+use crate::{
+    LampLevel, MainView, NIGHT_EV, SKY_SHARE, SunLight, clouds::CloudShade, daylight, env_parse,
+};
+
+/// The camera that takes the cubemap. Not the player's: see [`MainView`].
+#[derive(Component)]
+pub(crate) struct CaptureCamera;
+
+/// A box of the outdoors that the cubemap lights.
+#[derive(Component)]
+struct StreetProbe;
+
+/// Hides the disc of the sun or of the moon from the capture camera.
+///
+/// The disc is the light of the sun itself, which the scene already has from
+/// its directional light, and it is too bright for the picture's format: a
+/// cubemap with the disc in it comes out of the filter as speckle.
+#[derive(Component)]
+struct DiscCover;
+
+/// The layer only the capture camera draws: the disc covers are on it.
+const COVER_LAYER: usize = 5;
+/// How far from the camera a cover is, and how big: 1.2 degrees across the
+/// middle, over a disc of half a degree.
+const COVER_DISTANCE: f32 = 900.0;
+const COVER_RADIUS: f32 = 19.0;
+
+/// Has the filtered cubemap, which the probes share.
+#[derive(Component)]
+struct CubemapFilter;
+
+/// The side of a face of the cubemap, in pixels.
+const FACE: u32 = 256;
+/// Where the cubemap is taken from: the square in front of the bistro's
+/// door, above the heads and the scooter.
+const VIEWPOINT: Vec3 = Vec3::new(-9.0, 3.0, -3.0);
+/// The camera runs this long on one face before the first cubemap, so the
+/// pipelines of its view are compiled by then and no mesh is missing.
+const WARM_UP: f32 = 3.0;
+/// The sky light's strength at which the cubemap is used as it was taken.
+/// The sky light is turned down to this because nothing shades it; the
+/// cubemap has the houses in it, which do. The panel's slider moves both.
+const SKY_LIGHT: f32 = 0.35;
+/// What the cubemap counts for when the lamps are fully on.
+const LAMP_LIT: f32 = 0.35;
+/// Frames between two faces of a cubemap that is taken while the demo runs.
+const FACE_GAP: u32 = 7;
+/// Frames the filter keeps running after the last face.
+const FILTER_FRAMES: u32 = 4;
+
+/// Which way each face of a cubemap looks and where its top is, in the order
+/// of the texture's layers. Bevy looks cubemaps up with Z turned round.
+const FACES: [(Vec3, Vec3); 6] = [
+    (Vec3::X, Vec3::Y),
+    (Vec3::NEG_X, Vec3::Y),
+    (Vec3::Y, Vec3::Z),
+    (Vec3::NEG_Y, Vec3::NEG_Z),
+    (Vec3::NEG_Z, Vec3::Y),
+    (Vec3::Z, Vec3::Y),
+];
+
+/// The picture one face is drawn into, and the cubemap it is copied to.
+#[derive(Resource, Clone)]
+struct CaptureImages {
+    face: Handle<Image>,
+    cube: Handle<Image>,
+}
+
+/// In the render world: the face the capture camera drew this frame.
+#[derive(Resource, Default)]
+struct FaceToCopy(Option<(Handle<Image>, Handle<Image>, u32)>);
+
+/// What the cubemap was taken under.
+#[derive(Clone, Copy, PartialEq)]
+struct Light {
+    /// The way the sun shines.
+    sun: Vec3,
+    lux: f32,
+    /// How far the lamps are on: their glass and their light.
+    lamps: f32,
+    ev100: f32,
+    /// What the clouds let through of the sun.
+    shade: f32,
+}
+
+/// How bright the street is under a sun at this altitude (the sine of its
+/// elevation), against the street at night: what the day cycle's exposure
+/// follows. Between two cubemaps the last one is dimmed or brightened by it,
+/// so dusk has no steps.
+fn brightness(altitude: f32) -> f32 {
+    const DAY_EV: f32 = 13.5;
+    ((DAY_EV - NIGHT_EV) * daylight(altitude)).exp2()
+}
+
+impl Light {
+    /// Whether the scene looks different enough for a new cubemap. A high
+    /// sun changes the street slowly; near the horizon its colour and the
+    /// length of the shadows change fast. The exposure matters for what
+    /// glows: a lamp's glass has a fixed brightness on screen.
+    fn differs(self, other: Self) -> bool {
+        let turn = if self.altitude() < LOW_SUN.to_radians().sin() {
+            LOW_SUN_TURN
+        } else {
+            HIGH_SUN_TURN
+        };
+        // A sun well under the horizon lights nothing, wherever it is.
+        let up = self.altitude().max(other.altitude()) > SUN_GONE;
+        // The exposure the day cycle sets follows the sun and is expected;
+        // one set by hand is not.
+        let expected = (brightness(self.altitude()) / brightness(other.altitude())).log2();
+        (up && self.sun.angle_between(other.sun) > turn.to_radians())
+            || (up && (self.lux - other.lux).abs() > 0.25 * self.lux.max(other.lux).max(100.0))
+            || (self.lamps - other.lamps).abs() > 0.25
+            || (self.ev100 - other.ev100 - expected).abs() > 0.5
+            || (up && (self.shade - other.shade).abs() > 0.4)
+    }
+
+    /// The sine of the sun's elevation. A directional light shines along its
+    /// forward axis, which is what `sun` is.
+    fn altitude(self) -> f32 {
+        -self.sun.y
+    }
+
+    /// With the part of a cloud in it: a street in a cloud's shade keeps the
+    /// sky's share of the daylight.
+    fn brightness(self) -> f32 {
+        brightness(self.altitude()) * (SKY_SHARE + (1.0 - SKY_SHARE) * self.shade)
+    }
+}
+
+/// Below this elevation, in degrees, the sun counts as low.
+const LOW_SUN: f32 = 15.0;
+/// How far the sun turns, in degrees, before a new cubemap is taken.
+const HIGH_SUN_TURN: f32 = 15.0;
+const LOW_SUN_TURN: f32 = 4.0;
+/// The sine of the elevation under which the sun lights nothing any more,
+/// not the sky either: 17 degrees under the horizon, where the day cycle has
+/// it at no strength.
+const SUN_GONE: f32 = -0.3;
+/// Seconds between two cubemaps at least, once the demo runs.
+const REST: f32 = 2.0;
+
+#[derive(Resource, Default)]
+struct Capture {
+    /// Seconds the scene has been complete.
+    ready: f32,
+    meshes: usize,
+    /// The face drawn this frame.
+    face: Option<u32>,
+    /// Faces still to draw after it.
+    queued: u32,
+    /// Frames the filter still runs.
+    filter: u32,
+    /// Frames until the next face is drawn.
+    wait: u32,
+    /// Seconds since the last cubemap was begun.
+    rest: f32,
+    /// The sun as it is now.
+    now: Option<Light>,
+    /// Cubemaps taken so far.
+    taken: u32,
+    light: Option<Light>,
+    /// The exposure the cubemap in the making is taken with.
+    ev100: f32,
+}
+
+pub(crate) struct StreetProbePlugin;
+
+/// Whether the street has its cubemap. Without the atmosphere or its sky
+/// light there is nothing for it to stand in for.
+pub(crate) fn enabled() -> bool {
+    env_parse::<u32>("BISTRO_STREET_PROBE") != Some(0)
+        && std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none()
+        && std::env::var_os("BISTRO_NO_IBL").is_none()
+}
+
+impl Plugin for StreetProbePlugin {
+    fn build(&self, app: &mut App) {
+        if !enabled() {
+            return;
+        }
+        app.init_resource::<Capture>()
+            .add_systems(Startup, spawn)
+            .add_systems(Update, (capture, cover_discs, light_probes).chain());
+    }
+
+    fn finish(&self, app: &mut App) {
+        if !app.world().contains_resource::<Capture>() {
+            return;
+        }
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .init_resource::<FaceToCopy>()
+            .add_systems(ExtractSchedule, extract_face)
+            .add_systems(
+                Render,
+                copy_face
+                    .after(RenderSystems::Render)
+                    .before(RenderSystems::Cleanup),
+            );
+    }
+}
+
+fn spawn(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let size = Extent3d {
+        width: FACE,
+        height: FACE,
+        depth_or_array_layers: 1,
+    };
+    let mut face = Image::new_fill(
+        size,
+        TextureDimension::D2,
+        &[0; 8],
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    face.texture_descriptor.usage =
+        TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING;
+    let mut cube = Image::new_fill(
+        Extent3d {
+            depth_or_array_layers: 6,
+            ..size
+        },
+        TextureDimension::D2,
+        &[0; 8],
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    cube.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    cube.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    let captured = CaptureImages {
+        face: images.add(face),
+        cube: images.add(cube),
+    };
+
+    commands.spawn((
+        CaptureCamera,
+        Camera3d::default(),
+        Camera {
+            // Before the player's view, which then has this frame's face.
+            order: -10,
+            is_active: false,
+            ..default()
+        },
+        RenderTarget::from(captured.face.clone()),
+        Hdr,
+        Msaa::Off,
+        // The light as it is: the picture is a light source, not a picture.
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Exposure::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        }),
+        Transform::from_translation(VIEWPOINT).looking_to(FACES[0].0, FACES[0].1),
+        AtmosphereSettings::default(),
+        RenderLayers::from_layers(&[0, COVER_LAYER]),
+    ));
+    let cover = meshes.add(Sphere::new(COVER_RADIUS));
+    let black = materials.add(StandardMaterial {
+        base_color: Color::BLACK,
+        unlit: true,
+        ..default()
+    });
+    // One for the sun and one for the moon.
+    for _ in 0..2 {
+        commands.spawn((
+            DiscCover,
+            Mesh3d(cover.clone()),
+            MeshMaterial3d(black.clone()),
+            RenderLayers::layer(COVER_LAYER),
+            NotShadowCaster,
+            Transform::from_translation(VIEWPOINT + Vec3::Y * COVER_DISTANCE),
+        ));
+    }
+
+    // The outdoors: everything on the street side of the bistro's two fronts
+    // and of its door. Each is a box with one side on that wall (the same
+    // frames as the dining room's probes, which end inside the walls; the
+    // glass is between the two, on this side) and the others far away.
+    const FAR: f32 = 160.0;
+    const BOTTOM: f32 = -12.0;
+    const TOP: f32 = 60.0;
+    const EDGE: f32 = 0.1;
+    // (yaw in degrees, from and to along the box's X, from and to along its Z)
+    let boxes = [
+        // The front with the lanterns: the street is at -X.
+        (28.6_f32, -FAR, -3.8_f32, -FAR, FAR),
+        // The front with the terrace: the street is at +Z.
+        (23.5, -FAR, FAR, 0.78, FAR),
+        // In front of the door, between its jambs.
+        (-25.5, -FAR, -0.3, -3.6, 0.2),
+    ];
+    for (yaw, x0, x1, z0, z1) in boxes {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let (x, z) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+        let size = Vec3::new(x1 - x0, TOP - BOTTOM, z1 - z0);
+        commands.spawn((
+            StreetProbe,
+            LightProbe {
+                falloff: Vec3::new(EDGE / size.x, EDGE / size.y, EDGE / size.z),
+            },
+            ParallaxCorrection::None,
+            Transform {
+                translation: Vec3::new(x * cos - z * sin, (BOTTOM + TOP) * 0.5, x * sin + z * cos),
+                rotation: Quat::from_rotation_y(-yaw.to_radians()),
+                scale: size,
+            },
+        ));
+    }
+    commands.spawn(CubemapFilter);
+    commands.insert_resource(captured);
+}
+
+/// Runs the capture camera: one face a frame while a cubemap is being taken.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn capture(
+    time: Res<Time>,
+    mut state: ResMut<Capture>,
+    meshes: Query<(), With<Mesh3d>>,
+    suns: Query<(&DirectionalLight, &GlobalTransform), With<SunLight>>,
+    lamps: Res<LampLevel>,
+    shade: Res<CloudShade>,
+    views: Query<(&Exposure, &RenderFeatures), MainView>,
+    mut cameras: Query<
+        (&mut Camera, &mut Transform, &mut Exposure),
+        (With<CaptureCamera>, Without<SunLight>),
+    >,
+) {
+    let (Ok((view, features)), Ok((mut camera, mut transform, mut exposure))) =
+        (views.single(), cameras.single_mut())
+    else {
+        return;
+    };
+    // Solari lights the scene by tracing rays and has no use for the cubemap.
+    if features.lighting == LightingTechnique::Solari && state.queued == 0 {
+        state.face = None;
+        if camera.is_active {
+            camera.is_active = false;
+        }
+        return;
+    }
+
+    // The scene is complete when no mesh has joined it for a while.
+    let count = meshes.iter().count();
+    if count != state.meshes || count == 0 {
+        state.meshes = count;
+        state.ready = 0.0;
+    } else {
+        state.ready += time.delta_secs();
+    }
+
+    let light = suns.single().ok().map(|(sun, transform)| Light {
+        sun: transform.forward().as_vec3(),
+        lux: sun.illuminance,
+        lamps: (lamps.glow + lamps.lights) * 0.5,
+        ev100: view.ev100,
+        shade: shade.0,
+    });
+
+    state.rest += time.delta_secs();
+    state.now = light;
+
+    // The face drawn last frame is in the cubemap now.
+    if state.face.take().is_some() && state.queued == 0 {
+        state.taken += 1;
+        state.filter = FILTER_FRAMES;
+    } else if state.filter > 0 {
+        state.filter -= 1;
+    }
+
+    if state.queued == 0 && state.ready > 0.5 {
+        // The first cubemap waits for the camera's pipelines; the second has
+        // the first one's light in it (what the street throws back).
+        let wanted = match (state.taken, state.light, light) {
+            (0, ..) => state.ready > 0.5 + WARM_UP,
+            (1, ..) => state.filter == 0,
+            (_, Some(taken), Some(now)) => state.rest > REST && now.differs(taken),
+            _ => false,
+        };
+        if wanted {
+            state.rest = 0.0;
+            state.queued = 6;
+            state.light = light;
+            state.ev100 = view.ev100;
+            info!("street probe: cubemap {}", state.taken + 1);
+        }
+    }
+
+    if state.queued > 0 && state.wait > 0 {
+        // Between two faces of a later cubemap.
+        state.wait -= 1;
+        if camera.is_active {
+            camera.is_active = false;
+        }
+    } else if state.queued > 0 {
+        // A face costs a frame about half as much again (the sun's shadow
+        // maps are drawn for this view too). The first two cubemaps are taken
+        // at once, while the demo starts; later ones a face at a time with
+        // frames between, so that no two slow frames come together.
+        if state.taken >= 2 {
+            state.wait = FACE_GAP;
+        }
+        let face = 6 - state.queued;
+        state.queued -= 1;
+        state.face = Some(face);
+        let (forward, up) = FACES[face as usize];
+        *transform = Transform::from_translation(VIEWPOINT).looking_to(forward, up);
+        exposure.ev100 = state.ev100;
+        camera.is_active = true;
+    } else {
+        // Warming up: the camera draws, nothing is copied.
+        let warming = state.taken == 0 && state.ready > 0.5;
+        if camera.is_active != warming {
+            camera.is_active = warming;
+        }
+    }
+}
+
+/// Keeps a cover between the capture camera and each light's disc.
+fn cover_discs(
+    lights: Query<&GlobalTransform, With<DirectionalLight>>,
+    mut covers: Query<&mut Transform, With<DiscCover>>,
+) {
+    for (light, mut cover) in lights.iter().zip(&mut covers) {
+        // A directional light shines along its forward axis: it is behind.
+        let place = VIEWPOINT + light.back() * COVER_DISTANCE;
+        if cover.translation.distance(place) > 0.5 {
+            cover.translation = place;
+        }
+    }
+}
+
+/// Gives the street's probes the cubemap, at the strength of the sky light.
+#[allow(clippy::type_complexity)]
+fn light_probes(
+    mut commands: Commands,
+    state: Res<Capture>,
+    images: Res<CaptureImages>,
+    views: Query<&EnvironmentMapLight, MainView>,
+    cameras: Query<(Entity, Option<&EnvironmentMapLight>), (With<CaptureCamera>, With<Camera3d>)>,
+    filters: Query<
+        (
+            Entity,
+            Option<&EnvironmentMapLight>,
+            Has<GeneratedEnvironmentMapLight>,
+        ),
+        (With<CubemapFilter>, Without<StreetProbe>, Without<Camera3d>),
+    >,
+    mut probes: Query<
+        (Entity, Option<&mut EnvironmentMapLight>),
+        (With<StreetProbe>, Without<CubemapFilter>, Without<Camera3d>),
+    >,
+) {
+    let Ok((filter, filtered, generated)) = filters.single() else {
+        return;
+    };
+    // The capture camera sees the scene under the sky the player's view has:
+    // without it everything in the shade would be black in the cubemap.
+    if let (Ok(sky), Ok((camera, own))) = (views.single(), cameras.single())
+        && own.is_none_or(|own| {
+            own.diffuse_map != sky.diffuse_map
+                || own.specular_map != sky.specular_map
+                || own.intensity != sky.intensity
+        })
+    {
+        commands.entity(camera).insert(sky.clone());
+    }
+    // The cubemap is the light times the exposure it was taken with.
+    let sky = views.single().map_or(SKY_LIGHT, |sky| sky.intensity);
+    let exposure = Exposure { ev100: state.ev100 }.exposure();
+    // Between two cubemaps the street gets brighter or darker with the sun.
+    let since = match (state.now, state.light) {
+        (Some(now), Some(taken)) => now.brightness() / taken.brightness(),
+        _ => 1.0,
+    };
+    // With the lamps on, the square the cubemap is taken from is the
+    // best-lit place in the scene, and its lamps are in the picture next to
+    // what they light.
+    let lamps = state.now.map_or(0.0, |now| now.lamps.clamp(0.0, 1.0));
+    let intensity = sky / SKY_LIGHT * since * (1.0 + (LAMP_LIT - 1.0) * lamps) / exposure;
+
+    // The filter runs for a few frames once a cubemap is whole: the street
+    // goes from the old cubemap to the new one in one step, and the filter
+    // costs nothing the rest of the time.
+    let filtering = state.filter > 0;
+    if filtering && !generated {
+        commands
+            .entity(filter)
+            .insert(GeneratedEnvironmentMapLight {
+                environment_map: images.cube.clone(),
+                intensity,
+                ..default()
+            });
+    } else if !filtering && generated {
+        commands
+            .entity(filter)
+            .remove::<GeneratedEnvironmentMapLight>();
+    }
+
+    // The probes get the light once the first cubemap is whole: half a
+    // cubemap would be a street lit from three sides.
+    let whole = state.taken > 1 || (state.taken == 1 && state.filter == 0);
+    let Some(filtered) = filtered.filter(|_| whole) else {
+        return;
+    };
+    for (probe, light) in &mut probes {
+        match light {
+            Some(mut light) => {
+                if (light.intensity - intensity).abs() > 1e-3 * intensity {
+                    light.intensity = intensity;
+                }
+            }
+            None => {
+                commands.entity(probe).insert(EnvironmentMapLight {
+                    intensity,
+                    ..filtered.clone()
+                });
+            }
+        }
+    }
+}
+
+fn extract_face(
+    state: Extract<Option<Res<Capture>>>,
+    images: Extract<Option<Res<CaptureImages>>>,
+    mut face: ResMut<FaceToCopy>,
+) {
+    face.0 = match (state.as_ref(), images.as_ref()) {
+        (Some(state), Some(images)) => state
+            .face
+            .map(|face| (images.face.clone(), images.cube.clone(), face)),
+        _ => None,
+    };
+}
+
+/// Copies the face the capture camera has just drawn into the cubemap.
+fn copy_face(
+    face: Res<FaceToCopy>,
+    images: Res<RenderAssets<GpuImage>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+) {
+    let Some((from, cube, layer)) = &face.0 else {
+        return;
+    };
+    let (Some(from), Some(cube)) = (images.get(from), images.get(cube)) else {
+        return;
+    };
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+        label: Some("street_probe_face"),
+    });
+    encoder.copy_texture_to_texture(
+        TexelCopyTextureInfo {
+            texture: &from.texture,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        TexelCopyTextureInfo {
+            texture: &cube.texture,
+            mip_level: 0,
+            origin: Origin3d {
+                x: 0,
+                y: 0,
+                z: *layer,
+            },
+            aspect: TextureAspect::All,
+        },
+        Extent3d {
+            width: FACE,
+            height: FACE,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+}

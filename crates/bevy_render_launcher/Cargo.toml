@@ -1,0 +1,22 @@
+[package]
+name = "bevy_render_launcher"
+version = "0.1.0"
+edition = "2024"
+description = "A small pre-launch menu for Bevy (wgpu) games: detect the GPUs and graphics APIs, let the player pick one, start the game on it."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "launcher"
+path = "src/main.rs"
+
+[dependencies]
+# Same wgpu as Bevy 0.20, so adapter names match what the game sees.
+wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "metal", "gles"] }
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+# OpenGL renderer: the menu should not open a device on the GPUs it lists.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }

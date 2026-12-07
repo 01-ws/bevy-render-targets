@@ -1,0 +1,36 @@
+[package]
+name = "bistro_demo"
+version = "0.1.0"
+edition = "2024"
+description = "Bistro validation scene for bevy-render-targets: CORTAO/VBAO and FSR/DLSS."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { version = "0.20.1", features = [
+    "bevy_camera_controller",
+    "free_camera",
+    "ktx2",
+    "zstd_rust",
+    "basis-universal",
+    "pbr_transmission_textures",
+] }
+bevy_cortao = { path = "../.." }
+bevy_render_targets = { path = "../bevy_render_targets", default-features = false }
+# Only for the `trace` feature: puts wgpu's own profiling scopes into the trace.
+profiling = { version = "1", optional = true, features = ["profile-with-tracing"] }
+
+[features]
+# Vendor-neutral default: FSR 3.1 + static DXC (so FSR also works on DX12).
+# DLSS is opt in; it is not needed on AMD/Intel and pulls in the NVIDIA SDK.
+default = ["upscaling", "dxc", "fsr4", "xess", "solari"]
+full = ["bevy_render_targets/full"]
+upscaling = ["bevy_render_targets/upscaling"]
+dxc = ["bevy_render_targets/dxc"]
+fsr4 = ["bevy_render_targets/fsr4"]
+xess = ["bevy_render_targets/xess"]
+dlss = ["bevy_render_targets/dlss"]
+# Solari raytraced lighting; pure wgpu, so it is in the default bundle.
+solari = ["bevy_render_targets/solari"]
+# Writes a Chrome trace (trace-*.json, open in https://ui.perfetto.dev) of Bevy's systems and
+# wgpu-core/wgpu-hal calls. Build it into its own target dir; it is slower than a plain build.
+trace = ["bevy/trace_chrome", "dep:profiling"]

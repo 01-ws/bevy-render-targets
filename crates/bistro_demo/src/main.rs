@@ -1,0 +1,2329 @@
+//! Bistro exterior demo for the CORTAO + upscaler renderer features.
+//!
+//! Run with the full bundle:
+//! `cargo run -p bistro_demo --release`
+//!
+//! The scene assets are not committed. See `scripts/prepare_bistro.js` and
+//! `docs/bistro.md`.
+
+use std::{collections::VecDeque, f32::consts::PI};
+
+#[cfg(any(feature = "full", feature = "dlss", feature = "xess"))]
+use bevy::render::RenderPlugin;
+use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    camera::{Exposure, Hdr, primitives::Aabb},
+    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
+    color::LinearRgba,
+    curve::cubic_splines::LinearSpline,
+    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    gltf::GltfMaterialName,
+    light::{
+        Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, Skybox, SunDisk,
+        TransmittedShadowReceiver, atmosphere::ScatteringMedium,
+    },
+    pbr::{AtmosphereSettings, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
+    post_process::{
+        auto_exposure::{AutoExposure, AutoExposureCompensationCurve, AutoExposurePlugin},
+        bloom::Bloom,
+    },
+    prelude::*,
+    render::render_resource::Face,
+    window::{MonitorSelection, PrimaryWindow, WindowMode, WindowPosition},
+    world_serialization::WorldInstanceReady,
+};
+use bevy_cortao::{Cortao, CortaoDisplay};
+use bevy_render_targets::{
+    AoTechnique, CameraCut, LightingTechnique, RenderExtrasPlugin, RenderExtrasPrePlugin,
+    RenderFeatures, RendererCapabilities, UpscalerQuality, UpscalerTechnique,
+};
+
+#[cfg(feature = "solari")]
+mod ao_reference;
+mod bench;
+mod cli;
+mod clouds;
+mod pause;
+mod settings;
+mod street_probe;
+mod tour;
+
+/// The player's camera. The street's reflection probe has a camera of its
+/// own (`street_probe`), which is not what any setting or control is about.
+pub(crate) type MainView = (With<Camera3d>, Without<street_probe::CaptureCamera>);
+use cli::{Cli, configure_environment};
+use settings::{LightingState, SettingsPlugin, SettingsRoot, sun_transform};
+
+fn main() {
+    let cli = Cli::parse();
+    configure_environment(&cli);
+
+    let mut app = App::new();
+    app.add_plugins(RenderExtrasPrePlugin);
+
+    #[allow(unused_mut)]
+    let mut default_plugins = DefaultPlugins
+        .set(ImagePlugin {
+            // `BISTRO_ANISOTROPY=n` replaces the glTF samplers with a trilinear,
+            // n-times anisotropic one (Bevy only uses the glTF filters while
+            // the default sampler is not anisotropic).
+            default_sampler: match env_parse::<u16>("BISTRO_ANISOTROPY") {
+                Some(n) if n > 1 => bevy::image::ImageSamplerDescriptor {
+                    anisotropy_clamp: n,
+                    ..bevy::image::ImageSamplerDescriptor::linear()
+                },
+                _ => bevy::image::ImageSamplerDescriptor::default(),
+            },
+        })
+        .set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "CORTAO - Bistro".into(),
+                resolution: (cli.width(), cli.height()).into(),
+                mode: if cli.fullscreen() {
+                    // `Current` can fail before the window has a monitor on the
+                    // Intel display; the primary monitor is the laptop panel.
+                    WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+                } else {
+                    WindowMode::Windowed
+                },
+                // Vsync, except in a benchmark (see `bench`); `BISTRO_PRESENT`
+                // fixes the mode for both.
+                present_mode: match std::env::var("BISTRO_PRESENT").as_deref() {
+                    Ok("immediate") => bevy::window::PresentMode::AutoNoVsync,
+                    Ok("mailbox") => bevy::window::PresentMode::Mailbox,
+                    _ => bevy::window::PresentMode::AutoVsync,
+                },
+                ..default()
+            }),
+            ..default()
+        });
+
+    // DLSS and XeSS take part in Vulkan device creation; this keeps WGPU_BACKEND=dx12 working.
+    #[cfg(any(feature = "full", feature = "dlss", feature = "xess"))]
+    {
+        default_plugins = default_plugins.set(RenderPlugin {
+            render_creation: bevy_render_targets::render_creation(),
+            ..default()
+        });
+    }
+
+    app.add_plugins(default_plugins)
+        .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .add_plugins(FreeCameraPlugin)
+        .add_plugins(RenderExtrasPlugin)
+        .insert_resource(LightingState {
+            azimuth_deg: cli.sun_azimuth(),
+            elevation_deg: cli.sun_elevation(),
+        })
+        .add_plugins(SettingsPlugin)
+        .add_plugins(pause::PausePlugin)
+        .add_plugins(bench::BenchPlugin {
+            player: cli.benchmark(),
+        })
+        .add_plugins(tour::TourPlugin)
+        .add_plugins(clouds::CloudsPlugin);
+    // `BISTRO_AO_REFERENCE=1`: the ambient occlusion is ray-traced, to measure
+    // the screen-space techniques against (see `ao_reference.rs`).
+    #[cfg(feature = "solari")]
+    if env_parse::<u32>("BISTRO_AO_REFERENCE").is_some_and(|on| on != 0) {
+        app.add_plugins(ao_reference::AoReferencePlugin);
+    }
+    app.add_systems(PostUpdate, frame_generation_debug)
+        .insert_resource(GlobalAmbientLight {
+            color: Color::srgb(0.58, 0.68, 0.82),
+            brightness: if std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none() {
+                0.0
+            } else {
+                cli.ambient()
+            },
+            ..default()
+        })
+        // Atmosphere supplies the sky; the static-environment fallback keeps a
+        // soft blue background.
+        .insert_resource(ClearColor(
+            if std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none() {
+                Color::srgb(0.0, 0.0, 0.0)
+            } else {
+                Color::srgb(0.55, 0.68, 0.86)
+            },
+        ))
+        .insert_resource(cli.policy())
+        .insert_resource(cli)
+        .init_resource::<DisplayState>()
+        .init_resource::<CameraMode>()
+        .init_resource::<WalkState>()
+        .init_resource::<DayNight>()
+        .init_resource::<LampLevel>()
+        .init_resource::<LampMaterials>()
+        .init_resource::<TranslucentMaterials>()
+        .add_systems(Startup, (setup, spawn_stats, log_bindless))
+        .add_systems(
+            Update,
+            (
+                (
+                    controls,
+                    update_camera_mode,
+                    update_mode_ui,
+                    day_night_cycle,
+                )
+                    .chain(),
+                sync_taa,
+                animate_cortao_seed,
+                update_stats,
+                toggle_fullscreen,
+            ),
+        )
+        .add_observer(drop_interior_shell)
+        .add_observer(fix_scene_materials)
+        .add_observer(scale_fake_gi)
+        .add_observer(queue_scene_lights)
+        .add_systems(Last, add_pending_scene_lights)
+        .add_systems(Update, stage_lamps.after(day_night_cycle))
+        .add_systems(Update, shade_sun.after(day_night_cycle))
+        .add_systems(Update, stage_translucency)
+        .add_plugins((AutoExposurePlugin, street_probe::StreetProbePlugin))
+        .add_systems(Startup, spawn_interior_probe)
+        .add_systems(Update, (stage_auto_exposure, stage_interior_probe))
+        .add_systems(
+            Update,
+            apply_perf
+                .run_if(resource_exists::<ScaleProfile>)
+                .run_if(resource_exists::<PerfKnobs>),
+        );
+
+    app.run();
+}
+
+/// Scene-cost profile. `Igpu` is picked automatically on integrated GPUs
+/// (`BISTRO_PROFILE=full|igpu` overrides) and trades shadow and practical-light
+/// reach for frame time; every individual `BISTRO_*` knob still wins.
+///
+/// Measured on Iris Xe, Vulkan, 1920x1200: 16.3 -> 22.3 FPS.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScaleProfile {
+    Full,
+    Igpu,
+}
+
+impl ScaleProfile {
+    fn detect(adapter: Option<&bevy::render::renderer::RenderAdapterInfo>) -> Self {
+        match std::env::var("BISTRO_PROFILE").as_deref() {
+            Ok("igpu") | Ok("low") => return Self::Igpu,
+            Ok("full") | Ok("high") => return Self::Full,
+            _ => {}
+        }
+        // `wgpu::DeviceType` is not re-exported by Bevy; its Debug name is stable.
+        match adapter
+            .map(|info| format!("{:?}", info.device_type))
+            .as_deref()
+        {
+            Some("IntegratedGpu") => Self::Igpu,
+            _ => Self::Full,
+        }
+    }
+
+    pub(crate) fn pick<T>(self, full: T, igpu: T) -> T {
+        match self {
+            Self::Full => full,
+            Self::Igpu => igpu,
+        }
+    }
+
+    /// Sun shadow-map resolution; `BISTRO_SHADOW_MAP_SIZE` wins.
+    fn shadow_map_size(self) -> usize {
+        env_parse("BISTRO_SHADOW_MAP_SIZE").unwrap_or(self.pick(2048, 1024))
+    }
+
+    /// Sun cascades; `BISTRO_CASCADES` and `BISTRO_SHADOW_DISTANCE` win.
+    fn cascades(self) -> bevy::light::CascadeShadowConfig {
+        CascadeShadowConfigBuilder {
+            num_cascades: env_parse("BISTRO_CASCADES").unwrap_or(self.pick(3, 2)),
+            minimum_distance: 0.05,
+            maximum_distance: env_parse("BISTRO_SHADOW_DISTANCE").unwrap_or(self.pick(100.0, 60.0)),
+            first_cascade_far_bound: 10.0,
+            ..default()
+        }
+        .build()
+    }
+
+    /// Contact shadows, Bevy's screen-space shadows for what a shadow map is
+    /// too coarse for: 0 none, 1 the sun's, 2 the lamps' too;
+    /// `BISTRO_CONTACT_SHADOWS` wins. The sun's cost 5% of the frame rate on
+    /// the RX 6850M XT and 6% on the Iris Xe, so the integrated-GPU profile
+    /// has none. The lamps' cost a third of the frame rate, for every lamp a
+    /// pixel is lit by marches the depth buffer.
+    fn contact_shadows(self) -> u32 {
+        env_parse("BISTRO_CONTACT_SHADOWS").unwrap_or(self.pick(1, 0))
+    }
+
+    /// Practical-light reach; `BISTRO_LIGHT_RANGE_SCALE` wins.
+    fn light_range_scale(self) -> f32 {
+        env_parse::<f32>("BISTRO_LIGHT_RANGE_SCALE").unwrap_or(self.pick(1.0, 0.5))
+    }
+}
+
+/// Whether the camera draws its meshes directly instead of with Bevy's
+/// indirect, GPU-culled draws. `BISTRO_DIRECT_DRAWING=0|1` overrides.
+///
+/// On DirectX 12 an indirect draw call that carries the first instance takes
+/// Intel's driver about 0.1 ms. Opaque meshes go out in a few multi-draws, but
+/// every glass and transparent mesh is a call of its own, so the glass pass
+/// alone took 8 ms. Measured on Iris Xe, DX12, 1920x1200: 15.8 -> 21.0 FPS
+/// (Vulkan: 22.6). AMD pays 0.35 ms for the same calls and keeps GPU culling.
+fn direct_drawing(adapter: Option<&bevy::render::renderer::RenderAdapterInfo>) -> bool {
+    const INTEL: u32 = 0x8086;
+    if let Some(wanted) = env_parse::<u32>("BISTRO_DIRECT_DRAWING") {
+        return wanted != 0;
+    }
+    // `wgpu::Backend` is not re-exported by Bevy; its Debug name is stable.
+    adapter.is_some_and(|info| info.vendor == INTEL && format!("{:?}", info.backend) == "Dx12")
+}
+
+/// Scene costs the settings panel switches at run time, on top of [`ScaleProfile`].
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct PerfKnobs {
+    /// Sun shadow maps (`BISTRO_SUN_SHADOWS=0` starts with them off).
+    pub sun_shadows: bool,
+    /// The point lights placed at the scene's lamps (`BISTRO_NO_PRACTICAL_LIGHTS`
+    /// does not place them at all).
+    pub practical_lights: bool,
+    /// Leaves and curtains let light through (`BISTRO_TRANSLUCENCY=0` starts
+    /// without). Each light is worked out a second time for their far side.
+    pub translucency: bool,
+    /// The exposure follows what the camera sees (`BISTRO_AUTO_EXPOSURE=0`
+    /// starts without). Not a cost; it is here because the panel switches it.
+    pub auto_exposure: bool,
+}
+
+impl PerfKnobs {
+    fn from_env() -> Self {
+        Self {
+            sun_shadows: env_parse::<u32>("BISTRO_SUN_SHADOWS") != Some(0),
+            practical_lights: true,
+            translucency: env_parse::<u32>("BISTRO_TRANSLUCENCY") != Some(0)
+                && std::env::var_os("BISTRO_NO_TRANSMISSION").is_none(),
+            auto_exposure: env_parse::<u32>("BISTRO_AUTO_EXPOSURE") != Some(0),
+        }
+    }
+}
+
+/// The base colour of window glass: the share of the light it lets through.
+const CLEAR_GLASS: f32 = 0.92;
+/// Glass's `StandardMaterial::reflectance`. 0.5 is real glass (4% head-on,
+/// everything at a grazing angle); Bevy fades reflections out below that.
+/// Real glass needs something real to reflect: with the street's cubemap a
+/// pane shows the houses opposite. Without it a pane would mirror the sky
+/// map's horizon and hide the room, so its reflections are faded out.
+const GLASS_REFLECTANCE: f32 = 0.5;
+const GLASS_REFLECTANCE_SKY_ONLY: f32 = 0.2;
+
+/// How much of the light on the far side of a leaf comes through it. Bevy's
+/// own Bistro example uses this for every cut-out material.
+const LEAF_TRANSMISSION: f32 = 0.6;
+
+/// The cut-out materials that are thin and let light through: leaves, plants,
+/// curtains. (The forged iron and the lettering are cut-outs too.)
+fn lets_light_through(name: &str) -> bool {
+    name.contains("foliage") || name.contains("plants") || name.contains("curtain")
+}
+
+/// The materials of [`lets_light_through`], for [`stage_translucency`].
+#[derive(Resource, Default)]
+pub(crate) struct TranslucentMaterials(Vec<Handle<StandardMaterial>>);
+
+/// What auto exposure aims for. Bevy's auto exposure measures the picture's
+/// brightness (the mean of log2 luminance, the darkest and brightest tenth
+/// left out) and corrects it to a target. The target here is
+/// `AUTO_EXPOSURE_FLOOR` for a dark picture, and a brighter picture keeps a
+/// third of what it has over that: a sunlit square stays brighter than a
+/// shaded street. The exposure the day/night cycle sets (EV100 13.5 by day, 6
+/// at night) is where the measurement starts from, so the night stays night;
+/// the room behind the windows, 100 times darker than the street by day, is
+/// what this is for.
+const AUTO_EXPOSURE_FLOOR: f32 = -3.4;
+const AUTO_EXPOSURE_FOLLOW: f32 = 0.35;
+const AUTO_EXPOSURE_AT_ZERO: f32 = -1.8;
+/// The measured range, in stops around the exposure the camera is set to.
+const AUTO_EXPOSURE_RANGE: std::ops::RangeInclusive<f32> = -10.0..=6.0;
+
+/// Puts Bevy's auto exposure on the camera, or takes it off, with the panel's
+/// row (`BISTRO_AUTO_EXPOSURE=0` starts without).
+fn stage_auto_exposure(
+    mut commands: Commands,
+    knobs: Option<Res<PerfKnobs>>,
+    cameras: Query<(Entity, Has<AutoExposure>), crate::MainView>,
+    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
+    mut curve: Local<Option<Handle<AutoExposureCompensationCurve>>>,
+) {
+    let on = knobs.is_none_or(|knobs| knobs.auto_exposure);
+    for (camera, has) in &cameras {
+        if on && !has {
+            let floor = env_parse("BISTRO_AUTO_EXPOSURE_FLOOR").unwrap_or(AUTO_EXPOSURE_FLOOR);
+            let handle = curve.get_or_insert_with(|| {
+                // Where the line through AT_ZERO meets the floor.
+                let knee = (floor - AUTO_EXPOSURE_AT_ZERO) / AUTO_EXPOSURE_FOLLOW;
+                let top = *AUTO_EXPOSURE_RANGE.end();
+                curves.add(
+                    AutoExposureCompensationCurve::from_curve(LinearSpline::new([
+                        Vec2::new(*AUTO_EXPOSURE_RANGE.start(), floor),
+                        Vec2::new(knee, floor),
+                        Vec2::new(top, AUTO_EXPOSURE_AT_ZERO + AUTO_EXPOSURE_FOLLOW * top),
+                    ]))
+                    .expect("the curve's points are in order"),
+                )
+            });
+            commands.entity(camera).insert(AutoExposure {
+                range: AUTO_EXPOSURE_RANGE,
+                compensation_curve: handle.clone(),
+                ..default()
+            });
+        } else if !on && has {
+            commands.entity(camera).remove::<AutoExposure>();
+        }
+    }
+}
+
+/// The light inside the bistro that is not a lamp's: daylight that came in
+/// through the windows, and what the room's own surfaces pass on.
+#[derive(Component)]
+struct InteriorProbe;
+
+/// Luminance of the room by day and at night, in cd/m2. An evenly lit room of
+/// 100 cd/m2 has about 300 lux on its surfaces.
+const INTERIOR_DAY: f32 = 120.0;
+const INTERIOR_NIGHT: f32 = 6.0;
+
+/// Reflection probes over the bistro's dining room.
+///
+/// Without them the room is lit by the sky like everything else: the sky
+/// light has no shadows, so by day the room is filled with blue light that
+/// could never get in, and every glossy surface in it reflects the sky.
+/// Inside a probe the surroundings are a room: an even warm white.
+///
+/// A probe is a box and the room is not: its two street fronts are 95 degrees
+/// apart and the door cuts the corner between them. So there are three boxes:
+/// one turned to each front and ending inside that front's wall, and one
+/// behind the door, ending just inside it. The street side of the walls and
+/// of the door keeps the sky.
+fn spawn_interior_probe(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    if std::env::var_os("BISTRO_NO_INTERIOR").is_some()
+        || env_parse::<u32>("BISTRO_INTERIOR_PROBE") == Some(0)
+    {
+        return;
+    }
+    // Below the floor and above the ceiling there is nothing to light.
+    const BOTTOM: f32 = -1.5;
+    const TOP: f32 = 8.0;
+    // The weight of a probe falls to nothing over this distance at its sides.
+    const EDGE: f32 = 0.1;
+    // (yaw in degrees, from and to along the box's X, from and to along its Z)
+    let boxes = [
+        // Along the front with the lanterns; X goes into the room.
+        (28.6_f32, -3.5_f32, 16.5_f32, -21.0_f32, -1.5_f32),
+        // Along the front with the terrace; +Z is the street.
+        (23.5, -0.3, 16.5, -3.0, 0.95),
+        // Behind the door, which cuts the corner between the two fronts at
+        // 65 degrees to the X axis: from just inside it into the room, and
+        // between its jambs.
+        (-25.5, -0.24, 3.0, -3.3, -0.1),
+    ];
+    for (yaw, x0, x1, z0, z1) in boxes {
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let (x, z) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+        let size = Vec3::new(x1 - x0, TOP - BOTTOM, z1 - z0);
+        commands.spawn((
+            InteriorProbe,
+            LightProbe {
+                falloff: Vec3::new(EDGE / size.x, 0.02, EDGE / size.z),
+            },
+            EnvironmentMapLight {
+                intensity: INTERIOR_DAY,
+                ..EnvironmentMapLight::solid_color(&mut images, Color::srgb(1.0, 0.92, 0.8))
+            },
+            Transform {
+                translation: Vec3::new(x * cos - z * sin, (BOTTOM + TOP) * 0.5, x * sin + z * cos),
+                rotation: Quat::from_rotation_y(-yaw.to_radians()),
+                scale: size,
+            },
+        ));
+    }
+}
+
+/// A cloud in front of the sun dims it for the scene. The light's colour
+/// carries it: its illuminance stays what the sky and the sliders say.
+fn shade_sun(
+    shade: Res<clouds::CloudShade>,
+    mut suns: Query<&mut DirectionalLight, With<SunLight>>,
+) {
+    let Ok(mut sun) = suns.single_mut() else {
+        return;
+    };
+    let color = SUN_COLOR.to_linear();
+    let shaded = Color::linear_rgb(
+        color.red * shade.0,
+        color.green * shade.0,
+        color.blue * shade.0,
+    );
+    if sun.color != shaded {
+        sun.color = shaded;
+    }
+}
+
+/// The room is as bright as the daylight outside lets it be.
+fn stage_interior_probe(
+    suns: Query<&DirectionalLight, With<SunLight>>,
+    shade: Res<clouds::CloudShade>,
+    mut probes: Query<&mut EnvironmentMapLight, With<InteriorProbe>>,
+) {
+    let Ok(sun) = suns.single() else {
+        return;
+    };
+    let daylight =
+        (sun.illuminance / 100_000.0).clamp(0.0, 1.0) * (SKY_SHARE + (1.0 - SKY_SHARE) * shade.0);
+    let intensity = INTERIOR_NIGHT + (INTERIOR_DAY - INTERIOR_NIGHT) * daylight;
+    for mut probe in &mut probes {
+        if (probe.intensity - intensity).abs() > 0.01 * intensity {
+            probe.intensity = intensity;
+        }
+    }
+}
+
+/// Switches translucency with the panel's row. Under Solari it is off: a
+/// surface that lets light through is drawn forward, where the sun and the
+/// lamps light it without shadows while everything around it is lit by rays,
+/// and in the shade and at dusk the leaves glowed.
+fn stage_translucency(
+    knobs: Option<Res<PerfKnobs>>,
+    translucent: Res<TranslucentMaterials>,
+    capabilities: Option<Res<RendererCapabilities>>,
+    cameras: Query<&RenderFeatures, crate::MainView>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut applied: Local<Option<(bool, usize)>>,
+) {
+    let raytraced = capabilities.is_some_and(|capabilities| {
+        cameras.iter().any(|features| {
+            features.lighting == LightingTechnique::Solari
+                && capabilities.supports_lighting(LightingTechnique::Solari)
+        })
+    });
+    let on = knobs.is_none_or(|knobs| knobs.translucency) && !raytraced;
+    let state = (on, translucent.0.len());
+    if *applied == Some(state) {
+        return;
+    }
+    *applied = Some(state);
+    let transmission = if on { LEAF_TRANSMISSION } else { 0.0 };
+    for handle in &translucent.0 {
+        if let Some(mut material) = materials.get_mut(handle)
+            && material.diffuse_transmission != transmission
+        {
+            material.diffuse_transmission = transmission;
+        }
+    }
+}
+
+/// A point light placed at a lamp, with the range it has at full profile.
+#[derive(Component)]
+pub(crate) struct PracticalLight {
+    base_range: f32,
+    base_intensity: f32,
+    /// When it comes on at dusk, 0..1: lamps switch on one by one.
+    order: f32,
+}
+
+/// How far the lamps are on, 0..1. They follow the sun's height, on a
+/// hand-placed sky as under the clock: the lamp glass and signs (`glow`) come
+/// on as the sun sets, then the point lights (`lights`) one by one; at dawn
+/// the other way round. `BISTRO_LAMPS_BY_DAY=1` keeps both on at any hour.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LampLevel {
+    pub glow: f32,
+    pub lights: f32,
+}
+
+impl Default for LampLevel {
+    fn default() -> Self {
+        Self {
+            glow: 1.0,
+            lights: 1.0,
+        }
+    }
+}
+
+impl LampLevel {
+    /// From the sine of the sun's altitude.
+    fn from_sun(altitude: f32) -> Self {
+        Self {
+            // From 10 degrees above the horizon to just below it.
+            glow: 1.0 - smoothstep(-0.02, 0.17, altitude),
+            // From just above the horizon to 11 degrees below it.
+            lights: 1.0 - smoothstep(-0.2, 0.02, altitude),
+        }
+    }
+}
+
+/// The lamp materials, their full emission and what to multiply it by under
+/// Solari, for [`stage_lamps`].
+#[derive(Resource, Default)]
+pub(crate) struct LampMaterials {
+    materials: Vec<(Handle<StandardMaterial>, LinearRgba, f32)>,
+    seen: std::collections::HashSet<AssetId<StandardMaterial>>,
+}
+
+/// Scales lamp emission and practical lights to [`LampLevel`].
+#[allow(clippy::too_many_arguments)]
+fn stage_lamps(
+    level: Res<LampLevel>,
+    knobs: Option<Res<PerfKnobs>>,
+    lamp_materials: Res<LampMaterials>,
+    capabilities: Option<Res<RendererCapabilities>>,
+    cameras: Query<&RenderFeatures, crate::MainView>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut lights: Query<(&PracticalLight, &mut PointLight, &mut Visibility)>,
+    mut applied: Local<(f32, usize, bool)>,
+) {
+    let glow = level.glow;
+    let count = lamp_materials.materials.len();
+    // Under Solari the lamp glass is the light: its emission is radiance, and
+    // the point lights below light nothing but glass.
+    let raytraced = capabilities.is_some_and(|capabilities| {
+        cameras.iter().any(|features| {
+            features.lighting == LightingTechnique::Solari
+                && capabilities.supports_lighting(LightingTechnique::Solari)
+        })
+    });
+    if (applied.0 - glow).abs() > 0.002
+        || applied.1 != count
+        || applied.2 != raytraced
+        || (glow != applied.0 && (glow == 0.0 || glow == 1.0))
+    {
+        for (handle, full, radiance) in &lamp_materials.materials {
+            if let Some(mut material) = materials.get_mut(handle) {
+                let gain = if raytraced { *radiance } else { 1.0 };
+                material.emissive = *full * (glow * gain);
+            }
+        }
+        *applied = (glow, count, raytraced);
+    }
+    let enabled = knobs.is_none_or(|knobs| knobs.practical_lights);
+    for (practical, mut light, mut visibility) in &mut lights {
+        let start = practical.order * 0.8;
+        let on = smoothstep(start, start + 0.2, level.lights);
+        let intensity = practical.base_intensity * on;
+        if (light.intensity - intensity).abs() > 1e-3 {
+            light.intensity = intensity;
+        }
+        visibility.set_if_neq(if enabled && on > 0.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// A stable 0..1 number per lamp position.
+fn lamp_order(position: Vec3) -> f32 {
+    let hash = (position.dot(Vec3::new(12.9898, 78.233, 37.719))).sin() * 43_758.547;
+    hash.fract().abs()
+}
+
+/// Applies the profile and the panel's knobs when either changes, so the
+/// panel can switch them without a restart.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn apply_perf(
+    profile: Res<ScaleProfile>,
+    knobs: Res<PerfKnobs>,
+    capabilities: Res<RendererCapabilities>,
+    cameras: Query<&RenderFeatures, crate::MainView>,
+    mut raytraced: Local<bool>,
+    mut shadow_map: ResMut<bevy::light::DirectionalLightShadowMap>,
+    mut suns: Query<(&mut DirectionalLight, &mut bevy::light::CascadeShadowConfig), With<SunLight>>,
+    mut lights: Query<(&PracticalLight, &mut PointLight)>,
+) {
+    // Solari traces the sun's shadows, so its shadow maps would be drawn for
+    // nothing.
+    let solari = cameras.iter().any(|features| {
+        features.lighting == LightingTechnique::Solari
+            && capabilities.supports_lighting(LightingTechnique::Solari)
+    });
+    if !(profile.is_changed() || knobs.is_changed() || solari != *raytraced) {
+        return;
+    }
+    *raytraced = solari;
+    let size = profile.shadow_map_size();
+    if shadow_map.size != size {
+        shadow_map.size = size;
+    }
+    for (mut sun, mut cascades) in &mut suns {
+        let shadow_maps = knobs.sun_shadows && !solari;
+        if sun.shadow_maps_enabled != shadow_maps {
+            sun.shadow_maps_enabled = shadow_maps;
+        }
+        // The sun's contact shadows go with its shadow maps.
+        let contact = shadow_maps && profile.contact_shadows() >= 1;
+        if sun.contact_shadows_enabled != contact {
+            sun.contact_shadows_enabled = contact;
+        }
+        *cascades = profile.cascades();
+    }
+    // `stage_lamps` shows and hides the lights.
+    let scale = profile.light_range_scale();
+    for (practical, mut light) in &mut lights {
+        light.range = practical.base_range * scale;
+    }
+    info!("Scene profile {:?}, {knobs:?}", *profile);
+}
+
+/// Whether `StandardMaterial` is bindless on this device. Without it every
+/// material is its own bind group and batch, which costs DX12 a lot of CPU
+/// time per frame (see `patches/README.md`).
+fn log_bindless(device: Option<Res<bevy::render::renderer::RenderDevice>>) {
+    let Some(device) = device else {
+        return;
+    };
+    let bindless = bevy::render::material_bind_groups::material_uses_bindless_resources::<
+        StandardMaterial,
+    >(&device);
+    let limits = device.limits();
+    info!(
+        "StandardMaterial bindless: {bindless} (texture binding arrays: {}, sampler array limit: {}, slab: {})",
+        device
+            .features()
+            .contains(bevy::render::settings::WgpuFeatures::TEXTURE_BINDING_ARRAY),
+        limits.max_binding_array_sampler_elements_per_shader_stage,
+        bevy::render::render_resource::auto_bindless_slab_resource_limit(),
+    );
+}
+
+fn setup(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut scattering_mediums: ResMut<Assets<ScatteringMedium>>,
+    lighting: Res<LightingState>,
+    cli: Res<Cli>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+) {
+    let profile = ScaleProfile::detect(adapter.as_deref());
+    info!("Scene profile: {profile:?} (BISTRO_PROFILE=full|igpu overrides)");
+    commands.insert_resource(profile);
+    commands.insert_resource(PerfKnobs::from_env());
+    commands.insert_resource(bevy::light::DirectionalLightShadowMap {
+        size: profile.shadow_map_size(),
+    });
+
+    let use_atmosphere = std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none();
+    if use_atmosphere {
+        let medium = scattering_mediums.add(ScatteringMedium::earth(256, 256));
+        commands.spawn(Atmosphere::earth(medium));
+    }
+
+    commands.spawn(WorldAssetRoot(
+        asset_server.load("bistro/BistroExterior.gltf#Scene0"),
+    ));
+    // The interior is visible through the cafe/shop windows and carries its
+    // own practical lights. The original Bistro demo loads both scenes.
+    if std::env::var_os("BISTRO_NO_INTERIOR").is_none() {
+        commands.spawn((
+            WorldAssetRoot(asset_server.load("bistro/BistroInterior_Wine.gltf#Scene0")),
+            InteriorScene,
+            interior_fit(),
+        ));
+    }
+
+    // The upstream "fake GI" file is not bounce light: its seven spot lights
+    // point straight up/sideways (90 degrees about X), so they illuminate the
+    // undersides of awnings, tables, plants, and facades. With the qian-o
+    // conversion they read as a strong light from below and blow out nearby
+    // props. They are opt-in for comparison with the upstream demo.
+    if cli.fake_gi() {
+        commands.spawn((
+            WorldAssetRoot(asset_server.load("bistro/BistroExteriorFakeGI.gltf#Scene0")),
+            FakeGiRoot,
+        ));
+    }
+
+    // `BISTRO_CAMERA=n` selects one of the captured static cameras.
+    let presets = camera_presets();
+    let mut start_transform = presets[cli.camera().unwrap_or(0).min(presets.len() - 1)];
+    // `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` place the camera
+    // exactly, for scripted captures of one spot.
+    let vec3 = |name: &str| -> Option<Vec3> {
+        let value = std::env::var(name).ok()?;
+        let parts: Vec<f32> = value
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        (parts.len() == 3).then(|| Vec3::new(parts[0], parts[1], parts[2]))
+    };
+    if let (Some(position), Some(target)) =
+        (vec3("BISTRO_CAMERA_POS"), vec3("BISTRO_CAMERA_LOOK_AT"))
+    {
+        start_transform = Transform::from_translation(position).looking_at(target, Vec3::Y);
+    }
+
+    let no_ibl = std::env::var_os("BISTRO_NO_IBL").is_some();
+    let ibl_intensity = cli.ibl();
+
+    let camera = commands
+        .spawn((
+            Camera3d::default(),
+            Hdr,
+            Msaa::Off,
+            Exposure {
+                ev100: cli.exposure(),
+            },
+            start_transform,
+            Projection::Perspective(PerspectiveProjection {
+                fov: PI / 3.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
+            FreeCamera {
+                walk_speed: 8.0,
+                run_speed: 24.0,
+                ..default()
+            },
+            // Window glass is a transmissive material: what is behind it is
+            // read from a copy of the picture made before the glass is drawn.
+            // With 0 steps there is no copy and every pane is black, which
+            // hides the interior (Bevy's own Bistro example uses 0, with a
+            // scene file whose glass is not transmissive).
+            ScreenSpaceTransmission {
+                steps: env_parse("BISTRO_TRANSMISSION_STEPS").unwrap_or(1),
+                quality: ScreenSpaceTransmissionQuality::Low,
+            },
+            RenderFeatures {
+                // GTAO is the cleaner default for this scene; press O for CORTAO.
+                ao: cli.ao(),
+                upscaler: cli.upscaler(),
+                upscaler_quality: cli.quality(),
+                frame_generation: cli.framegen(),
+                lighting: cli.lighting(),
+                // ReSTIR follows the denoiser (`SolariDenoiser::default_restir`,
+                // measured in docs/solari-denoising.md) unless
+                // `BISTRO_SOLARI_RESTIR` is 0 or 1.
+                solari_restir: env_parse::<u32>("BISTRO_SOLARI_RESTIR")
+                    .map_or(cli.solari_denoiser().default_restir(), |on| on != 0),
+                // `BISTRO_SOLARI_DENOISER=dlss-rr` (DLSS Ray Reconstruction)
+                // or `svgf` (this workspace's own filter, any GPU).
+                solari_denoiser: cli.solari_denoiser(),
+                ..default()
+            },
+            TemporalAntiAliasing::default(),
+            // `BISTRO_CORTAO_*` set a parameter at start, for tuning runs.
+            Cortao {
+                max_radius: env_parse("BISTRO_CORTAO_RADIUS").unwrap_or(0.75),
+                max_screenspace_radius_height_ratio: env_parse("BISTRO_CORTAO_SCREEN_RADIUS")
+                    .unwrap_or(0.1),
+                // Measured against ray-traced occlusion (`BISTRO_AO_REFERENCE`):
+                // the reference value of 4 is the closest on solid geometry
+                // and 12% too dark on hedges; 2 is the closest overall.
+                max_slope_compensation: env_parse("BISTRO_CORTAO_SLOPE").unwrap_or(2.0),
+                backface_threshold: env_parse("BISTRO_CORTAO_BACKFACE_THRESHOLD")
+                    .unwrap_or(Cortao::default().backface_threshold),
+                backface_boost: env_parse("BISTRO_CORTAO_BACKFACE_BOOST")
+                    .unwrap_or(Cortao::default().backface_boost),
+                mip_bias: env_parse("BISTRO_CORTAO_MIP_BIAS").unwrap_or(Cortao::default().mip_bias),
+                strength: env_parse("BISTRO_CORTAO_STRENGTH").unwrap_or(Cortao::default().strength),
+                // One pixel in four is traced: the same picture under TAA
+                // for 40% of the time. `BISTRO_CORTAO_HALF=0`, or the panel's
+                // "AO resolution" row, traces every pixel.
+                half_resolution: env_parse::<u32>("BISTRO_CORTAO_HALF").is_none_or(|on| on != 0),
+                // `BISTRO_CORTAO_VIEW=ao` or `bent` shows CORTAO's buffer
+                // instead of the picture.
+                display: match std::env::var("BISTRO_CORTAO_VIEW").as_deref() {
+                    Ok("ao") => CortaoDisplay::VisualizeOcclusion,
+                    Ok("bent") => CortaoDisplay::VisualizeBentNormal,
+                    _ => CortaoDisplay::SceneOnly,
+                },
+                ..default()
+            },
+        ))
+        .id();
+
+    match std::env::var("BISTRO_SHADOW_FILTER").as_deref() {
+        Ok("hw2x2") | Ok("hardware") => {
+            commands
+                .entity(camera)
+                .insert(bevy::light::ShadowFilteringMethod::Hardware2x2);
+        }
+        Ok("temporal") => {
+            commands
+                .entity(camera)
+                .insert(bevy::light::ShadowFilteringMethod::Temporal);
+        }
+        _ => {}
+    }
+
+    // Two-phase GPU occlusion culling (needs the depth prepass, which TAA and
+    // every AO/upscaler path already require). Skips meshes hidden behind
+    // walls, e.g. the interior scene seen from the square.
+    if env_parse::<u32>("BISTRO_OCCLUSION_CULLING").unwrap_or(0) != 0 {
+        commands.entity(camera).insert((
+            bevy::core_pipeline::prepass::DepthPrepass,
+            bevy::render::occlusion_culling::OcclusionCulling,
+        ));
+    }
+
+    let occlusion_culling = env_parse::<u32>("BISTRO_OCCLUSION_CULLING").unwrap_or(0) != 0;
+    if direct_drawing(adapter.as_deref()) && !occlusion_culling {
+        info!("Drawing meshes directly (BISTRO_DIRECT_DRAWING=0|1 overrides)");
+        commands
+            .entity(camera)
+            .insert(bevy::render::view::NoIndirectDrawing);
+    }
+
+    // The lights say which of them have contact shadows (the profile's
+    // choice, which the panel can change); the camera only allows them.
+    if env_parse::<u32>("BISTRO_CONTACT_SHADOWS") != Some(0) {
+        commands
+            .entity(camera)
+            .insert(bevy::pbr::ContactShadows::default());
+    }
+
+    if std::env::var_os("BISTRO_NO_BLOOM").is_none() {
+        commands.entity(camera).insert(Bloom {
+            intensity: cli.bloom(),
+            ..default()
+        });
+    }
+
+    if use_atmosphere {
+        commands
+            .entity(camera)
+            .insert(AtmosphereSettings::default());
+        if !no_ibl {
+            commands
+                .entity(camera)
+                .insert(AtmosphereEnvironmentMapLight {
+                    // The full-strength atmosphere IBL washes out the Bistro
+                    // materials; keep enough sky fill without flattening the sun.
+                    intensity: 0.35,
+                    ..default()
+                });
+        }
+    } else if !no_ibl {
+        commands.entity(camera).insert(EnvironmentMapLight {
+            diffuse_map: asset_server.load("environment_maps/san_giuseppe_bridge_4k_diffuse.ktx2"),
+            specular_map: asset_server
+                .load("environment_maps/san_giuseppe_bridge_4k_specular.ktx2"),
+            intensity: ibl_intensity,
+            ..default()
+        });
+    }
+
+    // Diagnostic: show the IBL cubemap itself so its orientation is visible.
+    if !use_atmosphere && std::env::var_os("BISTRO_SKYBOX").is_some() {
+        commands.entity(camera).insert(Skybox {
+            image: Some(asset_server.load("environment_maps/san_giuseppe_bridge_4k_specular.ktx2")),
+            // The IBL intensity is far too bright for a visible skybox with
+            // scene exposure; default to a readable diagnostic brightness.
+            brightness: std::env::var("BISTRO_SKYBOX_BRIGHTNESS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(ibl_intensity * 0.05),
+            ..default()
+        });
+    }
+
+    if std::env::var_os("BISTRO_NO_SUN").is_none() {
+        let sun = commands
+            .spawn((
+                SunLight,
+                DirectionalLight {
+                    color: Color::srgb(1.0, 0.87, 0.78),
+                    // The atmosphere path wants raw sunlight; the explicit
+                    // BISTRO_SUN override still wins for static-env comparisons.
+                    illuminance: cli.sun(),
+                    shadow_maps_enabled: env_parse::<u32>("BISTRO_SUN_SHADOWS") != Some(0),
+                    shadow_depth_bias: 0.1,
+                    shadow_normal_bias: 0.2,
+                    contact_shadows_enabled: profile.contact_shadows() >= 1,
+                    ..default()
+                },
+                sun_transform(lighting.azimuth_deg, lighting.elevation_deg),
+                SunDisk::EARTH,
+                profile.cascades(),
+            ))
+            .id();
+        // Shadow cascades get the same two-phase occlusion culling.
+        if env_parse::<u32>("BISTRO_OCCLUSION_CULLING").unwrap_or(0) != 0 {
+            commands
+                .entity(sun)
+                .insert(bevy::render::occlusion_culling::OcclusionCulling);
+        }
+
+        commands.spawn((
+            MoonLight,
+            DirectionalLight {
+                color: Color::srgb(0.55, 0.68, 1.0),
+                illuminance: 0.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            sun_transform(lighting.azimuth_deg + 180.0, -lighting.elevation_deg),
+            SunDisk {
+                angular_size: 0.007,
+                intensity: 0.35,
+            },
+        ));
+    }
+}
+
+/// A parsed environment variable, for scripted tuning runs.
+pub(crate) fn env_parse<T: std::str::FromStr>(name: &str) -> Option<T> {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+}
+
+#[derive(Component)]
+pub(crate) struct SunLight;
+
+#[derive(Component)]
+pub(crate) struct MoonLight;
+
+#[derive(Component)]
+struct FakeGiRoot;
+
+#[derive(Component)]
+struct StatsRoot;
+
+#[derive(Component)]
+struct StatsText;
+
+#[derive(Component)]
+struct ModeText;
+
+#[derive(Component)]
+struct FrameBar;
+
+#[derive(Resource, Default)]
+struct DisplayState {
+    windowed_size: Option<Vec2>,
+    windowed_position: Option<IVec2>,
+}
+
+const GRAPH_BARS: usize = 88;
+const GRAPH_HEIGHT: f32 = 48.0;
+const GRAPH_MAX_MS: f32 = 33.3;
+const LABEL_COLOR: Color = Color::srgb(0.72, 0.78, 0.9);
+const VALUE_COLOR: Color = Color::srgb(0.95, 0.82, 0.4);
+const HINT_COLOR: Color = Color::srgb(0.52, 0.58, 0.7);
+const FRAME_GOOD: Color = Color::srgb(0.3, 0.9, 0.45);
+const FRAME_WARN: Color = Color::srgb(0.95, 0.75, 0.25);
+const FRAME_BAD: Color = Color::srgb(0.95, 0.3, 0.25);
+
+#[derive(Resource, Default)]
+struct FrameGraph {
+    history: VecDeque<f32>,
+    bars: Vec<Entity>,
+}
+
+/// "API Vulkan   GPU AMD Radeon RX 6850M XT": the graphics API and the GPU the
+/// demo renders on, for the stats panel.
+fn renderer_line(adapter: Option<&bevy::render::renderer::RenderAdapterInfo>) -> String {
+    let Some(info) = adapter else {
+        return "No renderer".to_string();
+    };
+    // `wgpu::Backend` is not re-exported by Bevy; its Debug name is stable.
+    let api = match format!("{:?}", info.backend).as_str() {
+        "Dx12" => "DirectX 12".to_string(),
+        "Gl" => "OpenGL".to_string(),
+        other => other.to_string(),
+    };
+    let mut gpu = info.name.clone();
+    for mark in ["(R)", "(TM)", "(tm)", "\u{2122}", "\u{ae}"] {
+        gpu = gpu.replace(mark, "");
+    }
+    // AMD's Vulkan driver reports its trademark sign as a plain "T".
+    let gpu = gpu.replace("RadeonT ", "Radeon ");
+    let gpu = gpu.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("API {api}   GPU {gpu}")
+}
+
+fn spawn_stats(
+    mut commands: Commands,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+) {
+    let mut bar_entities = Vec::with_capacity(GRAPH_BARS);
+
+    let panel = commands
+        .spawn((
+            StatsRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(12),
+                left: px(12),
+                width: px(300),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(8)),
+                row_gap: px(4),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(8)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.86)),
+            BorderColor::all(Color::srgba(0.3, 0.36, 0.46, 0.7)),
+        ))
+        .id();
+
+    commands.entity(panel).with_children(|panel| {
+        panel.spawn((
+            Text::new("PERFORMANCE"),
+            TextFont::from_font_size(12.0),
+            TextColor(Color::WHITE),
+        ));
+        panel.spawn((
+            StatsText,
+            Text::new("FPS   --    frame   -- ms"),
+            TextFont::from_font_size(11.0),
+            TextColor(VALUE_COLOR),
+        ));
+        panel.spawn((
+            ModeText,
+            Text::new("MODE Fly   Alt+F cycle   Esc menu"),
+            TextFont::from_font_size(8.5),
+            TextColor(LABEL_COLOR),
+        ));
+        panel
+            .spawn(Node {
+                width: percent(100.0),
+                height: px(GRAPH_HEIGHT),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::FlexEnd,
+                column_gap: px(1.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for _ in 0..GRAPH_BARS {
+                    let bar = row
+                        .spawn((
+                            FrameBar,
+                            Node {
+                                width: px(2.0),
+                                height: px(1.0),
+                                ..default()
+                            },
+                            BackgroundColor(FRAME_GOOD),
+                        ))
+                        .id();
+                    bar_entities.push(bar);
+                }
+            });
+        panel.spawn((
+            Text::new("16.7 ms = 60 FPS    33.3 ms = 30 FPS"),
+            TextFont::from_font_size(8.0),
+            TextColor(HINT_COLOR),
+        ));
+        panel.spawn((
+            Text::new(renderer_line(adapter.as_deref())),
+            TextFont::from_font_size(9.0),
+            TextColor(LABEL_COLOR),
+        ));
+        panel.spawn((
+            Text::new("Alt+Enter fullscreen    N day/night"),
+            TextFont::from_font_size(7.5),
+            TextColor(HINT_COLOR),
+        ));
+    });
+
+    commands.insert_resource(FrameGraph {
+        history: vec![0.0; GRAPH_BARS].into(),
+        bars: bar_entities,
+    });
+}
+
+pub(crate) fn camera_presets() -> Vec<Transform> {
+    // Captured placements 2-6. Keep their yaw; the height and tilt match the
+    // old "Street" reference preset.
+    let mut presets = vec![
+        street_tilt_camera(10.2707, -47.1961, 167.34),
+        street_tilt_camera(-15.0939, 4.1259, 48.10),
+        street_tilt_camera(-4.6711, 5.9564, -0.22),
+        street_tilt_camera(-4.8085, -4.9517, 16.65),
+        street_tilt_camera(-9.3826, 10.3034, 99.09),
+    ];
+    // Inside the bistro: the bar and the laid tables from beside the door,
+    // and the room from its far end, looking at the door and the windows of
+    // both fronts. Not there when the dining room is not loaded.
+    if std::env::var_os("BISTRO_NO_INTERIOR").is_none() {
+        presets.extend([
+            Transform::from_xyz(4.4, 2.85, -4.4).looking_at(Vec3::new(13.1, 2.6, 0.0), Vec3::Y),
+            Transform::from_xyz(13.1, 2.85, -2.2).looking_at(Vec3::new(-3.3, 2.2, -1.1), Vec3::Y),
+        ]);
+    }
+    presets
+}
+
+/// Captured camera position and yaw with the Street preset's height and tilt.
+fn street_tilt_camera(x: f32, z: f32, yaw_degrees: f32) -> Transform {
+    const STREET_HEIGHT: f32 = 2.9985719;
+    const STREET_PITCH_DEGREES: f32 = 0.24707014;
+
+    let yaw = yaw_degrees.to_radians();
+    let pitch = STREET_PITCH_DEGREES.to_radians();
+    let direction = Vec3::new(
+        pitch.cos() * yaw.sin(),
+        pitch.sin(),
+        -pitch.cos() * yaw.cos(),
+    );
+    let position = Vec3::new(x, STREET_HEIGHT, z);
+    Transform::from_translation(position).looking_at(position + direction, Vec3::Y)
+}
+
+/// How the free camera behaves when it is not on a static camera.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CameraMode {
+    /// A static camera; free movement is disabled.
+    Static,
+    /// Grounded walk with floor clamping.
+    Walk,
+    /// Free 6-DOF fly camera.
+    #[default]
+    Fly,
+}
+
+/// The sky's clock. Off, the sun stays where the panel's sliders put it and
+/// the exposure is the slider's. On, the sun follows `time_hours` along its
+/// daily arc, and the exposure and the lamps follow the sun's height.
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct DayNight {
+    pub enabled: bool,
+    /// The clock advances by itself. Off, the hour stays put unless something
+    /// sets it (the tour) or a swap is under way.
+    pub running: bool,
+    pub time_hours: f32,
+    pub speed_hours_per_second: f32,
+    /// The arc's highest point, at noon, in degrees.
+    pub peak_elevation: f32,
+    /// Turns the arc about the vertical, so that it can pass through a sun
+    /// placed by hand ([`DayNight::adopt`]).
+    pub azimuth_offset: f32,
+    /// The exposure in full daylight.
+    pub day_ev: f32,
+    /// Seconds into a day/night swap: twelve hours in [`SWAP_SECONDS`].
+    pub swap: Option<f32>,
+    /// What a button or key asked for; [`day_night_cycle`] carries it out.
+    pub request: Option<SkyRequest>,
+}
+
+/// Asked of the sky by the panel or a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkyRequest {
+    /// Start the running clock, or go back to the sliders.
+    ToggleCycle,
+    /// Twelve hours on, quickly: day to night or night to day.
+    Swap,
+}
+
+/// The sun's highest point on the default arc, in degrees.
+const PEAK_ELEVATION: f32 = 75.0;
+/// The exposure at night: set for the lamps.
+pub(crate) const NIGHT_EV: f32 = 6.0;
+/// How long a day/night swap takes.
+const SWAP_SECONDS: f32 = 4.0;
+/// The sun's light, as on a static sky. The atmosphere reddens and dims it
+/// near the horizon by itself.
+pub(crate) const SUN_COLOR: Color = Color::srgb(1.0, 0.87, 0.78);
+/// The share of the daylight on the street that is not straight from the
+/// sun: what is left of it when a cloud takes the sun away altogether.
+pub(crate) const SKY_SHARE: f32 = 0.35;
+
+impl Default for DayNight {
+    fn default() -> Self {
+        Self {
+            enabled: std::env::var("BISTRO_DAY_NIGHT")
+                .map(|value| value == "1")
+                .unwrap_or(false),
+            running: true,
+            time_hours: std::env::var("BISTRO_TIME_HOURS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(12.0),
+            // One full day in 240 seconds. `BISTRO_DAY_SPEED` (hours per
+            // second) overrides; 0 holds the sky at `BISTRO_TIME_HOURS`.
+            speed_hours_per_second: env_parse("BISTRO_DAY_SPEED").unwrap_or(0.1),
+            peak_elevation: PEAK_ELEVATION,
+            azimuth_offset: 0.0,
+            day_ev: env_parse("BISTRO_EXPOSURE").unwrap_or(13.5),
+            swap: None,
+            // `BISTRO_NIGHT=1` starts with a swap to the night.
+            request: (env_parse("BISTRO_NIGHT") == Some(1)).then_some(SkyRequest::Swap),
+        }
+    }
+}
+
+impl DayNight {
+    /// The sun's azimuth and elevation at `hours`, in degrees. Twelve hours
+    /// later it is exactly opposite.
+    pub(crate) fn sun_at(&self, hours: f32) -> (f32, f32) {
+        let phase = (hours - 6.0) / 24.0 * (2.0 * PI);
+        (
+            hours / 24.0 * 360.0 - 90.0 + self.azimuth_offset,
+            phase.sin() * self.peak_elevation,
+        )
+    }
+
+    /// Puts the clock and the arc where the sun already is, so that turning
+    /// the clock on does not move the sun.
+    pub(crate) fn adopt(&mut self, azimuth: f32, elevation: f32) {
+        self.peak_elevation = PEAK_ELEVATION.max(elevation.abs());
+        let phase = (elevation / self.peak_elevation).clamp(-1.0, 1.0).asin();
+        self.time_hours = (6.0 + phase / (2.0 * PI) * 24.0).rem_euclid(24.0);
+        self.azimuth_offset = 0.0;
+        self.azimuth_offset = azimuth - self.sun_at(self.time_hours).0;
+    }
+
+    /// Back to the default arc, which the tour and the bench measure on.
+    pub(crate) fn reset_arc(&mut self) {
+        self.peak_elevation = PEAK_ELEVATION;
+        self.azimuth_offset = 0.0;
+        self.swap = None;
+    }
+
+    /// Hours to add this frame for a swap that is `elapsed` seconds in, and
+    /// the swap's new state.
+    fn swap_step(elapsed: f32, delta: f32) -> (f32, Option<f32>) {
+        let ease = |seconds: f32| smoothstep(0.0, SWAP_SECONDS, seconds);
+        let next = elapsed + delta;
+        (
+            12.0 * (ease(next) - ease(elapsed)),
+            (next < SWAP_SECONDS).then_some(next),
+        )
+    }
+}
+
+/// How much of the day's exposure the sun's height calls for: 1 with the sun
+/// up, 0 at night. From the sine of the sun's altitude.
+pub(crate) fn daylight(altitude: f32) -> f32 {
+    // Most of the way between 11 degrees under the horizon and 6 above it;
+    // the rest eases in up to 25 degrees, as the low sun gains strength.
+    0.7 * smoothstep(-0.2, 0.1, altitude) + 0.3 * smoothstep(0.0, 0.42, altitude)
+}
+
+/// What is left of the sun's light once it is under the horizon. It stays on
+/// through twilight, when it still lights the sky from below.
+fn sun_strength(altitude: f32) -> f32 {
+    smoothstep(-0.3, -0.14, altitude)
+}
+
+#[derive(Resource)]
+struct WalkState {
+    floor_y: f32,
+    eye_height: f32,
+    last_position: Vec3,
+}
+
+impl Default for WalkState {
+    fn default() -> Self {
+        Self {
+            floor_y: 0.0,
+            // The captured walk poses were ~0.5 m too low at 1.7 m.
+            eye_height: 2.2,
+            last_position: Vec3::ZERO,
+        }
+    }
+}
+
+pub(crate) fn update_camera_mode(
+    mode: Res<CameraMode>,
+    mut walk: ResMut<WalkState>,
+    mut cameras: Query<(&mut Transform, &mut FreeCameraState), crate::MainView>,
+) {
+    let Ok((mut transform, mut free_camera)) = cameras.single_mut() else {
+        return;
+    };
+
+    match *mode {
+        CameraMode::Static => {
+            free_camera.enabled = false;
+            walk.last_position = transform.translation;
+        }
+        CameraMode::Fly => {
+            free_camera.enabled = true;
+            walk.last_position = transform.translation;
+        }
+        CameraMode::Walk => {
+            free_camera.enabled = true;
+
+            let ground = walk.floor_y + walk.eye_height;
+            let delta = transform.translation - walk.last_position;
+            let mut next = walk.last_position + Vec3::new(delta.x, 0.0, delta.z);
+
+            // Drop to the floor when entering walk mode, then ease over small
+            // height changes. The Bistro exterior is effectively flat here.
+            next.y = if (transform.translation.y - ground).abs() > 2.0 {
+                ground
+            } else {
+                transform.translation.y.lerp(ground, 0.35)
+            };
+
+            transform.translation = next;
+            walk.last_position = next;
+        }
+    }
+}
+
+fn update_mode_ui(
+    mode: Res<CameraMode>,
+    day_night: Res<DayNight>,
+    mut texts: Query<&mut Text, With<ModeText>>,
+) {
+    let label = match *mode {
+        CameraMode::Static => "Static",
+        CameraMode::Walk => "Walk",
+        CameraMode::Fly => "Fly",
+    };
+    let sky = if day_night.enabled {
+        format!("{:.1}h", day_night.time_hours)
+    } else {
+        "manual".to_string()
+    };
+    let value = format!("MODE {label}   SKY {sky}   Alt+F   Esc menu");
+    if let Ok(mut text) = texts.single_mut()
+        && text.0 != value
+    {
+        text.0 = value;
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn day_night_cycle(
+    time: Res<Time>,
+    mut cycle: ResMut<DayNight>,
+    mut lighting: ResMut<LightingState>,
+    mut sun: Query<
+        (&mut DirectionalLight, &mut Transform, &mut SunDisk),
+        (With<SunLight>, Without<MoonLight>, Without<Camera3d>),
+    >,
+    mut moon: Query<
+        (&mut DirectionalLight, &mut Transform, &mut SunDisk),
+        (With<MoonLight>, Without<SunLight>, Without<Camera3d>),
+    >,
+    mut exposure: Query<&mut Exposure, crate::MainView>,
+    mut lamps: ResMut<LampLevel>,
+    cli: Res<Cli>,
+) {
+    if let Some(request) = cycle.request {
+        cycle.request = None;
+        // Leaving the sliders: the clock starts where the sun is, and keeps
+        // the exposure the daylight was set to.
+        let leave_sliders = |cycle: &mut DayNight| {
+            cycle.adopt(lighting.azimuth_deg, lighting.elevation_deg);
+            if lighting.elevation_deg > 15.0
+                && let Ok(exposure) = exposure.single()
+            {
+                cycle.day_ev = exposure.ev100;
+            }
+            cycle.enabled = true;
+        };
+        match request {
+            SkyRequest::ToggleCycle if cycle.enabled && cycle.running => cycle.enabled = false,
+            SkyRequest::ToggleCycle => {
+                if !cycle.enabled {
+                    leave_sliders(&mut cycle);
+                }
+                cycle.running = true;
+            }
+            SkyRequest::Swap if cycle.swap.is_none() => {
+                if !cycle.enabled {
+                    leave_sliders(&mut cycle);
+                    cycle.running = false;
+                }
+                cycle.swap = Some(0.0);
+            }
+            SkyRequest::Swap => {}
+        }
+    }
+    if !cycle.enabled && cycle.swap.is_some() {
+        cycle.swap = None;
+    }
+
+    if cycle.enabled {
+        let delta = time.delta_secs();
+        let mut hours = cycle.time_hours;
+        if cycle.running {
+            hours += delta * cycle.speed_hours_per_second;
+        }
+        if let Some(elapsed) = cycle.swap {
+            let (step, swap) = DayNight::swap_step(elapsed, delta);
+            hours += step;
+            cycle.swap = swap;
+        }
+        cycle.time_hours = hours.rem_euclid(24.0);
+        let (azimuth, elevation) = cycle.sun_at(cycle.time_hours);
+        lighting.azimuth_deg = azimuth;
+        lighting.elevation_deg = elevation;
+    }
+
+    let altitude = lighting.elevation_deg.to_radians().sin();
+    // The lamps follow the sun, whoever placed it: off by day.
+    lamps.set_if_neq(if std::env::var_os("BISTRO_LAMPS_BY_DAY").is_some() {
+        LampLevel::default()
+    } else {
+        LampLevel::from_sun(altitude)
+    });
+
+    if cycle.enabled {
+        // The sun is the same light as on a static sky. Bevy's atmosphere
+        // reddens and dims it near the horizon, for the sky and for what it
+        // lights, so neither is done here.
+        let strength = sun_strength(altitude);
+        if let Ok((mut light, mut transform, mut disk)) = sun.single_mut() {
+            light.illuminance = cli.sun() * strength;
+            disk.intensity = strength;
+            *transform = sun_transform(lighting.azimuth_deg, lighting.elevation_deg);
+        }
+        // Night is exposed for the lamps, day for the sun.
+        if let Ok(mut exposure) = exposure.single_mut() {
+            exposure.ev100 = NIGHT_EV + (cycle.day_ev - NIGHT_EV) * daylight(altitude);
+        }
+    }
+
+    // The moon is opposite the sun and takes over around the horizon. Both
+    // lights are partly on through twilight, so there is no flip.
+    if let Ok((mut light, mut transform, mut disk)) = moon.single_mut() {
+        let night = 1.0 - smoothstep(-0.16, 0.16, altitude);
+        light.illuminance = 30.0 * night;
+        disk.intensity = 0.35 * night;
+        *transform = sun_transform(lighting.azimuth_deg + 180.0, -lighting.elevation_deg);
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    capabilities: Res<RendererCapabilities>,
+    mut mode: ResMut<CameraMode>,
+    mut features: Query<&mut RenderFeatures, crate::MainView>,
+    mut cameras: Query<(Entity, &mut Transform), crate::MainView>,
+    mut free_cameras: Query<&mut FreeCameraState, crate::MainView>,
+    paused: Res<pause::Paused>,
+    mut commands: Commands,
+    mut stats_ui: Query<&mut Visibility, (With<StatsRoot>, Without<SettingsRoot>)>,
+    mut settings_ui: Query<&mut Visibility, (With<SettingsRoot>, Without<StatsRoot>)>,
+    mut day_night: ResMut<DayNight>,
+) {
+    // The Esc menu (pause.rs) owns Esc; shortcuts wait while it is open.
+    if paused.is_open() {
+        return;
+    }
+    // N: twelve hours on, day to night or back.
+    if keys.just_pressed(KeyCode::KeyN) {
+        day_night.request = Some(SkyRequest::Swap);
+    }
+    if keys.just_pressed(KeyCode::KeyH)
+        && let Ok(mut visibility) = settings_ui.single_mut()
+    {
+        *visibility = match *visibility {
+            Visibility::Hidden => Visibility::Visible,
+            _ => Visibility::Hidden,
+        };
+    }
+    if keys.just_pressed(KeyCode::F1)
+        && let Ok(mut visibility) = stats_ui.single_mut()
+    {
+        *visibility = match *visibility {
+            Visibility::Hidden => Visibility::Visible,
+            _ => Visibility::Hidden,
+        };
+    }
+
+    let alt_pressed = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+
+    // Alt+F cycles Static -> Walk -> Fly -> Walk. From a static camera the
+    // first press puts you into walk mode.
+    if alt_pressed && keys.just_pressed(KeyCode::KeyF) {
+        *mode = match *mode {
+            CameraMode::Static => CameraMode::Walk,
+            CameraMode::Walk => CameraMode::Fly,
+            CameraMode::Fly => CameraMode::Walk,
+        };
+        if let Ok(mut free_camera) = free_cameras.single_mut() {
+            free_camera.enabled = *mode != CameraMode::Static;
+            free_camera.velocity = Vec3::ZERO;
+        }
+    }
+
+    if let Ok((camera, mut cameras)) = cameras.single_mut() {
+        let presets = camera_presets();
+        let mut preset = None;
+        if keys.just_pressed(KeyCode::Digit1) {
+            preset = Some(0);
+        } else if keys.just_pressed(KeyCode::Digit2) {
+            preset = Some(1);
+        } else if keys.just_pressed(KeyCode::Digit3) {
+            preset = Some(2);
+        }
+        if let Some(index) = preset {
+            *cameras = presets[index];
+            // A jump: the upscaler or TAA must not blend the old view in.
+            commands.entity(camera).insert(CameraCut);
+            *mode = CameraMode::Static;
+            if let Ok(mut free_camera) = free_cameras.single_mut() {
+                free_camera.enabled = false;
+                free_camera.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
+    let Ok(mut features) = features.single_mut() else {
+        return;
+    };
+
+    if keys.just_pressed(KeyCode::KeyL) {
+        let next = match features.lighting {
+            LightingTechnique::Raster => LightingTechnique::Solari,
+            LightingTechnique::Solari => LightingTechnique::Raster,
+        };
+        if capabilities.supports_lighting(next) {
+            features.lighting = next;
+        }
+    }
+
+    if keys.just_pressed(KeyCode::KeyO) {
+        let order = AoTechnique::ALL;
+        let start = order
+            .iter()
+            .position(|technique| *technique == features.ao)
+            .unwrap_or(0);
+        for step in 1..=order.len() {
+            let next = order[(start + step) % order.len()];
+            if capabilities.supports_ao(next) {
+                features.ao = next;
+                break;
+            }
+        }
+    }
+
+    if keys.just_pressed(KeyCode::KeyU) {
+        let order = UpscalerTechnique::ALL;
+        let start = order
+            .iter()
+            .position(|t| *t == features.upscaler)
+            .unwrap_or(0);
+        for step in 1..=order.len() {
+            let next = order[(start + step) % order.len()];
+            if capabilities.supports_upscaler(next) {
+                features.upscaler = next;
+                break;
+            }
+        }
+    }
+
+    if keys.just_pressed(KeyCode::KeyY) {
+        let index = UpscalerQuality::ALL
+            .iter()
+            .position(|q| *q == features.upscaler_quality)
+            .unwrap_or(0);
+        features.upscaler_quality = UpscalerQuality::ALL[(index + 1) % UpscalerQuality::ALL.len()];
+    }
+
+    if keys.just_pressed(KeyCode::KeyF) && !alt_pressed {
+        features.frame_generation = !features.frame_generation;
+    }
+}
+
+fn update_stats(
+    time: Res<Time>,
+    diagnostics: Res<DiagnosticsStore>,
+    mut graph: ResMut<FrameGraph>,
+    mut texts: Query<&mut Text, With<StatsText>>,
+    mut bars: Query<(&mut Node, &mut BackgroundColor), With<FrameBar>>,
+) {
+    let fps = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|diagnostic| diagnostic.smoothed())
+        .unwrap_or_default() as f32;
+    let frame_ms = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .and_then(|diagnostic| diagnostic.smoothed())
+        .unwrap_or_else(|| time.delta_secs_f64() * 1000.0) as f32;
+
+    graph.history.push_back(frame_ms);
+    while graph.history.len() > graph.bars.len() {
+        graph.history.pop_front();
+    }
+
+    if let Ok(mut text) = texts.single_mut() {
+        let fps_label = if fps > 0.0 {
+            format!("{fps:5.1}")
+        } else {
+            "  -- ".to_string()
+        };
+        text.0 = format!("FPS {fps_label}    frame {frame_ms:5.2} ms");
+    }
+
+    for (index, &entity) in graph.bars.iter().enumerate() {
+        if let Ok((mut node, mut color)) = bars.get_mut(entity) {
+            let ms = graph.history.get(index).copied().unwrap_or(0.0);
+            node.height = px((ms.clamp(0.0, GRAPH_MAX_MS) / GRAPH_MAX_MS * GRAPH_HEIGHT).max(1.0));
+            *color = BackgroundColor(frame_color(ms));
+        }
+    }
+}
+
+fn frame_color(ms: f32) -> Color {
+    if ms <= 16.7 {
+        FRAME_GOOD
+    } else if ms <= 33.3 {
+        FRAME_WARN
+    } else {
+        FRAME_BAD
+    }
+}
+
+fn toggle_fullscreen(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut display: ResMut<DisplayState>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+    let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter);
+    if !(alt && enter) {
+        return;
+    }
+
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+
+    match window.mode {
+        WindowMode::BorderlessFullscreen(_) | WindowMode::Fullscreen(..) => {
+            window.mode = WindowMode::Windowed;
+            if let Some(size) = display.windowed_size {
+                window.resolution.set(size.x, size.y);
+            }
+            if let Some(position) = display.windowed_position {
+                window.position = WindowPosition::At(position);
+            }
+        }
+        _ => {
+            display.windowed_size = Some(window.resolution.size());
+            display.windowed_position = match window.position {
+                WindowPosition::At(position) => Some(position),
+                _ => None,
+            };
+            window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+        }
+    }
+}
+
+/// CORTAO's per-pixel rotation is static by default. With TAA active, a new
+/// seed each frame turns that static noise into a converged, smooth result.
+fn animate_cortao_seed(time: Res<Time>, mut cameras: Query<&mut Cortao>) {
+    let seed = (time.elapsed_secs_f64() * 60.0) as u32;
+    for mut cortao in &mut cameras {
+        cortao.random_seed = seed;
+    }
+}
+
+/// `BISTRO_FRAMEGEN_DEBUG=only-generated|internals` and `BISTRO_FRAMEGEN_PROTECT_UI=0`: what frame
+/// generation shows and whether it keeps the UI still, to check its artefacts on screen.
+#[cfg(feature = "upscaling")]
+fn frame_generation_debug(
+    mut cameras: Query<&mut bevy_render_targets::bevy_upscalers::FrameGeneration>,
+    mut wanted: Local<
+        Option<(
+            bevy_render_targets::bevy_upscalers::FrameGenerationDebug,
+            bool,
+        )>,
+    >,
+) {
+    use bevy_render_targets::bevy_upscalers::FrameGenerationDebug;
+    let (debug, protect_ui) = *wanted.get_or_insert_with(|| {
+        let debug = match std::env::var("BISTRO_FRAMEGEN_DEBUG").as_deref() {
+            Ok("only-generated") => FrameGenerationDebug::OnlyGenerated,
+            Ok("internals") => FrameGenerationDebug::Internals,
+            _ => FrameGenerationDebug::Off,
+        };
+        let protect_ui = std::env::var("BISTRO_FRAMEGEN_PROTECT_UI").as_deref() != Ok("0");
+        (debug, protect_ui)
+    });
+    for mut generation in &mut cameras {
+        if generation.debug != debug || generation.protect_ui != protect_ui {
+            generation.debug = debug;
+            generation.protect_ui = protect_ui;
+        }
+    }
+}
+
+#[cfg(not(feature = "upscaling"))]
+fn frame_generation_debug() {}
+
+#[cfg(feature = "upscaling")]
+type UpscalingActive = Has<bevy_render_targets::bevy_upscalers::prelude::Upscaling>;
+#[cfg(not(feature = "upscaling"))]
+type UpscalingActive = ();
+
+/// Keep TAA as the denoiser whenever no upscaler runs: with the upscaler Off,
+/// and also when the selected upscaler is unavailable (it is not replaced by
+/// another one; the camera renders natively). `sync_upscaler` removes TAA
+/// while an upscaler is running.
+fn sync_taa(
+    mut commands: Commands,
+    cameras: Query<(Entity, Has<TemporalAntiAliasing>, UpscalingActive), With<RenderFeatures>>,
+) {
+    for (entity, has_taa, upscaling) in &cameras {
+        #[cfg(feature = "upscaling")]
+        let upscaling: bool = upscaling;
+        #[cfg(not(feature = "upscaling"))]
+        let upscaling = {
+            let () = upscaling;
+            false
+        };
+        if !upscaling && !has_taa {
+            commands
+                .entity(entity)
+                .insert(TemporalAntiAliasing::default());
+        }
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct SceneLightsPending {
+    frames: u8,
+}
+
+/// Wait until the instanced scene's transforms and mesh bounds have been
+/// propagated, then add real practical lights at the lamp positions.
+/// The dining room's scene file.
+#[derive(Component)]
+struct InteriorScene;
+
+/// Puts the dining room at the street's scale.
+///
+/// The two scene files were made at one scale and in one place: the dining
+/// room's file has the bistro's building in it a second time (its doors, door
+/// and window frames, the panelling of both fronts and the walls above), and
+/// at the street's scale 54 of those 55 pieces lie on the street file's to
+/// the centimetre. The converted files do not load that way: the street's
+/// root node has a scale of 0.016 and the room's 0.01461, with a small shift.
+/// So the room was 9% too small, with gaps between its walls and the
+/// building, and its copy of the building stood 0.2 to 0.7 m behind the real
+/// one: two doors one behind the other and a second set of frames in every
+/// window. `BISTRO_INTERIOR_FIT=0` loads the file as it is.
+fn interior_fit() -> Transform {
+    if env_parse::<u32>("BISTRO_INTERIOR_FIT") == Some(0) {
+        return Transform::IDENTITY;
+    }
+    const STREET_SCALE: f32 = 0.016;
+    const ROOM_SCALE: f32 = 0.01461;
+    const ROOM_SHIFT: Vec3 = Vec3::new(0.065, -0.033, 0.021);
+    let scale = STREET_SCALE / ROOM_SCALE;
+    Transform::from_translation(-ROOM_SHIFT * scale).with_scale(Vec3::splat(scale))
+}
+
+/// Takes the dining room file's copy of the bistro's building out (see
+/// `interior_fit`): the street file's building is the one that is drawn.
+/// `BISTRO_INTERIOR_SHELL=1` keeps both.
+fn drop_interior_shell(
+    scene_ready: On<WorldInstanceReady>,
+    interiors: Query<(), With<InteriorScene>>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut commands: Commands,
+) {
+    if !interiors.contains(scene_ready.entity)
+        || env_parse::<u32>("BISTRO_INTERIOR_SHELL") == Some(1)
+    {
+        return;
+    }
+    for entity in children.iter_descendants(scene_ready.entity) {
+        if names
+            .get(entity)
+            .is_ok_and(|name| name.as_str().contains(INTERIOR_SHELL))
+        {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
+/// What the nodes of the bistro's building are called in both scene files.
+const INTERIOR_SHELL: &str = "Exterior_Paris_Building_01";
+
+fn queue_scene_lights(scene_ready: On<WorldInstanceReady>, mut commands: Commands) {
+    commands
+        .entity(scene_ready.entity)
+        .insert(SceneLightsPending { frames: 3 });
+}
+
+fn lamp_light_for_material(name: &str) -> Option<(f32, f32, Color, f32)> {
+    // (intensity in lumens, range, color, dedupe distance in metres)
+    if name.contains("shopsign_pharmacy_emissive") {
+        // The LED cross is one light source, not hundreds of LEDs: one soft
+        // green light per sign panel.
+        Some((4_000.0, 7.0, Color::srgb(0.3, 1.0, 0.45), 1.5))
+    } else if name.contains("emissive_streetlight") || name.contains("lanternemissive") {
+        Some((25_000.0, 12.0, Color::srgb(1.0, 0.72, 0.38), 2.5))
+    } else if name.contains("spotlight_glass_emissive") {
+        Some((15_000.0, 10.0, Color::srgb(1.0, 0.82, 0.6), 2.0))
+    } else if name.contains("ceiling_lamp") {
+        Some((20_000.0, 8.0, Color::srgb(1.0, 0.78, 0.5), 1.2))
+    } else if name.contains("wall_light_interior") {
+        Some((10_000.0, 6.0, Color::srgb(1.0, 0.75, 0.48), 1.0))
+    } else if name.contains("lightbulb") || name.contains("lantern") {
+        Some((8_000.0, 5.0, Color::srgb(1.0, 0.7, 0.42), 1.0))
+    } else {
+        None
+    }
+}
+
+fn add_pending_scene_lights(
+    mut commands: Commands,
+    mut roots: Query<(Entity, &mut SceneLightsPending)>,
+    children: Query<&Children>,
+    lamps: Query<(&GlobalTransform, Option<&Aabb>, Option<&GltfMaterialName>)>,
+    profile: Option<Res<ScaleProfile>>,
+    knobs: Option<Res<PerfKnobs>>,
+) {
+    let profile = profile.map_or(ScaleProfile::Full, |profile| *profile);
+    let shown = if knobs.is_none_or(|knobs| knobs.practical_lights) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    let skip_lights = std::env::var_os("BISTRO_NO_PRACTICAL_LIGHTS").is_some();
+    let range_scale = profile.light_range_scale();
+    for (root, mut pending) in &mut roots {
+        if skip_lights {
+            commands.entity(root).remove::<SceneLightsPending>();
+            continue;
+        }
+        if pending.frames > 0 {
+            pending.frames -= 1;
+            continue;
+        }
+
+        let mut placed: Vec<(Vec3, f32)> = Vec::new();
+        let mut added = 0;
+
+        for entity in children.iter_descendants(root) {
+            let Ok((transform, aabb, material_name)) = lamps.get(entity) else {
+                continue;
+            };
+            let Some(material_name) = material_name else {
+                continue;
+            };
+            let label = material_name.0.to_ascii_lowercase();
+            let Some((intensity, range, color, spacing)) = lamp_light_for_material(&label) else {
+                continue;
+            };
+            let Some(aabb) = aabb else {
+                continue;
+            };
+
+            let position = transform.transform_point(Vec3::from(aabb.center));
+            // Fixtures are made of several emissive pieces (glass, bulb,
+            // lantern): collapse them into one point light per physical lamp.
+            if placed.iter().any(|(other, other_spacing)| {
+                position.distance(*other) < spacing.min(*other_spacing)
+            }) {
+                continue;
+            }
+            placed.push((position, spacing));
+
+            commands.spawn((
+                PracticalLight {
+                    base_range: range,
+                    base_intensity: intensity,
+                    order: lamp_order(position),
+                },
+                PointLight {
+                    color,
+                    intensity,
+                    range: range * range_scale,
+                    contact_shadows_enabled: profile.contact_shadows() >= 2,
+                    ..default()
+                },
+                Transform::from_translation(position),
+                shown,
+            ));
+            added += 1;
+        }
+
+        if added > 0 {
+            info!("added {added} practical scene light(s)");
+        }
+        commands.entity(root).remove::<SceneLightsPending>();
+    }
+}
+
+fn scale_fake_gi(
+    scene_ready: On<WorldInstanceReady>,
+    roots: Query<(), With<FakeGiRoot>>,
+    children: Query<&Children>,
+    mut lights: Query<&mut SpotLight>,
+) {
+    if roots.get(scene_ready.entity).is_err() {
+        return;
+    }
+    for entity in children.iter_descendants(scene_ready.entity) {
+        if let Ok(mut light) = lights.get_mut(entity) {
+            light.intensity *= 0.15;
+        }
+    }
+}
+
+/// What a lamp material's emission is multiplied by under Solari, where it is
+/// radiance (cd/m2) and the camera's exposure applies to it: a lamp's glass
+/// then has some tens of thousands of nits, which lights the street about as
+/// the point lights do; a shop sign has a few hundred.
+fn lamp_radiance(name: &str) -> f32 {
+    if name.contains("shopsign") {
+        150.0
+    } else {
+        2_000.0
+    }
+}
+
+fn lamp_emissive(name: &str) -> Option<(f32, f32, f32)> {
+    if name.contains("streetlight_glass")
+        || name.contains("streetlight_support_bulb")
+        || name.contains("emissive_streetlight")
+    {
+        Some((14.0, 6.5, 2.2))
+    } else if name.contains("spotlight_glass") || name.contains("spotlight_emissive") {
+        Some((12.0, 6.0, 2.6))
+    } else if name.contains("lanternemissive") {
+        Some((8.0, 4.5, 1.8))
+    } else if name.contains("lightbulb") || name.contains("light_bulb") {
+        Some((18.0, 9.0, 3.5))
+    } else if name.contains("ceiling_lamp")
+        || name.contains("wall_light")
+        || name.contains("wall_lamp")
+    {
+        Some((8.0, 4.5, 2.0))
+    } else if name.contains("stringlight") && name.contains("emissive") {
+        // The bulbs only: `Stringlights` is the wire. Neutral, the emissive
+        // map has each bulb's colour.
+        Some((4.0, 4.0, 4.0))
+    } else if name.contains("shopsign_pharmacy") && name.contains("emissive") {
+        // Neutral gain: the emissive map carries the green. A warm (4, 3, 2)
+        // gain turned the cross yellow and, with no mips on the LED-dot map,
+        // made each LED an HDR spark (see crates/bistro_texprep).
+        Some((2.5, 2.5, 2.5))
+    } else if name.contains("shopsign") && name.contains("emissive") {
+        Some((4.0, 3.0, 2.0))
+    } else {
+        None
+    }
+}
+
+/// The alpha-blended materials that are a drink or the ice in one.
+fn drink(name: &str) -> bool {
+    name.contains("wine") || name == "beer" || name == "ice"
+}
+
+/// Lamp glass that the asset gives a black base colour: it is meant to be
+/// seen by its emission only (the asset's readme: emissive surfaces for ray
+/// tracing, analytic lights for rasterising), so a lamp that is off comes out
+/// black. These get the look of opal glass instead, which is what an unlit
+/// lamp shows by day.
+fn lamp_glass(name: &str) -> bool {
+    name.contains("emissive_streetlight")
+        || name.contains("spotlight_glass")
+        || name.contains("spotlight_emissive")
+        || name.contains("lanternemissive")
+        || name.contains("streetlight_support_bulb")
+        || name.contains("light_bulb")
+        || name.contains("lightbulb")
+}
+
+/// Normalize the raw Bistro materials after instancing: the normal maps have
+/// their green channel the other way up, the packed Specular map needs a sane
+/// metallic path, and the source file contains authoring cameras that must
+/// not survive.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fix_scene_materials(
+    scene_ready: On<WorldInstanceReady>,
+    children: Query<&Children>,
+    materials: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
+    mut assets: ResMut<Assets<StandardMaterial>>,
+    cameras: Query<Entity, With<Camera>>,
+    cli: Res<Cli>,
+    mut lamp_materials: ResMut<LampMaterials>,
+    mut translucent: ResMut<TranslucentMaterials>,
+    mut commands: Commands,
+) {
+    for entity in children.iter_descendants(scene_ready.entity) {
+        if let Ok((handle, name)) = materials.get(entity)
+            && let Some(mut material) = assets.get_mut(handle)
+        {
+            // The Bistro normal maps are DirectX-style (green points down the
+            // image); glTF and Bevy expect it to point up. `bistro_texprep`
+            // has rebuilt their blue channel, which the source leaves at 0.
+            // `--no-normals` / BISTRO_NORMALS=0 turns them off.
+            if cli.normals() {
+                material.flip_normal_map_y = true;
+            } else {
+                material.normal_map_texture = None;
+            }
+            // Metalness comes from the scene's metallic/roughness maps: the
+            // scooter's chrome and the door handles are metal, stone and wood
+            // are not. `BISTRO_METALNESS_MAPS=0` is the earlier handling:
+            // dielectric unless the material name says metal.
+            if env_parse::<u32>("BISTRO_METALNESS_MAPS") == Some(0)
+                && name.is_none_or(|name| !name.0.to_ascii_lowercase().contains("metal"))
+            {
+                material.metallic = 0.0;
+            }
+            // With the sun corrected, the packed metallic/roughness path is
+            // usable and keeps stone, wood, and the scooter's paint detail.
+            // `--flat-materials` / BISTRO_FLAT_MATERIALS=1 falls back to a
+            // uniform dielectric roughness for debugging.
+            if cli.flat_materials() {
+                material.metallic = 0.0;
+                material.perceptual_roughness = 0.6;
+                material.metallic_roughness_texture = None;
+            }
+
+            if std::env::var_os("BISTRO_NO_TRANSMISSION").is_some() {
+                material.specular_transmission = 0.0;
+                material.diffuse_transmission = 0.0;
+            }
+            // Glass. The scene marks it as transmissive and gives it a
+            // near-black base colour, and Bevy tints what is seen through a
+            // transmissive surface with its base colour: every window was a
+            // black pane and the interior behind it could not be seen. Window
+            // glass lets about nine tenths of the light through, and it casts
+            // no shadow. (Wine bottles keep their dark glass.)
+            if material.specular_transmission > 0.0 && env_parse::<u32>("BISTRO_GLASS") != Some(0) {
+                if name.is_none_or(|name| !name.0.to_ascii_lowercase().contains("wine")) {
+                    material.base_color = Color::srgb(CLEAR_GLASS, CLEAR_GLASS, CLEAR_GLASS);
+                    material.base_color_texture = None;
+                }
+                // What a pane reflects is the sky's environment map, which
+                // knows nothing of the houses across the street: at an angle
+                // a window was a mirror of the horizon and hid the room
+                // behind it. Glass is no metal, and it reflects little.
+                material.metallic = 0.0;
+                material.reflectance =
+                    env_parse("BISTRO_GLASS_REFLECTANCE").unwrap_or(if street_probe::enabled() {
+                        GLASS_REFLECTANCE
+                    } else {
+                        GLASS_REFLECTANCE_SKY_ONLY
+                    });
+                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+            }
+
+            // Drinks. The scene's wine, beer and ice are alpha-blended, and
+            // they are inside glasses: Bevy draws blended surfaces after
+            // glass, and glass has written its depth by then, so every glass
+            // on the tables was empty. Dark drinks are opaque here (the glass
+            // around them shows them, as it shows anything opaque behind it).
+            // Water is next to invisible in the scene (alpha 0.09) and stays.
+            if material.alpha_mode == AlphaMode::Blend
+                && name.is_some_and(|name| drink(&name.0.to_ascii_lowercase()))
+                && env_parse::<u32>("BISTRO_DRINKS") != Some(0)
+            {
+                material.alpha_mode = AlphaMode::Opaque;
+                material.base_color.set_alpha(1.0);
+                material.perceptual_roughness = 0.08;
+            }
+
+            if let Some(name) = name {
+                let name = name.0.to_ascii_lowercase();
+                if let Some((r, g, b)) = lamp_emissive(&name) {
+                    // The qian-o conversion drops most practical lamp emission.
+                    // Push the lamp materials into HDR so they glow and bloom.
+                    material.emissive = LinearRgba::rgb(r, g, b);
+                    if lamp_glass(&name) && env_parse::<u32>("BISTRO_LAMP_GLASS") != Some(0) {
+                        material.base_color = Color::srgb(0.86, 0.84, 0.78);
+                        // A texture with a cut-out keeps its shape.
+                        if material.alpha_mode == AlphaMode::Opaque {
+                            material.base_color_texture = None;
+                        }
+                        material.metallic = 0.0;
+                        material.metallic_roughness_texture = None;
+                        material.perceptual_roughness = 0.35;
+                        material.specular_transmission = 0.0;
+                    }
+                    if lamp_materials.seen.insert(handle.id()) {
+                        lamp_materials.materials.push((
+                            handle.0.clone(),
+                            material.emissive,
+                            lamp_radiance(&name),
+                        ));
+                    }
+                }
+            }
+
+            match material.alpha_mode {
+                AlphaMode::Mask(_) => {
+                    // `stage_translucency` gives leaves and curtains theirs.
+                    material.diffuse_transmission = 0.0;
+                    if name.is_some_and(|name| lets_light_through(&name.0.to_ascii_lowercase()))
+                        && !translucent.0.contains(&handle.0)
+                    {
+                        translucent.0.push(handle.0.clone());
+                    }
+                    material.double_sided = true;
+                    material.cull_mode = None;
+                    material.thickness = 0.2;
+                    commands.entity(entity).insert(TransmittedShadowReceiver);
+                }
+                AlphaMode::Opaque => {
+                    material.double_sided = false;
+                    material.cull_mode = Some(Face::Back);
+                }
+                _ => {}
+            }
+        }
+
+        // The source file contains a few authoring cameras. Keep its lights:
+        // the interior relies on them.
+        if cameras.get(entity).is_ok() {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+#[cfg(test)]
+mod sky_tests {
+    use super::*;
+
+    fn close(a: (f32, f32), b: (f32, f32)) -> bool {
+        let azimuth = (a.0 - b.0).rem_euclid(360.0);
+        azimuth.min(360.0 - azimuth) < 1e-2 && (a.1 - b.1).abs() < 1e-2
+    }
+
+    #[test]
+    fn the_clock_starts_where_the_sun_is() {
+        for sun in [
+            (-43.6, 55.0),
+            (120.0, 5.0),
+            (10.0, -30.0),
+            (0.0, 89.0),
+            (-170.0, 0.0),
+        ] {
+            let mut sky = DayNight::default();
+            sky.adopt(sun.0, sun.1);
+            assert!(close(sky.sun_at(sky.time_hours), sun), "{sun:?}");
+        }
+    }
+
+    #[test]
+    fn twelve_hours_on_the_sun_is_opposite() {
+        let mut sky = DayNight::default();
+        sky.adopt(-43.6, 55.0);
+        let (azimuth, elevation) = sky.sun_at(sky.time_hours + 12.0);
+        assert!(close((azimuth, elevation), (-43.6 + 180.0, -55.0)));
+    }
+
+    #[test]
+    fn a_swap_is_twelve_hours_and_ends() {
+        let (mut hours, mut swap, mut frames) = (0.0, Some(0.0), 0);
+        while let Some(elapsed) = swap {
+            let (step, next) = DayNight::swap_step(elapsed, 1.0 / 60.0);
+            assert!(step >= 0.0);
+            hours += step;
+            swap = next;
+            frames += 1;
+        }
+        assert!((hours - 12.0).abs() < 1e-3, "{hours}");
+        assert!((frames as f32 / 60.0 - SWAP_SECONDS).abs() < 0.1);
+    }
+
+    /// The sky's system alone, on a clock that moves 0.1 s an update.
+    fn sky_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .insert_resource(Cli::default())
+            .insert_resource(LightingState::default())
+            .insert_resource(DayNight {
+                enabled: false,
+                ..default()
+            })
+            .init_resource::<LampLevel>()
+            .add_systems(Update, day_night_cycle);
+        let world = app.world_mut();
+        world.spawn((SunLight, DirectionalLight::default(), SunDisk::EARTH));
+        world.spawn((MoonLight, DirectionalLight::default(), SunDisk::EARTH));
+        world.spawn((Camera3d::default(), Exposure { ev100: 12.0 }));
+        app.update();
+        app
+    }
+
+    fn ask(app: &mut App, request: SkyRequest, updates: usize) {
+        app.world_mut().resource_mut::<DayNight>().request = Some(request);
+        for _ in 0..updates {
+            app.update();
+        }
+    }
+
+    fn sun(app: &mut App) -> (f32, f32) {
+        let lighting = app.world().resource::<LightingState>();
+        (lighting.azimuth_deg, lighting.elevation_deg)
+    }
+
+    fn exposure(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        world.query::<&Exposure>().single(world).unwrap().ev100
+    }
+
+    fn sun_lux(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        let mut suns = world.query_filtered::<&DirectionalLight, With<SunLight>>();
+        suns.single(world).unwrap().illuminance
+    }
+
+    #[test]
+    fn a_swap_goes_to_night_and_back() {
+        let mut app = sky_app();
+        let day = sun(&mut app);
+        assert!(day.1 > 0.0);
+
+        // To night: the sun ends up opposite, the clock does not run on.
+        ask(&mut app, SkyRequest::Swap, 60);
+        let sky = *app.world().resource::<DayNight>();
+        assert!(sky.enabled && !sky.running && sky.swap.is_none());
+        assert!(close(sun(&mut app), (day.0 + 180.0, -day.1)));
+        assert_eq!(exposure(&mut app), NIGHT_EV);
+        assert_eq!(sun_lux(&mut app), 0.0);
+        assert_eq!(*app.world().resource::<LampLevel>(), LampLevel::default());
+        let held = app.world().resource::<DayNight>().time_hours;
+        ask(&mut app, SkyRequest::Swap, 0);
+        assert_eq!(app.world().resource::<DayNight>().time_hours, held);
+
+        // And back: the same sun, and the exposure the day had.
+        ask(&mut app, SkyRequest::Swap, 60);
+        assert!(close(sun(&mut app), day));
+        assert!((exposure(&mut app) - 12.0).abs() < 1e-3);
+        assert_eq!(sun_lux(&mut app), Cli::default().sun());
+    }
+
+    #[test]
+    fn the_day_cycle_starts_from_the_sun_and_stops() {
+        let mut app = sky_app();
+        let day = sun(&mut app);
+        ask(&mut app, SkyRequest::ToggleCycle, 1);
+        let sky = *app.world().resource::<DayNight>();
+        assert!(sky.enabled && sky.running);
+        // One update on: 0.1 s at 0.1 hours a second.
+        let (azimuth, elevation) = sun(&mut app);
+        assert!((azimuth - day.0).abs() < 1.0 && (elevation - day.1).abs() < 1.0);
+        ask(&mut app, SkyRequest::ToggleCycle, 1);
+        assert!(!app.world().resource::<DayNight>().enabled);
+    }
+
+    #[test]
+    fn exposure_and_sun_follow_the_height() {
+        // Full daylight well above the horizon, night well below it.
+        assert_eq!(daylight(0.5), 1.0);
+        assert_eq!(daylight(-0.3), 0.0);
+        // The sun still lights the sky from just under the horizon.
+        assert_eq!(sun_strength(-0.1), 1.0);
+        assert_eq!(sun_strength(-0.4), 0.0);
+    }
+}
