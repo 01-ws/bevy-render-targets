@@ -20,7 +20,9 @@ struct Params {
     blend: f32,
     // RCAS: 2^-stops, 1 is the strongest.
     sharpness: f32,
-    _pad: vec2<f32>,
+    // How far the camera jitter moved the picture this frame, in render
+    // pixels: a sample drawn at pixel q shows the scene at q + 0.5 - jitter.
+    jitter: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -100,10 +102,18 @@ fn taa(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(p >= size) {
         return;
     }
-    // The 3x3 neighbourhood: its colour spread, and its nearest surface, whose
-    // motion keeps edges from trailing.
+    // The 3x3 neighbourhood: its colour spread, its nearest surface, whose
+    // motion keeps edges from trailing, and this frame's colour at the pixel
+    // centre without the jitter. The jittered sample at the centre alone
+    // follows the jitter, which changes direction every frame, and the clamp
+    // below follows it into the history: thin and distant detail shook at
+    // half the frame rate, magnified by EASU and sharpened by RCAS. Each
+    // sample is weighted by how far the scene point it shows is from the
+    // centre (a Gaussian fit of Blackman-Harris, about a pixel wide).
     var m1 = vec3(0.0);
     var m2 = vec3(0.0);
+    var filtered = vec3(0.0);
+    var filtered_weight = 0.0;
     var nearest_depth = -1.0;
     var nearest = p;
     for (var y = -1; y <= 1; y++) {
@@ -112,6 +122,10 @@ fn taa(@builtin(global_invocation_id) id: vec3<u32>) {
             let c = to_ycocg(squeeze(textureLoad(color, q, 0).rgb));
             m1 += c;
             m2 += c * c;
+            let offset = vec2<f32>(f32(x), f32(y)) - params.jitter;
+            let w = exp(-2.29 * dot(offset, offset));
+            filtered += c * w;
+            filtered_weight += w;
             // Reversed Z: nearer is larger.
             let d = textureLoad(depth, q, 0).r;
             if d > nearest_depth {
@@ -120,7 +134,7 @@ fn taa(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    let current = to_ycocg(squeeze(textureLoad(color, p, 0).rgb));
+    let current = filtered / filtered_weight;
     let mean = m1 / 9.0;
     let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
     let low = min(mean - 1.25 * sigma, current);

@@ -118,11 +118,188 @@ for (const name of names) {
   gltf.asset ??= { version: "2.0" };
   gltf.asset.copyright = attribution;
 
+  // 3. Repair the electrical boxes' normals and tangents (geometry, in the
+  //    .bin). In seven of the eight `ElectricBox` meshes the positions were
+  //    turned and the normals and tangents were not: most normals lie at about
+  //    90 degrees to their surface, some point into the box. The lighting
+  //    showed the sky on a rusty box, and screen-space AO took the box for a
+  //    hollow (CORTAO drew it nearly black).
+  const repaired = repairNormals(gltf, "ElectricBox");
+
   fs.writeFileSync(file, JSON.stringify(gltf, null, 2) + "\n");
   console.log(
     `${name}: ${gltf.textures?.length ?? 0} textures, ` +
       `${gltf.materials?.length ?? 0} materials, ` +
       `${movedSpecular} specular maps moved to metallicRoughness, ` +
-      `${tinyFixed} tiny KTX2 images replaced with PNG`,
+      `${tinyFixed} tiny KTX2 images replaced with PNG, ` +
+      `${repaired} ElectricBox meshes given their normals back`,
   );
+}
+
+// Rebuilds the normals and tangents of the primitives of `materialName` whose
+// normals do not follow their own triangles. A normal is the area-weighted sum
+// of the faces around its vertex (the vertex splits the mesh has are kept), a
+// tangent comes from the UVs, with the handedness glTF's downward V gives.
+// That is how the correct copies are built: the rebuild has to reproduce one
+// of them exactly, or nothing is written. Positions, UVs and indices are not
+// touched, and data that is already right stays as it is, so this can run
+// again. Returns the number of primitives written.
+function repairNormals(gltf, materialName) {
+  const buffer = gltf.buffers?.[0];
+  if (!buffer?.uri) return 0;
+  const binFile = path.join(assetDir, buffer.uri);
+  if (!fs.existsSync(binFile)) return 0;
+  const bin = fs.readFileSync(binFile);
+
+  const layout = (index) => {
+    const accessor = gltf.accessors[index];
+    const view = gltf.bufferViews[accessor.bufferView];
+    const n = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[accessor.type];
+    const size = { 5126: 4, 5125: 4, 5123: 2, 5121: 1 }[accessor.componentType];
+    return {
+      accessor,
+      n,
+      size,
+      offset: (view.byteOffset || 0) + (accessor.byteOffset || 0),
+      stride: view.byteStride || n * size,
+    };
+  };
+  const read = (index) => {
+    const { accessor, n, size, offset, stride } = layout(index);
+    const type = accessor.componentType;
+    const rows = [];
+    for (let k = 0; k < accessor.count; k++) {
+      const row = [];
+      for (let c = 0; c < n; c++) {
+        const at = offset + k * stride + c * size;
+        row.push(
+          type === 5126 ? bin.readFloatLE(at)
+            : type === 5125 ? bin.readUInt32LE(at)
+            : type === 5123 ? bin.readUInt16LE(at)
+            : bin.readUInt8(at),
+        );
+      }
+      rows.push(row);
+    }
+    return rows;
+  };
+  const writeFloats = (index, rows) => {
+    const { accessor, n, size, offset, stride } = layout(index);
+    if (accessor.componentType !== 5126) throw new Error(`accessor ${index} is not float`);
+    rows.forEach((row, k) =>
+      row.slice(0, n).forEach((x, c) => bin.writeFloatLE(x, offset + k * stride + c * size)),
+    );
+  };
+
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a, b) => a.map((x, j) => x + b[j]);
+  const scale = (a, s) => a.map((x) => x * s);
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => {
+    const length = Math.hypot(a[0], a[1], a[2]) || 1;
+    return a.map((x) => x / length);
+  };
+
+  const rebuild = (positions, uvs, indices) => {
+    const normals = positions.map(() => [0, 0, 0]);
+    const tangents = positions.map(() => [0, 0, 0]);
+    const bitangents = positions.map(() => [0, 0, 0]);
+    for (let k = 0; k < indices.length; k += 3) {
+      const [a, b, c] = [indices[k], indices[k + 1], indices[k + 2]];
+      const e1 = sub(positions[b], positions[a]);
+      const e2 = sub(positions[c], positions[a]);
+      const face = cross(e1, e2); // twice the area: area-weighted
+      const du1 = uvs[b][0] - uvs[a][0], dv1 = uvs[b][1] - uvs[a][1];
+      const du2 = uvs[c][0] - uvs[a][0], dv2 = uvs[c][1] - uvs[a][1];
+      const det = du1 * dv2 - du2 * dv1;
+      const r = Math.abs(det) > 1e-12 ? 1 / det : 0;
+      const tangent = scale(sub(scale(e1, dv2), scale(e2, dv1)), r);
+      const bitangent = scale(sub(scale(e2, du1), scale(e1, du2)), r);
+      for (const v of [a, b, c]) {
+        normals[v] = add(normals[v], face);
+        tangents[v] = add(tangents[v], tangent);
+        bitangents[v] = add(bitangents[v], bitangent);
+      }
+    }
+    const n = normals.map(unit);
+    const t = tangents.map((tangent, v) => {
+      const along = unit(sub(tangent, scale(n[v], dot(n[v], tangent))));
+      // glTF's V runs down the image: the UV bitangent is the negative of
+      // cross(N, T) * w for a right-handed frame.
+      return [...along, dot(cross(n[v], along), bitangents[v]) < 0 ? 1 : -1];
+    });
+    return { n, t };
+  };
+
+  const primitives = [];
+  for (const mesh of gltf.meshes || []) {
+    for (const primitive of mesh.primitives || []) {
+      const attributes = primitive.attributes || {};
+      if (
+        gltf.materials?.[primitive.material]?.name !== materialName ||
+        primitive.indices === undefined ||
+        [attributes.POSITION, attributes.NORMAL, attributes.TANGENT, attributes.TEXCOORD_0].includes(
+          undefined,
+        )
+      ) {
+        continue;
+      }
+      const positions = read(attributes.POSITION);
+      const authoredNormals = read(attributes.NORMAL);
+      const authoredTangents = read(attributes.TANGENT);
+      const indices = read(primitive.indices).map((row) => row[0]);
+      const { n, t } = rebuild(positions, read(attributes.TEXCOORD_0), indices);
+      const normalsKept = n.filter((v, k) => dot(unit(authoredNormals[k]), v) > 0.95).length;
+      const tangentsKept = t.filter(
+        (v, k) =>
+          dot(unit(authoredTangents[k].slice(0, 3)), v.slice(0, 3)) > 0.95 &&
+          authoredTangents[k][3] * v[3] > 0,
+      ).length;
+      primitives.push({
+        attributes,
+        n,
+        t,
+        right: normalsKept === n.length && tangentsKept === t.length,
+        normalsRight: normalsKept / n.length,
+      });
+    }
+  }
+  if (primitives.length === 0) return 0;
+  if (!primitives.some((p) => p.right)) {
+    console.warn(`${materialName}: no copy is reproduced by the rebuild; its normals are left alone`);
+    return 0;
+  }
+
+  // Normals and tangents of different primitives are never shared here, but
+  // check rather than assume.
+  const users = new Map();
+  for (const mesh of gltf.meshes || []) {
+    for (const primitive of mesh.primitives || []) {
+      for (const key of ["NORMAL", "TANGENT"]) {
+        const index = primitive.attributes?.[key];
+        if (index !== undefined) users.set(index, (users.get(index) || 0) + 1);
+      }
+    }
+  }
+
+  let written = 0;
+  for (const p of primitives) {
+    // Normal maps and smoothing can move an authored normal a little; a copy
+    // most of whose normals follow its faces is taken as correct.
+    if (p.right || p.normalsRight > 0.9) continue;
+    if (users.get(p.attributes.NORMAL) > 1 || users.get(p.attributes.TANGENT) > 1) {
+      console.warn(`${materialName}: normals shared with another mesh; left alone`);
+      continue;
+    }
+    writeFloats(p.attributes.NORMAL, p.n);
+    writeFloats(p.attributes.TANGENT, p.t);
+    written += 1;
+  }
+  if (written > 0) fs.writeFileSync(binFile, bin);
+  return written;
 }

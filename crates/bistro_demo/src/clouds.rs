@@ -9,15 +9,20 @@
 //! the air between the light and the cloud layer, so they follow the day
 //! cycle and the day/night swap without any state of their own.
 //!
-//! A cloud in front of the sun shades the street: [`CloudShade`] is what the
-//! layer lets through toward the scene, worked out here from the same noise
-//! the shader marches. The scene is 150 m across and a cloud is kilometres,
-//! so it is one number for the whole scene, not a shadow that crosses it.
+//! The clouds are part of the sky only. They do not change the scene's light
+//! unless cloud shade is switched on ([`Clouds::shade`], off by default): the
+//! drifting layer would make every lighting and AO comparison depend on where
+//! the clouds happen to be. With it on, a cloud in front of the sun shades
+//! the street: [`CloudShade`] is what the layer lets through toward the scene,
+//! worked out here from the same noise the shader marches. The scene is 150 m
+//! across and a cloud is kilometres, so it is one number for the whole scene,
+//! not a shadow that crosses it. The dome is drawn on [`CLOUD_LAYER`], which
+//! the street probe's capture camera sees only while cloud shade is on.
 
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     asset::{RenderAssetUsages, embedded_asset},
-    camera::visibility::NoFrustumCulling,
+    camera::visibility::{NoFrustumCulling, RenderLayers},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     mesh::MeshVertexBufferLayoutRef,
@@ -42,6 +47,11 @@ pub(crate) struct Clouds {
     pub cover: f32,
     /// View steps; `None` follows the scene profile.
     pub steps: Option<u32>,
+    /// A cloud in front of the sun dims the scene's light, and the street
+    /// probe's cubemap has the clouds in it. Off by default
+    /// (`BISTRO_CLOUD_SHADE=1` starts with it on): the clouds drift, so with
+    /// it on no two runs are lit the same.
+    pub shade: bool,
     /// How far the wind has carried the clouds, in km.
     drift: Vec3,
     /// Slow change of the cloud field, in noise tiles.
@@ -58,6 +68,7 @@ impl Default for Clouds {
                 .unwrap_or(DEFAULT_COVER)
                 .clamp(0.0, 1.0),
             steps: env_parse::<u32>("BISTRO_CLOUD_STEPS").map(|steps| steps.clamp(4, 96)),
+            shade: env_parse::<u32>("BISTRO_CLOUD_SHADE").is_some_and(|on| on != 0),
             drift: Vec3::ZERO,
             evolution: 0.0,
         }
@@ -65,6 +76,11 @@ impl Default for Clouds {
 }
 
 impl Clouds {
+    /// The clouds are drawn and shade the scene.
+    pub(crate) fn shading(&self) -> bool {
+        self.enabled && self.cover > 0.0 && self.shade
+    }
+
     /// (view steps, light steps) for a scene profile.
     pub(crate) fn steps_for(&self, profile: ScaleProfile) -> (u32, u32) {
         let (view, light) = profile.pick((28, 4), (16, 3));
@@ -80,6 +96,10 @@ const EVOLUTION_PER_SECOND: f32 = 0.0004;
 const EXTINCTION: f32 = 45.0;
 /// The dome sits behind the whole scene and in front of the far plane.
 const DOME_RADIUS: f32 = 800.0;
+/// The render layer of the dome. The player's view draws it; the street
+/// probe's capture camera draws it only with [`Clouds::shade`] on, so the
+/// cubemap that lights the street has no clouds in it otherwise.
+pub(crate) const CLOUD_LAYER: usize = 6;
 
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
 pub(crate) struct CloudUniform {
@@ -238,6 +258,7 @@ fn spawn_dome(
         })),
         Transform::from_scale(Vec3::splat(DOME_RADIUS)),
         Visibility::Hidden,
+        RenderLayers::layer(CLOUD_LAYER),
         NotShadowCaster,
         NoFrustumCulling,
         ChildOf(camera),
@@ -316,6 +337,7 @@ fn update_clouds(
 }
 
 /// Works out what the cloud layer lets through from the sun to the scene.
+/// With cloud shade off it is all of it, whatever the sky shows.
 fn shade_ground(
     clouds: Res<Clouds>,
     field: Option<Res<CloudField>>,
@@ -323,11 +345,7 @@ fn shade_ground(
     mut shade: ResMut<CloudShade>,
 ) {
     let through = match (field, sun.single()) {
-        (Some(field), Ok(sun))
-            if clouds.enabled
-                && clouds.cover > 0.0
-                && env_parse::<u32>("BISTRO_CLOUD_SHADE") != Some(0) =>
-        {
+        (Some(field), Ok(sun)) if clouds.shading() => {
             sunlight_through(&field.0, &clouds, sun.back().as_vec3())
         }
         _ => 1.0,
@@ -772,6 +790,7 @@ mod tests {
                 enabled: true,
                 cover,
                 steps: None,
+                shade: true,
                 drift: Vec3::new(drift, 0.0, 0.6 * drift),
                 evolution: 0.0,
             };
@@ -809,11 +828,33 @@ mod tests {
             enabled: true,
             cover: 0.5,
             steps: None,
+            shade: false,
             drift: Vec3::ZERO,
             evolution: 0.0,
         };
         assert!(clouds.steps_for(ScaleProfile::Igpu).0 < clouds.steps_for(ScaleProfile::Full).0);
         clouds.steps = Some(40);
         assert_eq!(clouds.steps_for(ScaleProfile::Igpu).0, 40);
+    }
+
+    #[test]
+    fn clouds_shade_the_scene_only_when_asked() {
+        if std::env::var_os("BISTRO_CLOUD_SHADE").is_none() {
+            assert!(!Clouds::default().shade);
+        }
+        let mut clouds = Clouds {
+            enabled: true,
+            cover: 1.0,
+            steps: None,
+            shade: false,
+            drift: Vec3::ZERO,
+            evolution: 0.0,
+        };
+        assert!(!clouds.shading());
+        clouds.shade = true;
+        assert!(clouds.shading());
+        // No clouds drawn, no shade.
+        clouds.enabled = false;
+        assert!(!clouds.shading());
     }
 }

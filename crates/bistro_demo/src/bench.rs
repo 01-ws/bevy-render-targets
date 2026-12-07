@@ -239,7 +239,7 @@ fn bench_present_mode(
     let wanted = if bench.is_some_and(|bench| bench.running()) {
         PresentMode::AutoNoVsync
     } else {
-        PresentMode::AutoVsync
+        crate::present_mode()
     };
     for mut window in &mut windows {
         if window.present_mode != wanted {

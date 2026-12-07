@@ -19,6 +19,9 @@ pub(crate) struct Fsr1UpscaleInputs<'a> {
     pub motion_vectors: &'a wgpu::Texture,
     /// The upscaled frame: `Rgba16Float` with `STORAGE_BINDING`, the output resolution large.
     pub output: &'a wgpu::Texture,
+    /// How far the camera jitter moved the picture this frame, in render-resolution pixels (the
+    /// FSR, DLSS and XeSS convention). The anti-aliasing pass takes it out.
+    pub jitter: [f32; 2],
     /// Sharpening, 0 to 1.
     pub sharpness: f32,
     /// Forget the frames before this one: after a camera cut.
@@ -174,8 +177,8 @@ impl Fsr1Upscaler {
             if inputs.reset { 1.0 } else { BLEND },
             // RCAS takes stops below full strength: 2 at 0, 0 (full) at 1.
             (-2.0 * (1.0 - inputs.sharpness.clamp(0.0, 1.0))).exp2(),
-            0.0,
-            0.0,
+            inputs.jitter[0],
+            inputs.jitter[1],
         ];
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fsr1_params"),
@@ -344,6 +347,7 @@ mod tests {
                 depth: &depth,
                 motion_vectors: &motion,
                 output: &output,
+                jitter: [0.0; 2],
                 sharpness: 0.0,
                 reset: frame == 0,
             };

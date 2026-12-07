@@ -28,9 +28,11 @@ use bevy::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         render_asset::RenderAssets,
         render_resource::{
-            CommandEncoderDescriptor, Extent3d, Origin3d, TexelCopyTextureInfo, TextureAspect,
-            TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
-            TextureViewDimension,
+            BindGroupEntry, BindGroupLayout, BindGroupLayoutEntry, BindingResource, BindingType,
+            CommandEncoderDescriptor, ComputePassDescriptor, ComputePipeline, Extent3d,
+            PipelineLayoutDescriptor, RawComputePipelineDescriptor, ShaderModuleDescriptor,
+            ShaderSource, ShaderStages, StorageTextureAccess, TextureDimension, TextureFormat,
+            TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
         },
         renderer::{RenderDevice, RenderQueue},
         texture::GpuImage,
@@ -40,7 +42,9 @@ use bevy::{
 use bevy_render_targets::{LightingTechnique, RenderFeatures};
 
 use crate::{
-    LampLevel, MainView, NIGHT_EV, SKY_SHARE, SunLight, clouds::CloudShade, daylight, env_parse,
+    LampLevel, MainView, NIGHT_EV, SKY_SHARE, SunLight,
+    clouds::{CLOUD_LAYER, CloudShade, Clouds},
+    daylight, env_parse,
 };
 
 /// The camera that takes the cubemap. Not the player's: see [`MainView`].
@@ -70,8 +74,37 @@ const COVER_RADIUS: f32 = 19.0;
 #[derive(Component)]
 struct CubemapFilter;
 
-/// The side of a face of the cubemap, in pixels.
-const FACE: u32 = 256;
+/// How sharp the street's reflections are: the side of a face of the cubemap
+/// against the height of the player's view, in percent. 100 (the default,
+/// `BISTRO_REFLECTION_RES`, and the panel's slider) gives a face as many
+/// pixels across as the view is high, to the nearest power of two (which the
+/// cubemap filter needs): 2048 at 2160 lines, 1024 at 1080. It was a fixed 256
+/// before 2026-12-07, which drew the street in glass as blocks.
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct ReflectionResolution {
+    pub percent: f32,
+}
+
+impl Default for ReflectionResolution {
+    fn default() -> Self {
+        Self {
+            percent: env_parse::<f32>("BISTRO_REFLECTION_RES")
+                .unwrap_or(100.0)
+                .clamp(25.0, 100.0),
+        }
+    }
+}
+
+/// The smallest and largest side of a face. 2048 is 200 MB of cubemap with
+/// its filtered copy; more would cost more than a 4K view can show.
+const FACE_MIN: u32 = 128;
+const FACE_MAX: u32 = 2048;
+
+/// The side of a face for a view `height` pixels high at `percent`.
+fn face_size(height: u32, percent: f32) -> u32 {
+    let wanted = (height as f32 * percent / 100.0).max(1.0);
+    (2.0_f32.powf(wanted.log2().round()) as u32).clamp(FACE_MIN, FACE_MAX)
+}
 /// Where the cubemap is taken from: the square in front of the bistro's
 /// door, above the heads and the scooter.
 const VIEWPOINT: Vec3 = Vec3::new(-9.0, 3.0, -3.0);
@@ -105,6 +138,8 @@ const FACES: [(Vec3, Vec3); 6] = [
 struct CaptureImages {
     face: Handle<Image>,
     cube: Handle<Image>,
+    /// The side of a face, in pixels.
+    side: u32,
 }
 
 /// In the render world: the face the capture camera drew this frame.
@@ -122,6 +157,8 @@ struct Light {
     ev100: f32,
     /// What the clouds let through of the sun.
     shade: f32,
+    /// The clouds are in the cubemap (cloud shade is on).
+    clouds: bool,
 }
 
 /// How bright the street is under a sun at this altitude (the sine of its
@@ -154,6 +191,7 @@ impl Light {
             || (self.lamps - other.lamps).abs() > 0.25
             || (self.ev100 - other.ev100 - expected).abs() > 0.5
             || (up && (self.shade - other.shade).abs() > 0.4)
+            || self.clouds != other.clouds
     }
 
     /// The sine of the sun's elevation. A directional light shines along its
@@ -217,12 +255,24 @@ pub(crate) fn enabled() -> bool {
 
 impl Plugin for StreetProbePlugin {
     fn build(&self, app: &mut App) {
+        // The panel's slider reads it whether or not the street has a cubemap.
+        app.init_resource::<ReflectionResolution>();
         if !enabled() {
             return;
         }
         app.init_resource::<Capture>()
             .add_systems(Startup, spawn)
-            .add_systems(Update, (capture, cover_discs, light_probes).chain());
+            .add_systems(
+                Update,
+                (
+                    follow_resolution,
+                    capture_clouds,
+                    capture,
+                    cover_discs,
+                    light_probes,
+                )
+                    .chain(),
+            );
     }
 
     fn finish(&self, app: &mut App) {
@@ -244,15 +294,12 @@ impl Plugin for StreetProbePlugin {
     }
 }
 
-fn spawn(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
+/// The face the capture camera draws into and the cubemap it is copied to,
+/// `side` pixels across.
+fn capture_images(images: &mut Assets<Image>, side: u32) -> CaptureImages {
     let size = Extent3d {
-        width: FACE,
-        height: FACE,
+        width: side,
+        height: side,
         depth_or_array_layers: 1,
     };
     let mut face = Image::new_fill(
@@ -274,15 +321,36 @@ fn spawn(
         TextureFormat::Rgba16Float,
         RenderAssetUsages::RENDER_WORLD,
     );
-    cube.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    // Written face by face by `copy_face`.
+    cube.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING;
     cube.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::Cube),
         ..default()
     });
-    let captured = CaptureImages {
+    CaptureImages {
         face: images.add(face),
         cube: images.add(cube),
-    };
+        side,
+    }
+}
+
+fn spawn(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    resolution: Res<ReflectionResolution>,
+) {
+    // `follow_resolution` keeps it at the view's size from here on.
+    let height = windows
+        .single()
+        .map_or(1080, |window| window.physical_height());
+    let captured = capture_images(&mut images, face_size(height, resolution.percent));
+    info!(
+        "street probe: cubemap faces {} pixels ({}% of {height} lines)",
+        captured.side, resolution.percent
+    );
 
     commands.spawn((
         CaptureCamera,
@@ -309,7 +377,7 @@ fn spawn(
         }),
         Transform::from_translation(VIEWPOINT).looking_to(FACES[0].0, FACES[0].1),
         AtmosphereSettings::default(),
-        RenderLayers::from_layers(&[0, COVER_LAYER]),
+        capture_layers(false),
     ));
     let cover = meshes.add(Sphere::new(COVER_RADIUS));
     let black = materials.add(StandardMaterial {
@@ -367,6 +435,77 @@ fn spawn(
     commands.insert_resource(captured);
 }
 
+/// What the capture camera draws: the scene and the disc covers, and the
+/// clouds only when they shade the scene.
+fn capture_layers(clouds: bool) -> RenderLayers {
+    if clouds {
+        RenderLayers::from_layers(&[0, COVER_LAYER, CLOUD_LAYER])
+    } else {
+        RenderLayers::from_layers(&[0, COVER_LAYER])
+    }
+}
+
+/// The cubemap lights the street. The clouds are in it only with cloud shade
+/// on; otherwise they are sky the player sees and nothing else.
+/// Keeps the cubemap's faces at [`ReflectionResolution`] of the player's view.
+/// A new size takes a new cubemap, the way the first one is taken; the street
+/// keeps its reflections until it is whole (`light_probes`).
+#[allow(clippy::too_many_arguments)]
+fn follow_resolution(
+    mut commands: Commands,
+    setting: Res<ReflectionResolution>,
+    views: Query<&Camera, MainView>,
+    mut captured: ResMut<CaptureImages>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<Capture>,
+    mut cameras: Query<&mut RenderTarget, With<CaptureCamera>>,
+    filters: Query<Entity, With<CubemapFilter>>,
+) {
+    let Some(height) = views
+        .single()
+        .ok()
+        .and_then(|camera| camera.physical_target_size())
+        .map(|size| size.y)
+    else {
+        return;
+    };
+    let side = face_size(height, setting.percent);
+    // Not while a cubemap is being taken: its faces go to the images it began with.
+    if side == captured.side || state.queued > 0 || state.filter > 0 {
+        return;
+    }
+    info!("street probe: cubemap faces {} -> {side} pixels", captured.side);
+    *captured = capture_images(&mut images, side);
+    for mut target in &mut cameras {
+        *target = RenderTarget::from(captured.face.clone());
+    }
+    // Bevy sizes the filtered maps from the first cubemap it is given.
+    for filter in &filters {
+        commands
+            .entity(filter)
+            .remove::<(GeneratedEnvironmentMapLight, EnvironmentMapLight)>();
+    }
+    state.taken = 0;
+    state.face = None;
+    state.wait = 0;
+    state.light = None;
+    // The warm-up again: the new face texture is drawn into for a while before
+    // the first face is kept, as at the start.
+    state.ready = state.ready.min(0.5);
+}
+
+fn capture_clouds(
+    clouds: Res<Clouds>,
+    mut cameras: Query<&mut RenderLayers, With<CaptureCamera>>,
+) {
+    let wanted = capture_layers(clouds.shading());
+    for mut layers in &mut cameras {
+        if *layers != wanted {
+            *layers = wanted.clone();
+        }
+    }
+}
+
 /// Runs the capture camera: one face a frame while a cubemap is being taken.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn capture(
@@ -376,6 +515,7 @@ fn capture(
     suns: Query<(&DirectionalLight, &GlobalTransform), With<SunLight>>,
     lamps: Res<LampLevel>,
     shade: Res<CloudShade>,
+    clouds: Res<Clouds>,
     views: Query<(&Exposure, &RenderFeatures), MainView>,
     mut cameras: Query<
         (&mut Camera, &mut Transform, &mut Exposure),
@@ -411,6 +551,7 @@ fn capture(
         lamps: (lamps.glow + lamps.lights) * 0.5,
         ev100: view.ev100,
         shade: shade.0,
+        clouds: clouds.shading(),
     });
 
     state.rest += time.delta_secs();
@@ -561,6 +702,16 @@ fn light_probes(
     };
     for (probe, light) in &mut probes {
         match light {
+            // A cubemap of another size has filtered maps of its own.
+            Some(mut light)
+                if light.specular_map != filtered.specular_map
+                    || light.diffuse_map != filtered.diffuse_map =>
+            {
+                *light = EnvironmentMapLight {
+                    intensity,
+                    ..filtered.clone()
+                };
+            }
             Some(mut light) => {
                 if (light.intensity - intensity).abs() > 1e-3 * intensity {
                     light.intensity = intensity;
@@ -589,12 +740,29 @@ fn extract_face(
     };
 }
 
-/// Copies the face the capture camera has just drawn into the cubemap.
+/// The brightest a texel of the cubemap may be, in the capture's own units
+/// (the light times the exposure it was taken with, in which a sunlit white
+/// wall is about 1): four stops over that wall.
+///
+/// The disc covers keep the sun out of the picture, but not its reflections:
+/// in window glass, metal and the scooter's paint it is a thousand times
+/// brighter than any lit surface. Kept, those few texels came out of the
+/// filter as hot spots that every bumpy surface picked up as glints, in the
+/// shade as much as in the sun (an environment light knows no shadows): the
+/// whole street looked metallic, and as the camera jitter moved the normal
+/// map under them the glints jumped every frame. Sky, walls and paving are far
+/// under this ceiling and are kept as they are; the sun's own light comes from
+/// its directional light anyway.
+const CUBEMAP_CEILING: f32 = 16.0;
+
+/// Copies the face the capture camera has just drawn into the cubemap,
+/// holding each texel under [`CUBEMAP_CEILING`] (its colour kept).
 fn copy_face(
     face: Res<FaceToCopy>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    mut pipeline: Local<Option<(BindGroupLayout, ComputePipeline)>>,
 ) {
     let Some((from, cube, layer)) = &face.0 else {
         return;
@@ -602,31 +770,133 @@ fn copy_face(
     let (Some(from), Some(cube)) = (images.get(from), images.get(cube)) else {
         return;
     };
+    let (layout, pipeline) = pipeline.get_or_insert_with(|| {
+        let layout = device.create_bind_group_layout(
+            "street_probe_face",
+            &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba16Float,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        );
+        let module = device.create_and_validate_shader_module(ShaderModuleDescriptor {
+            label: Some("street_probe_face"),
+            source: ShaderSource::Wgsl(
+                format!(
+                    "const CEILING: f32 = {CUBEMAP_CEILING:?};
+@group(0) @binding(0) var face: texture_2d<f32>;
+@group(0) @binding(1) var cube_face: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    if (any(id.xy >= textureDimensions(face))) {{
+        return;
+    }}
+    let color = textureLoad(face, id.xy, 0);
+    let peak = max(color.r, max(color.g, color.b));
+    let scale = select(1.0, CEILING / peak, peak > CEILING);
+    textureStore(cube_face, id.xy, vec4(color.rgb * scale, color.a));
+}}"
+                )
+                .into(),
+            ),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("street_probe_face"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&RawComputePipelineDescriptor {
+            label: Some("street_probe_face"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: default(),
+            cache: None,
+        });
+        (layout, pipeline)
+    });
+    let target = cube.texture.create_view(&TextureViewDescriptor {
+        label: Some("street_probe_face"),
+        dimension: Some(TextureViewDimension::D2),
+        base_array_layer: *layer,
+        array_layer_count: Some(1),
+        base_mip_level: 0,
+        mip_level_count: Some(1),
+        ..default()
+    });
+    let bind_group = device.create_bind_group(
+        "street_probe_face",
+        layout,
+        &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&from.texture_view),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(&target),
+            },
+        ],
+    );
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("street_probe_face"),
     });
-    encoder.copy_texture_to_texture(
-        TexelCopyTextureInfo {
-            texture: &from.texture,
-            mip_level: 0,
-            origin: Origin3d::ZERO,
-            aspect: TextureAspect::All,
-        },
-        TexelCopyTextureInfo {
-            texture: &cube.texture,
-            mip_level: 0,
-            origin: Origin3d {
-                x: 0,
-                y: 0,
-                z: *layer,
-            },
-            aspect: TextureAspect::All,
-        },
-        Extent3d {
-            width: FACE,
-            height: FACE,
-            depth_or_array_layers: 1,
-        },
-    );
+    {
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("street_probe_face"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &*bind_group, &[]);
+        let side = from.texture_descriptor.size.width;
+        pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
+    }
     queue.submit([encoder.finish()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faces_follow_the_view_in_powers_of_two() {
+        // 100% is the view's height, to the nearest power of two.
+        assert_eq!(face_size(2160, 100.0), 2048);
+        assert_eq!(face_size(1080, 100.0), 1024);
+        assert_eq!(face_size(1440, 100.0), 1024);
+        assert_eq!(face_size(2160, 50.0), 1024);
+        assert_eq!(face_size(2160, 25.0), 512);
+        // Never past the ends.
+        assert_eq!(face_size(8640, 100.0), FACE_MAX);
+        assert_eq!(face_size(200, 25.0), FACE_MIN);
+        for height in [600, 720, 900, 1080, 1440, 1600, 2160] {
+            for percent in [25.0, 50.0, 75.0, 100.0] {
+                assert!(face_size(height, percent).is_power_of_two());
+            }
+        }
+    }
+
+    #[test]
+    fn full_resolution_by_default() {
+        if std::env::var_os("BISTRO_REFLECTION_RES").is_none() {
+            assert_eq!(ReflectionResolution::default().percent, 100.0);
+        }
+    }
 }

@@ -146,7 +146,7 @@ upscaler's.
 | 2, 3 | `output_size` | output width and height as `f32` |
 | 4 | `blend` | `1.0` on a reset, otherwise `0.1` |
 | 5 | `sharpness` | `2^(-2 * (1 - s))`, with `s` clamped to 0..1 |
-| 6, 7 | padding | zero |
+| 6, 7 | `jitter` | how far the camera jitter moved the picture, in render pixels (the FSR, DLSS and XeSS convention: Bevy's offset, negated) |
 
 The buffer is created and filled inside `record`, mapped at creation, so each
 view allocates one small uniform buffer per frame. Pipelines and textures are
@@ -183,6 +183,14 @@ separate disocclusion mask.
    `Co = 0.5 r - 0.5 b`, `Cg = -0.25 r + 0.5 g - 0.25 b`). The squeeze is undone
    only at the end of RCAS. The 3x3 neighbourhood around the pixel accumulates
    first and second moments in that space.
+   The same nine samples give the current frame at the pixel centre without
+   the jitter. The sample drawn at pixel `q` shows the scene at
+   `q + 0.5 - jitter`, so each is weighted by `exp(-2.29 d²)` of its distance
+   `d = (q - p) - jitter` from the centre (a Gaussian fit of Blackman-Harris).
+   Until 2026-12-07 the jittered centre sample was used as it was: the picture
+   followed the jitter, which changes direction every frame, and thin and
+   distant detail shook at half the frame rate (up to 0.04 px of whole-picture
+   movement between frames at 4K; 0.009 after, against 0.005 for Bevy's TAA).
 2. The mean and per-channel standard deviation give a clipping box,
    `mean +/- 1.25 sigma`, widened to include the current pixel. This is the
    variance clamp: history outside the box is pulled back to it.
@@ -207,11 +215,9 @@ upscaled without a copy.
 
 The camera's jitter comes from `jitter(frame, 8)`: a Halton (2, 3) offset that
 repeats every eight frames, hence `jitter_phase_count` returning 8. The offset
-is applied to the projection by Bevy, but it is not passed to this shader and
-the history fetch uses the motion vectors alone. The eight phases still spread
-sample positions over the frame; the sub-pixel offset between the current
-projection and the history is left in the accumulated picture rather than
-compensated explicitly.
+is applied to the projection by Bevy and passed to this shader, which takes it
+out of the current frame (step 1); the history fetch uses the motion vectors,
+which Bevy writes without the jitter.
 
 ## EASU
 
@@ -382,9 +388,10 @@ than on new information.
 
 * Spatial: no frame generation, no motion-vector-driven accumulation beyond the
   eight-phase TAA, and no depth history for disocclusion.
-* The TAA's history fetch uses the motion vectors but not the frame's jitter
-  offset, so the sub-pixel offset between the current projection and the history
-  is not compensated explicitly.
+* Still and at 4K (Archway, AO off, RTX 4090, 2026-12-07), FSR 1 at Quality
+  flickers about 3.5 times as much as native TAA (mean temporal deviation 0.87
+  against 0.24 on 0-255 luminance; 1.18 before the jitter was taken out). It
+  sees 44% of the pixels, and RCAS sharpens what flicker is left.
 * The blend is fixed at 0.1 except on a reset; it is not exposed as a setting.
 * DX12 gains little, and the RX 6850M XT was 3% below native at the time of
   measurement.

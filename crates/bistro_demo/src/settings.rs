@@ -26,7 +26,7 @@ use bevy_render_targets::{
 
 use crate::{
     CameraMode, DayNight, PerfKnobs, ScaleProfile, SkyRequest, SunLight, camera_presets,
-    clouds::Clouds,
+    clouds::Clouds, street_probe::ReflectionResolution,
 };
 
 const PANEL_BG: Color = Color::srgba(0.025, 0.035, 0.055, 0.94);
@@ -116,6 +116,7 @@ enum SelectorKind {
     Lamps,
     Translucency,
     Clouds,
+    CloudShade,
     DayCycle,
     AutoExposure,
     Mode,
@@ -165,6 +166,8 @@ struct PanelState {
     profile: Option<ScaleProfile>,
     knobs: PerfKnobs,
     clouds: bool,
+    /// The clouds dim the sun (`Clouds::shade`).
+    cloud_shade: bool,
     camera: usize,
 }
 
@@ -184,10 +187,12 @@ impl PanelState {
     }
 }
 
-const KNOBS_ON: PerfKnobs = PerfKnobs {
+/// The scene's switches as the demo starts without `BISTRO_*` overrides.
+const KNOBS_DEFAULT: PerfKnobs = PerfKnobs {
     sun_shadows: true,
     practical_lights: true,
-    translucency: true,
+    // Off: see `stage_translucency`.
+    translucency: false,
     auto_exposure: true,
 };
 
@@ -210,6 +215,7 @@ impl SelectorKind {
             Self::Lamps => "Lamps",
             Self::Translucency => "Translucency",
             Self::Clouds => "Clouds",
+            Self::CloudShade => "Cloud shade",
             Self::DayCycle => "Day cycle",
             Self::AutoExposure => "Auto exposure",
             Self::Mode => "Camera mode (Alt+F)",
@@ -281,6 +287,7 @@ impl SelectorKind {
             | Self::Lamps
             | Self::Translucency
             | Self::Clouds
+            | Self::CloudShade
             | Self::DayCycle
             | Self::AutoExposure => flags(),
         }
@@ -314,6 +321,7 @@ impl SelectorKind {
             Self::Lamps => Choice::Flag(state.knobs.practical_lights),
             Self::Translucency => Choice::Flag(state.knobs.translucency),
             Self::Clouds => Choice::Flag(state.clouds),
+            Self::CloudShade => Choice::Flag(state.cloud_shade),
             Self::DayCycle => Choice::Flag(state.day_cycle),
             Self::AutoExposure => Choice::Flag(state.knobs.auto_exposure),
             Self::Mode => Choice::Mode(state.mode),
@@ -340,6 +348,8 @@ impl SelectorKind {
                 | Self::CortaoResolution,
                 _,
             ) if state.solari() => false,
+            // Without clouds there is nothing to shade the scene.
+            (Self::CloudShade, _) if !state.clouds => false,
             // The denoiser and ReSTIR belong to Solari.
             (Self::Denoiser, _) | (Self::Restir, _) if !state.solari() => false,
             (_, Choice::Denoiser(denoiser)) => state.denoisers.supports(denoiser),
@@ -513,6 +523,7 @@ enum ParamKind {
     Exposure,
     Bloom,
     CloudCover,
+    ReflectionResolution,
 }
 
 #[derive(Clone, Copy)]
@@ -578,10 +589,12 @@ fn spawn_settings(
     ambient: Res<GlobalAmbientLight>,
     lighting: Res<LightingState>,
     clouds: Res<Clouds>,
+    reflection: Option<Res<ReflectionResolution>>,
 ) {
     let Ok((cortao, features, exposure, bloom, environment)) = camera.single() else {
         return;
     };
+    let reflection = reflection.as_deref();
 
     let sun_lux = sun
         .single()
@@ -756,6 +769,15 @@ fn spawn_settings(
             step: 0.01,
             precision: 2,
         },
+        ParamSpec {
+            kind: ParamKind::ReflectionResolution,
+            label: "Reflection resolution (%)",
+            value: reflection.map_or(100.0, |reflection| reflection.percent),
+            min: 25.0,
+            max: 100.0,
+            step: 5.0,
+            precision: 0,
+        },
     ];
 
     let panel = commands
@@ -881,6 +903,7 @@ fn spawn_settings(
         panel.spawn(selector_row(SelectorKind::Lamps));
         panel.spawn(selector_row(SelectorKind::Translucency));
         panel.spawn(selector_row(SelectorKind::Clouds));
+        panel.spawn(selector_row(SelectorKind::CloudShade));
 
         section_label(panel, "SKY");
         panel.spawn(selector_row(SelectorKind::DayCycle));
@@ -1210,8 +1233,9 @@ fn on_selector_arrow(
         mode: *mode,
         day_cycle: day_night.enabled && day_night.running,
         profile: profile.as_deref().copied(),
-        knobs: knobs.as_deref().copied().unwrap_or(KNOBS_ON),
+        knobs: knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
         clouds: clouds.enabled,
+        cloud_shade: clouds.shade,
         camera: shown_camera.0,
     };
     let Some(choice) = arrow.kind.stepped(&state, arrow.delta) else {
@@ -1277,6 +1301,7 @@ fn on_selector_arrow(
             }
         }
         (SelectorKind::Clouds, Choice::Flag(value)) => clouds.enabled = value,
+        (SelectorKind::CloudShade, Choice::Flag(value)) => clouds.shade = value,
         (SelectorKind::DayCycle, Choice::Flag(_)) => {
             day_night.request = Some(SkyRequest::ToggleCycle);
         }
@@ -1347,8 +1372,9 @@ fn update_selectors(
         mode: *mode,
         day_cycle: day_night.enabled && day_night.running,
         profile: profile.as_deref().copied(),
-        knobs: knobs.as_deref().copied().unwrap_or(KNOBS_ON),
+        knobs: knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
         clouds: clouds.enabled,
+        cloud_shade: clouds.shade,
         camera: shown_camera.0,
     };
 
@@ -1563,6 +1589,7 @@ fn on_param_change(
     mut lighting: ResMut<LightingState>,
     mut day_night: ResMut<DayNight>,
     mut clouds: ResMut<Clouds>,
+    reflection: Option<ResMut<ReflectionResolution>>,
 ) {
     let Ok(slider) = sliders.get(change.source) else {
         return;
@@ -1620,6 +1647,11 @@ fn on_param_change(
             }
         }
         ParamKind::CloudCover => clouds.cover = value,
+        ParamKind::ReflectionResolution => {
+            if let Some(mut reflection) = reflection {
+                reflection.percent = value;
+            }
+        }
     }
 }
 
@@ -1817,8 +1849,9 @@ mod tests {
             mode: CameraMode::Fly,
             day_cycle: false,
             profile: Some(ScaleProfile::Full),
-            knobs: KNOBS_ON,
+            knobs: KNOBS_DEFAULT,
             clouds: true,
+            cloud_shade: false,
             camera: 1,
         }
     }
@@ -2020,6 +2053,7 @@ mod tests {
             SelectorKind::Lamps,
             SelectorKind::Translucency,
             SelectorKind::Clouds,
+            SelectorKind::CloudShade,
             SelectorKind::DayCycle,
             SelectorKind::AutoExposure,
             SelectorKind::Mode,

@@ -12,11 +12,11 @@ use std::{collections::VecDeque, f32::consts::PI};
 use bevy::render::RenderPlugin;
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
-    camera::{Exposure, Hdr, primitives::Aabb},
+    camera::{Exposure, Hdr, primitives::Aabb, visibility::RenderLayers},
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
     color::LinearRgba,
     curve::cubic_splines::LinearSpline,
-    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    diagnostic::{DiagnosticsStore, FrameCount, FrameTimeDiagnosticsPlugin},
     gltf::GltfMaterialName,
     light::{
         Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, Skybox, SunDisk,
@@ -67,12 +67,21 @@ fn main() {
             // `BISTRO_ANISOTROPY=n` replaces the glTF samplers with a trilinear,
             // n-times anisotropic one (Bevy only uses the glTF filters while
             // the default sampler is not anisotropic).
+            //
+            // Otherwise trilinear, as Bevy's own `ImagePlugin::default()`.
+            // `ImageSamplerDescriptor::default()` is nearest on every filter,
+            // and every image without a sampler of its own takes it: the
+            // reflection maps Bevy filters from the street's cubemap were read
+            // texel by texel, which gave every texel in a reflection a hard
+            // edge. (The size of those blocks in window glass was Bevy's probe
+            // box magnifying the reflection: `patches/bevy_pbr`.) The scene's
+            // textures all bring a trilinear sampler and are not affected.
             default_sampler: match env_parse::<u16>("BISTRO_ANISOTROPY") {
                 Some(n) if n > 1 => bevy::image::ImageSamplerDescriptor {
                     anisotropy_clamp: n,
                     ..bevy::image::ImageSamplerDescriptor::linear()
                 },
-                _ => bevy::image::ImageSamplerDescriptor::default(),
+                _ => bevy::image::ImageSamplerDescriptor::linear(),
             },
         })
         .set(WindowPlugin {
@@ -88,11 +97,7 @@ fn main() {
                 },
                 // Vsync, except in a benchmark (see `bench`); `BISTRO_PRESENT`
                 // fixes the mode for both.
-                present_mode: match std::env::var("BISTRO_PRESENT").as_deref() {
-                    Ok("immediate") => bevy::window::PresentMode::AutoNoVsync,
-                    Ok("mailbox") => bevy::window::PresentMode::Mailbox,
-                    _ => bevy::window::PresentMode::AutoVsync,
-                },
+                present_mode: present_mode(),
                 ..default()
             }),
             ..default()
@@ -262,6 +267,21 @@ impl ScaleProfile {
     }
 }
 
+/// How frames reach the display. `BISTRO_PRESENT=vsync` (the default) is
+/// strict vsync: a frame that misses a refresh waits for the next one.
+/// `relaxed` shows a late frame at once, and on Vulkan that tears whenever a
+/// frame takes longer than a refresh (above 8.3 ms on a 120 Hz panel).
+/// `immediate` is no vsync; `mailbox` replaces a waiting frame with a newer one.
+pub(crate) fn present_mode() -> bevy::window::PresentMode {
+    use bevy::window::PresentMode;
+    match std::env::var("BISTRO_PRESENT").as_deref() {
+        Ok("immediate") => PresentMode::AutoNoVsync,
+        Ok("mailbox") => PresentMode::Mailbox,
+        Ok("relaxed") => PresentMode::FifoRelaxed,
+        _ => PresentMode::Fifo,
+    }
+}
+
 /// Whether the camera draws its meshes directly instead of with Bevy's
 /// indirect, GPU-culled draws. `BISTRO_DIRECT_DRAWING=0|1` overrides.
 ///
@@ -287,8 +307,9 @@ pub(crate) struct PerfKnobs {
     /// The point lights placed at the scene's lamps (`BISTRO_NO_PRACTICAL_LIGHTS`
     /// does not place them at all).
     pub practical_lights: bool,
-    /// Leaves and curtains let light through (`BISTRO_TRANSLUCENCY=0` starts
-    /// without). Each light is worked out a second time for their far side.
+    /// Leaves and curtains let light through. Off by default
+    /// (`BISTRO_TRANSLUCENCY=1` starts with it on): see [`stage_translucency`]
+    /// for why. Each light is worked out a second time for their far side.
     pub translucency: bool,
     /// The exposure follows what the camera sees (`BISTRO_AUTO_EXPOSURE=0`
     /// starts without). Not a cost; it is here because the panel switches it.
@@ -300,7 +321,7 @@ impl PerfKnobs {
         Self {
             sun_shadows: env_parse::<u32>("BISTRO_SUN_SHADOWS") != Some(0),
             practical_lights: true,
-            translucency: env_parse::<u32>("BISTRO_TRANSLUCENCY") != Some(0)
+            translucency: env_parse::<u32>("BISTRO_TRANSLUCENCY").is_some_and(|on| on != 0)
                 && std::env::var_os("BISTRO_NO_TRANSMISSION").is_none(),
             auto_exposure: env_parse::<u32>("BISTRO_AUTO_EXPOSURE") != Some(0),
         }
@@ -449,8 +470,10 @@ fn spawn_interior_probe(mut commands: Commands, mut images: ResMut<Assets<Image>
     }
 }
 
-/// A cloud in front of the sun dims it for the scene. The light's colour
-/// carries it: its illuminance stays what the sky and the sliders say.
+/// With cloud shade on (`Clouds::shade`, off by default), a cloud in front of
+/// the sun dims it for the scene. The light's colour carries it: its
+/// illuminance stays what the sky and the sliders say. With it off the shade
+/// is 1 and the sun keeps its colour.
 fn shade_sun(
     shade: Res<clouds::CloudShade>,
     mut suns: Query<&mut DirectionalLight, With<SunLight>>,
@@ -488,10 +511,15 @@ fn stage_interior_probe(
     }
 }
 
-/// Switches translucency with the panel's row. Under Solari it is off: a
-/// surface that lets light through is drawn forward, where the sun and the
-/// lamps light it without shadows while everything around it is lit by rays,
-/// and in the shade and at dusk the leaves glowed.
+/// Switches translucency with the panel's row. It is off by default and not
+/// part of the benchmark or of the reference scene: with it on, the leaves'
+/// brightness depends on the light behind them and does not hold steady
+/// across the AO techniques and lighting conditions, so it cannot be tuned
+/// against them yet (`docs/remaining-work.md`, "Foliage translucency").
+/// Under Solari it is off whatever the row says: a surface that lets light
+/// through is drawn forward, where the sun and the lamps light it without
+/// shadows while everything around it is lit by rays, and in the shade and at
+/// dusk the leaves glowed.
 fn stage_translucency(
     knobs: Option<Res<PerfKnobs>>,
     translucent: Res<TranslucentMaterials>,
@@ -506,7 +534,7 @@ fn stage_translucency(
                 && capabilities.supports_lighting(LightingTechnique::Solari)
         })
     });
-    let on = knobs.is_none_or(|knobs| knobs.translucency) && !raytraced;
+    let on = knobs.is_some_and(|knobs| knobs.translucency) && !raytraced;
     let state = (on, translucent.0.len());
     if *applied == Some(state) {
         return;
@@ -773,6 +801,8 @@ fn setup(
                 ev100: cli.exposure(),
             },
             start_transform,
+            // The scene, and the cloud dome (sky only, see `clouds`).
+            RenderLayers::from_layers(&[0, clouds::CLOUD_LAYER]),
             Projection::Perspective(PerspectiveProjection {
                 fov: PI / 3.0,
                 near: 0.1,
@@ -808,6 +838,13 @@ fn setup(
                 // `BISTRO_SOLARI_DENOISER=dlss-rr` (DLSS Ray Reconstruction)
                 // or `svgf` (this workspace's own filter, any GPU).
                 solari_denoiser: cli.solari_denoiser(),
+                // CACAO traces every pixel here, as CORTAO does: at half
+                // resolution its rebuild leaves blotches in dark nooks that
+                // the temporal filter cannot average away.
+                // `BISTRO_CACAO_HALF=1`, or the panel's "AO resolution" row,
+                // turns half resolution on.
+                cacao_half_resolution: env_parse::<u32>("BISTRO_CACAO_HALF")
+                    .is_some_and(|on| on != 0),
                 ..default()
             },
             TemporalAntiAliasing::default(),
@@ -826,10 +863,13 @@ fn setup(
                     .unwrap_or(Cortao::default().backface_boost),
                 mip_bias: env_parse("BISTRO_CORTAO_MIP_BIAS").unwrap_or(Cortao::default().mip_bias),
                 strength: env_parse("BISTRO_CORTAO_STRENGTH").unwrap_or(Cortao::default().strength),
-                // One pixel in four is traced: the same picture under TAA
-                // for 40% of the time. `BISTRO_CORTAO_HALF=0`, or the panel's
-                // "AO resolution" row, traces every pixel.
-                half_resolution: env_parse::<u32>("BISTRO_CORTAO_HALF").is_none_or(|on| on != 0),
+                // Every pixel is traced, as in the reference implementation.
+                // Half resolution (one pixel in four, rebuilt by the filter)
+                // leaves 2x2 blotches that a temporal filter cannot average
+                // away, and under an upscaler it traces a third of the output
+                // resolution: the occlusion reads as noise. `BISTRO_CORTAO_HALF=1`,
+                // or the panel's "AO resolution" row, turns it on.
+                half_resolution: env_parse::<u32>("BISTRO_CORTAO_HALF").is_some_and(|on| on != 0),
                 // `BISTRO_CORTAO_VIEW=ao` or `bent` shows CORTAO's buffer
                 // instead of the picture.
                 display: match std::env::var("BISTRO_CORTAO_VIEW").as_deref() {
@@ -996,6 +1036,12 @@ struct StatsText;
 #[derive(Component)]
 struct ModeText;
 
+/// Where the view is and what lights it, in the form `BISTRO_CAMERA_POS`,
+/// `BISTRO_CAMERA_LOOK_AT`, `BISTRO_SUN_AZIMUTH` and `BISTRO_SUN_ELEVATION`
+/// take: a screenshot carries what it takes to stand in the same place.
+#[derive(Component)]
+struct PlaceText;
+
 #[derive(Component)]
 struct FrameBar;
 
@@ -1085,6 +1131,12 @@ fn spawn_stats(
             ModeText,
             Text::new("MODE Fly   Alt+F cycle   Esc menu"),
             TextFont::from_font_size(8.5),
+            TextColor(LABEL_COLOR),
+        ));
+        panel.spawn((
+            PlaceText,
+            Text::new(""),
+            TextFont::from_font_size(9.0),
             TextColor(LABEL_COLOR),
         ));
         panel
@@ -1631,13 +1683,21 @@ fn controls(
     }
 }
 
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_stats(
     time: Res<Time>,
     diagnostics: Res<DiagnosticsStore>,
     mut graph: ResMut<FrameGraph>,
-    mut texts: Query<&mut Text, With<StatsText>>,
+    mut texts: Query<&mut Text, (With<StatsText>, Without<PlaceText>)>,
+    mut places: Query<&mut Text, (With<PlaceText>, Without<StatsText>)>,
+    views: Query<&GlobalTransform, MainView>,
+    suns: Query<&GlobalTransform, With<SunLight>>,
     mut bars: Query<(&mut Node, &mut BackgroundColor), With<FrameBar>>,
 ) {
+    if let (Ok(mut text), Ok(view)) = (places.single_mut(), views.single()) {
+        text.0 = place_line(view, suns.single().ok());
+    }
+
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
         .and_then(|diagnostic| diagnostic.smoothed())
@@ -1668,6 +1728,29 @@ fn update_stats(
             *color = BackgroundColor(frame_color(ms));
         }
     }
+}
+
+/// "POS x,y,z  LOOK x,y,z" and "YAW  PITCH  SUN az el": the look-at point is
+/// 5 m ahead. Yaw is the presets' (0 looks along -Z, 90 along +X); the sun's
+/// angles are those of the panel's sliders.
+fn place_line(view: &GlobalTransform, sun: Option<&GlobalTransform>) -> String {
+    let position = view.translation();
+    let forward = view.forward().as_vec3();
+    let look = position + forward * 5.0;
+    let yaw = forward.x.atan2(-forward.z).to_degrees().rem_euclid(360.0);
+    let pitch = forward.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let sun = sun.map_or(String::new(), |sun| {
+        let to_sun = sun.back().as_vec3();
+        format!(
+            "   SUN az {:.1} el {:.1}",
+            to_sun.x.atan2(to_sun.z).to_degrees().rem_euclid(360.0),
+            to_sun.y.clamp(-1.0, 1.0).asin().to_degrees()
+        )
+    });
+    format!(
+        "POS {:.2},{:.2},{:.2}   LOOK {:.2},{:.2},{:.2}\nYAW {yaw:.1}   PITCH {pitch:.1}{sun}",
+        position.x, position.y, position.z, look.x, look.y, look.z
+    )
 }
 
 fn frame_color(ms: f32) -> Color {
@@ -1716,10 +1799,17 @@ fn toggle_fullscreen(
     }
 }
 
-/// CORTAO's per-pixel rotation is static by default. With TAA active, a new
-/// seed each frame turns that static noise into a converged, smooth result.
-fn animate_cortao_seed(time: Res<Time>, mut cameras: Query<&mut Cortao>) {
-    let seed = (time.elapsed_secs_f64() * 60.0) as u32;
+/// CORTAO's per-pixel rotation is static by default. Under TAA or an upscaler,
+/// a new seed each rendered frame turns that noise into a converged, smooth
+/// result.
+///
+/// The seed follows the frame counter, not the clock. A clock-based seed
+/// (`elapsed * 60`) changed only every second frame at 120 FPS: the noise
+/// pattern, which is fixed to screen pixels, held still for two frames while
+/// the camera jitter moved the scene under it, and every AO-darkened surface
+/// shook at half the frame rate under each temporal filter.
+fn animate_cortao_seed(frames: Res<FrameCount>, mut cameras: Query<&mut Cortao>) {
+    let seed = frames.0;
     for mut cortao in &mut cameras {
         cortao.random_seed = seed;
     }
@@ -2022,6 +2112,121 @@ fn drink(name: &str) -> bool {
     name.contains("wine") || name == "beer" || name == "ice"
 }
 
+/// The roughness and metalness of a material, by its name: `(perceptual
+/// roughness, metallic)`.
+///
+/// The asset's packed Specular maps (R occlusion, G roughness, B metalness)
+/// are 16x16 constants for all but three materials: occlusion 0, roughness
+/// 188/255 (0.74), metalness 0 or 1. The values each material had in the
+/// engine the scene was made in are lost, and stone, wood, paint, cloth, wet
+/// cobbles and chrome all shared one roughness. These are typical measured
+/// ranges for each kind of surface. The Vespa, the bistro's main door and the
+/// traffic sign have real maps and keep them. `BISTRO_FINISHES=0` uses the
+/// asset's values.
+///
+/// A bare metal reflects at least about half the light that meets it head on,
+/// and its base colour is that reflectance. Several materials marked metal
+/// have a base colour far darker than any metal (`Banner_Metal` sRGB 14,
+/// `Streetlight_Metal` 82, `MASTER_Black_Metal` 123): they are painted or
+/// blackened iron, and as metals they showed as dark mirrors of the street.
+fn finish(name: &str) -> Option<(f32, f32)> {
+    let any = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    // Real maps.
+    if any(&["vespa", "bistro_main_door", "trafficsign"]) {
+        return None;
+    }
+    // Glass and lamps are handled on their own.
+    if any(&["glass", "emissive", "light_bulb", "lightbulb", "bulb"]) {
+        return None;
+    }
+    Some(if any(&["chrome1"]) {
+        (0.15, 1.0)
+    } else if any(&["cutlery_chrome", "beertap"]) {
+        (0.22, 1.0)
+    } else if any(&["metal_bronze_01", "plants_metal_base"]) {
+        (0.35, 1.0)
+    } else if any(&["brushed_metal", "painting_metal"]) {
+        (0.4, 1.0)
+    } else if any(&["master_bronze"]) {
+        // Weathered statue bronze.
+        (0.55, 1.0)
+    } else if any(&["antenna_metal", "metal_worn", "master_metal", "ceiling_lamp"])
+        && !any(&["metal_pipe"])
+    {
+        (0.6, 1.0)
+    } else if any(&[
+        "black_metal",
+        "grain_metal",
+        "metal_pipe",
+        "banner_metal",
+        "forge_metal",
+        "streetlight_metal",
+        "streetlight_chains",
+        "toffeejar_metal",
+        "grid1",
+        "bollards",
+        "radiator",
+        "chimneys_metal",
+        "roofing_metal",
+    ]) {
+        // Painted or blackened iron and zinc.
+        (0.5, 0.0)
+    } else if any(&["plates_ceramic"]) {
+        // Glazed china.
+        (0.15, 0.0)
+    } else if any(&["floor_tile"]) {
+        // Cement tiles: satin, not glazed. Glossier, the sheen at a low
+        // angle hid their pattern.
+        (0.55, 0.0)
+    } else if any(&["wood_polished", "interior_01_wood", "table_03", "bartrim"])
+        && !any(&["stuco"])
+    {
+        // Worn varnish.
+        (0.45, 0.0)
+    } else if any(&[
+        "wood_painted",
+        "master_doors",
+        "green_wood",
+        "rollup_door",
+        "paris_chair",
+        "table_terrace",
+        "bistro_sign",
+        "shopsign",
+        "menusign",
+        "streetsign",
+        "electricbox",
+        "trashcan",
+        "sidewalkbarrier",
+        "awning_beams",
+        "awnings_beams",
+    ]) {
+        // Gloss paint and enamel.
+        (0.45, 0.0)
+    } else if any(&["plastic", "caps", "napkinholder", "ashtray", "cashregister", "barstool"]) {
+        (0.4, 0.0)
+    } else if any(&["_wet"]) {
+        // Cobbles and ground that the scene calls wet.
+        (0.4, 0.0)
+    } else if any(&["leaves", "hedges", "ivy_leaf", "flowers", "plants_plants"])
+        && !any(&["pavement", "cobble"])
+    {
+        // Waxy leaves.
+        (0.55, 0.0)
+    } else if any(&[
+        "fabric", "cloth", "curtain", "doormat", "rubber", "wicker", "trunk", "branches",
+    ]) {
+        (0.9, 0.0)
+    } else if any(&[
+        "concrete", "plaster", "brick", "pavement", "cobble", "curbstone", "roofing", "stuco",
+        "trim", "cornice", "balcony", "plantpots",
+    ]) {
+        // Stone, render and terracotta.
+        (0.85, 0.0)
+    } else {
+        return None;
+    })
+}
+
 /// Lamp glass that the asset gives a black base colour: it is meant to be
 /// seen by its emission only (the asset's readme: emissive surfaces for ray
 /// tracing, analytic lights for rasterising), so a lamp that is off comes out
@@ -2082,6 +2287,14 @@ fn fix_scene_materials(
             if cli.flat_materials() {
                 material.metallic = 0.0;
                 material.perceptual_roughness = 0.6;
+                material.metallic_roughness_texture = None;
+            } else if env_parse::<u32>("BISTRO_FINISHES") != Some(0)
+                && let Some((roughness, metallic)) =
+                    name.and_then(|name| finish(&name.0.to_ascii_lowercase()))
+            {
+                // The map is a constant (see `finish`).
+                material.perceptual_roughness = roughness;
+                material.metallic = metallic;
                 material.metallic_roughness_texture = None;
             }
 
@@ -2156,6 +2369,7 @@ fn fix_scene_materials(
                 }
             }
 
+
             match material.alpha_mode {
                 AlphaMode::Mask(_) => {
                     // `stage_translucency` gives leaves and curtains theirs.
@@ -2183,6 +2397,78 @@ fn fix_scene_materials(
         if cameras.get(entity).is_ok() {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use super::finish;
+
+    fn of(name: &str) -> Option<(f32, f32)> {
+        finish(&name.to_ascii_lowercase())
+    }
+
+    #[test]
+    fn dark_metals_are_paint_and_bright_ones_metal() {
+        for painted in ["MASTER_Black_Metal", "Banner_Metal", "Streetlight_Metal", "Bollards"] {
+            assert_eq!(of(painted).map(|f| f.1), Some(0.0), "{painted}");
+        }
+        for metal in ["Metal_Chrome1", "Cutlery_chrome", "Metal_Bronze_01", "MASTER_Metal"] {
+            assert_eq!(of(metal).map(|f| f.1), Some(1.0), "{metal}");
+        }
+        // The pipe is not `MASTER_Metal`.
+        assert_eq!(of("MASTER_Metal_Pipe").map(|f| f.1), Some(0.0));
+    }
+
+    #[test]
+    fn names_that_share_words_get_their_own_finish() {
+        // Cobbles with leaves on them are stone, wet ones are smoother.
+        assert_eq!(of("Pavement_Cobble_Leaves_BLENDSHADER"), Some((0.85, 0.0)));
+        assert_eq!(of("Pavement_Cobblestone_Wet_Leaves_BLENDSHADER"), Some((0.4, 0.0)));
+        assert_eq!(of("Foliage_Leaves.DoubleSided"), Some((0.55, 0.0)));
+        // Stucco is not varnished wood.
+        assert_eq!(of("MASTER_Interior_01_Wooden_stuco"), Some((0.85, 0.0)));
+        assert_eq!(of("MASTER_Interior_01_Wood"), Some((0.45, 0.0)));
+    }
+
+    #[test]
+    fn real_maps_glass_and_lamps_are_left_alone() {
+        for name in [
+            "Vespa",
+            "MASTER_Bistro_Main_Door",
+            "Paris_TrafficSign_A",
+            "MASTER_Glass_Exterior",
+            "Paris_StringLights_01_Red_Color_Emissive",
+            "Streetlight_Support_Bulb",
+        ] {
+            assert_eq!(of(name), None, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn the_readout_gives_back_what_placed_the_camera_and_the_sun() {
+        // The Le Paris Club preset: (-4.6711, 3.0, 5.9564), yaw -0.22.
+        let view = GlobalTransform::from(street_tilt_camera(-4.6711, 5.9564, -0.22));
+        let sun = GlobalTransform::from(settings::sun_transform(214.0, 35.0));
+        let line = place_line(&view, Some(&sun));
+        assert!(line.starts_with("POS -4.67,3.00,5.96"), "{line}");
+        assert!(line.contains("YAW 359.8"), "{line}");
+        assert!(line.contains("SUN az 214.0 el 35.0"), "{line}");
+        // The look-at point reproduces the view through BISTRO_CAMERA_LOOK_AT.
+        let look = line
+            .split("LOOK ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap();
+        let look: Vec<f32> = look.split(',').map(|v| v.parse().unwrap()).collect();
+        let again = Transform::from_translation(view.translation())
+            .looking_at(Vec3::new(look[0], look[1], look[2]), Vec3::Y);
+        assert!(again.forward().dot(view.forward().as_vec3()) > 0.9999);
     }
 }
 

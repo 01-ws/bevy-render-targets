@@ -7,7 +7,7 @@ and validated in the Bistro scene that ships with this repository.
 
 The project does not fork Bevy. It depends on the published `bevy = "0.20.1"`
 crate and adds compute passes, render systems and vendor SDK bridges through
-Bevy's public renderer API. Three small patches in `patches/` fix wgpu and Bevy
+Bevy's public renderer API. Four small patches in `patches/` fix wgpu and Bevy
 behaviour the demo depends on; the crates work without them.
 
 ## What is here

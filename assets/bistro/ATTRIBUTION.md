@@ -61,7 +61,14 @@ To the textures in `Textures/`, by `crates/bistro_texprep`:
 - the normal maps, which held X and Y only, had their blue channel rebuilt
   as `sqrt(1 - x^2 - y^2)`, so their level 0 was encoded again.
 
-The `.bin` files (geometry) are unchanged from the conversion.
+To `BistroExterior.bin` (geometry), by the same script: in seven of the
+eight `ElectricBox` meshes the normals and tangents did not follow their
+surfaces (the positions had been turned and the normals had not, so most
+lay at about 90 degrees to the surface). They were rebuilt from each mesh's
+triangles and UVs, the way the eighth, correct copy is built; the script
+checks that the rebuild reproduces that copy before it writes anything.
+Positions, UVs and indices are unchanged, and so is
+`BistroInterior_Wine.bin`.
 
 What the demo changes when it loads the scene (materials read as glass or
 foliage, the dining room placed in the building, lights) is code in

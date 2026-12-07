@@ -28,8 +28,14 @@ testing on 2026-12-06.
 | DX12 CPU recording | wgpu's DX12 backend records a frame in about three times the CPU time of Vulkan (8.0 against 2.6 ms on the RTX 3050 Ti). Without vsync DX12 is 18% behind on the RTX 3050 Ti and 8% behind on the Iris Xe; the RX 6850M XT absorbs it. Not investigated further. |
 | Outdoor reflections | One cubemap taken on the square: correct in direction, approximate in position. Parallax correction or more probes along the streets would fix the position. |
 | Water in glass | Not drawn: blended surfaces behind glass, Bevy issue 8742. Liquids do not refract; the meshes have no thickness. |
-| Clouds | The layer dims the whole scene at once, with no shadow edge, and is not part of the sky light. Under a cloud, shadows get fainter rather than softer. |
-| VSync while playing | No VSync row in the panel. DX12 holds a late frame for the next refresh below the display rate; Vulkan lets it through. The benchmark presents without vsync on every API. |
+| Clouds | Sky only by default: no effect on the scene's light. Cloud shade (opt-in, off by default) dims the whole scene at once, with no shadow edge, and is not part of the sky light. Under a cloud, shadows get fainter rather than softer. |
+| CORTAO debug views under an upscaler | `BISTRO_CORTAO_VIEW=ao` and `bent` cover only the top-left render-resolution part of the window while an upscaler runs; the rest shows the picture. Found 2026-12-07 on the RTX 4090 with FSR 3.1 Quality. The occlusion that reaches the lighting is not affected; only the debug composite is. |
+| Winding against normals (asset) | 100,503 triangles of `BistroExterior.gltf` are wound against their own vertex normals, half of them on `Foliage_Leaves` (79,539 of 157,885), most of the rest on hedge cards, trunks and black metal. On the double-sided leaves Bevy then flips the normal of a card seen from its authored front. Rewinding them all at load made no measurable difference to the flicker of the Archway tree (temporal deviation 0.40 against 0.40 under TAA, 0.85 against 0.86 under FSR 3.1) and was not kept. The electrical boxes, which looked like the same defect, had rotated normals instead (fixed 2026-12-07, `assets/bistro/ATTRIBUTION.md`). |
+| Material values (asset) | The scene's Specular maps are constants (`bistro.md`, "Material handling"); the demo gives each material a typical roughness and metalness for its kind (2026-12-07). The values each material had in the engine the scene was made in are lost. In testing: compared so far by eye at Le Paris Club, in the dining room and at dusk on the RTX 4090; not yet against the published renderings view by view. |
+| Parallax and tessellation | The asset has no height or displacement maps (base colour, normal, specular and emissive only), and Bevy has no tessellation stage. Bevy's parallax mapping needs a depth map per material; none can be made from what the scene ships without inventing it. |
+| Upscaler flicker on foliage | Most of what the upscalers showed was the street cubemap's hot spots (fixed 2026-12-07, `bistro.md`, "What the street reflects"). What remains is on the distant tree. Still, at 4K in the Archway view (RTX 4090), the mean temporal deviation is 0.29 for native TAA, 0.42 for DLSS, 0.44 for FSR 3.1, 0.81 for XeSS and 0.84 for FSR 1 (0.39, 0.61, 0.86, 1.35 and 1.85 before; 0-255 luminance). It sits on alpha-tested leaves. A less negative mip bias changed little. On the green door behind the tree: 0.23 TAA, 0.31 DLSS, 0.42 XeSS, 0.57 FSR 3.1, 0.66 FSR 1 (0.54, 0.76, 1.64, 1.54 and 2.49 before the cubemap fix), left on the thin bright edges of the jambs and the sill. |
+| Foliage translucency | Off by default and not part of the benchmark or the reference scene. With it on (diffuse transmission 0.6 on leaves, plants and curtains), the leaves' brightness depends on the light behind them and does not hold steady across the AO techniques and lighting conditions, so it cannot be tuned against them. Needs its own tuning pass before it can return to the default scene. |
+| VSync while playing | No VSync row in the panel. Since 2026-12-07 the demo presents with strict vsync on every API (a late frame waits for the next refresh and does not tear; `BISTRO_PRESENT=relaxed` is the earlier handling). The benchmark presents without vsync on every API. |
 | Mirrors | No primary surface replacement for DLSS Ray Reconstruction or the MetalFX denoiser. |
 | Upstream limits | No Solari on DX12 (wgpu lacks `BUFFER_BINDING_ARRAY` there). No leaf shadows under Solari (no alpha test for rays); `masked_block_rays` is the solid-card alternative. |
 | Iris Xe DX12 | 21.1 FPS against 22.6 on Vulkan after the 2026-12-05 fixes. The difference is GPU time: opaque pass 19.4 ms on DX12 against 16.7 on Vulkan, prepass 6.6 against 5.8. Vulkan remains the launcher's default. |
@@ -46,7 +52,7 @@ testing on 2026-12-06.
 | Intel driver rebind | Windows Update reinstalled the ASUS 31.0.101.3962 driver once; `-RemoveOlder` left Intel's 32.x best-ranked on 2026-12-05. XeSS reports `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER` if it returns. |
 | Intel DX12 hang on 32.x | Did not reproduce on 2026-12-05 across FSR 3.1, CACAO, both together and the full scene. The compatibility gate is opt-in: `BEVY_RENDER_TARGETS_BLOCK_INTEL_DX12_UPSCALERS=1`. The System log has `igfxn` 4101 entries to watch. |
 | D3D12 debug layer | Graphics Tools was installed on 2026-12-05, so DX12 dev builds load the debug layer: 30 instead of 72 FPS on the RX 6850M XT. Release and `dist` builds are unaffected; `WGPU_VALIDATION=0` restores dev timings. |
-| Bevy patch maintenance | `patches/bevy_render*` pin 0.20.1 and carry the bindless slab fix. Report upstream (slab size against the D3D12 sampler heap) and drop the patch when Bevy fixes it. |
+| Bevy patch maintenance | `patches/bevy_render*` pin 0.20.1 and carry the bindless slab fix. Report upstream (slab size against the D3D12 sampler heap) and drop the patch when Bevy fixes it. `patches/bevy_pbr` pins 0.20.1 for the transmission depth read under a resolution override (2026-12-07); report upstream with the contact-shadow march, which has the same fault. |
 
 ## Verification gaps
 
@@ -215,6 +221,29 @@ notes](https://bevy.org/news/bevy-0-20/), including passing mentions.
 
 ## Completed (record)
 
+- **Shake and noise pass** (2026-12-07, RTX 4090, 4K): CORTAO's seed follows
+  the frame counter (a clock-based seed changed every second frame at 120
+  FPS); CORTAO and CACAO trace every pixel in the demo; FSR 1's anti-aliasing
+  takes the camera jitter out; cloud shade and foliage translucency are off
+  by default; under an upscaler, glass shows the room behind it again
+  (`patches/bevy_pbr`), and so do frosted glass and contact shadows, which Bevy
+  marched over the wrong part of the depth buffer (measured against TAA over
+  27 views, inside and out, day, dusk and night); street reflections keep
+  their world direction (Bevy bent them by the probe box's size, which
+  magnified the door glass about tenfold); strict vsync by default (relaxed
+  vsync tore on every frame over the refresh); materials get a roughness and
+  metalness by kind;
+  the street cubemap follows the view's resolution (2048 a face at 4K, the
+  **Reflection resolution** slider, 256 before), and its filtered maps are
+  read trilinear (the demo's default sampler was nearest, which gave the
+  blocks in glass hard edges); the HUD shows the camera and sun in the form the
+  `BISTRO_CAMERA_*` and `BISTRO_SUN_*` switches take; its texels are held under a ceiling, so the
+  sun's reflections in it no longer come back as glints on every bumpy
+  surface (the "metallic" street, and most of the flicker that went away with
+  the sun's shadows); the electrical boxes' normals and tangents are rebuilt in
+  `BistroExterior.bin` by `scripts/prepare_bistro.js` (under CORTAO the box
+  by the bakery went from 0.76 of its brightness without AO to 0.88, against
+  0.90 for VBAO and 0.93 for CACAO).
 - **CORTAO** (2026-12-06): half-resolution tracing with a guided rebuild,
   `Cortao::strength`, one mip-chain texture, a sampling-spiral table, and a
   ray-traced AO reference in the demo (`BISTRO_AO_REFERENCE=1`). Accuracy and

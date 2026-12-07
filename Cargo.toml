@@ -49,6 +49,7 @@ debug = false
 
 # Local fix to Bevy, see patches/README.md.
 [patch.crates-io]
+bevy_pbr = { path = "patches/bevy_pbr" }
 bevy_render = { path = "patches/bevy_render" }
 bevy_render_macros = { path = "patches/bevy_render_macros" }
 wgpu-hal = { path = "patches/wgpu-hal" }

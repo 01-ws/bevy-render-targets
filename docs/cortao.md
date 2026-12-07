@@ -126,10 +126,10 @@ Cortao {
 | `backface_boost` | Extra slope compensation for back-facing occluders, `0..=1`. |
 | `filter_depth_sensitivity` | Depth sensitivity of the spatial prefilter. |
 | `filter_normal_sensitivity` | Normal sensitivity of the spatial prefilter. |
-| `random_seed` | Per-pixel rotation seed. Leave at `0` when no temporal filter is used. |
+| `random_seed` | Per-pixel rotation seed. Leave at `0` when no temporal filter is used. Under a temporal filter, change it once per rendered frame (from `FrameCount`, not from a clock): a seed that holds for two frames leaves the screen-fixed noise in place while the jitter moves the scene, and the occlusion shakes. |
 | `display` | `Composite` (multiply scene color), `VisualizeOcclusion`, `VisualizeBentNormal`, or `SceneOnly` (A/B comparison). |
 | `strength` | Strength of the occlusion, applied to the buffer itself: `0.0` is none, `1.0` is as computed (physically correct). |
-| `half_resolution` | Trace one pixel in four and let the filter rebuild the full-resolution buffer. About 40% of the GPU time; the same picture under a temporal filter. `false` is the reference. |
+| `half_resolution` | Trace one pixel in four and let the filter rebuild the full-resolution buffer. About 40% of the GPU time and the same average brightness under TAA, but the rebuild leaves 2x2 blotches a temporal filter cannot remove, worst under an upscaler (which already traces below output resolution). `false` is the reference and the demo's default. |
 | `enabled` | Keeps the settings on the camera while a higher-level selector temporarily disables CORTAO. |
 
 ## Using the raw output

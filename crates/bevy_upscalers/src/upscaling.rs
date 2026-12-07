@@ -717,6 +717,7 @@ pub(crate) fn upscale(
                     depth: &inputs.depth,
                     motion_vectors: &inputs.motion_vectors,
                     output: write.destination_texture,
+                    jitter,
                     sharpness: upscaling.sharpness,
                     reset,
                 },

@@ -241,3 +241,112 @@ screenshot").
 - `prepare_screenshots` (`src/view/window/screenshot.rs`) now uses the
   window's own size and `swap_chain_texture_view_format` when it has no
   `SurfaceData`. Windows with a surface are handled as before.
+
+## `bevy_pbr` 0.20.1: reflection probes, glass and contact shadows
+
+Four changes to Bevy's shaders. The last three are for views that an upscaler
+draws below their full size; without an upscaler they compute the same numbers
+as before.
+
+### Reflection probes without parallax correction (`src/light_probe/environment_map.wesl`)
+
+#### What was wrong
+
+The reflection in the bistro's door glass was a blur of blocks 10 to 15 pixels
+wide at 4K (leaves seen as squares), at any reflection resolution, and also at
+the cubemap's sharpest level.
+
+`compute_cubemap_sample_dir` turned the ray by the probe's inverse transform in
+the case without parallax correction too, where the cubemap is at infinity and
+the box only says where the probe applies. The transform includes the box's
+size. The street probe in front of the door is 160 by 72 by 3.8 m: the ray's
+component along the thin axis came out about 40 times too large, every pixel of
+the pane looked up nearly the same few texels, and the reflection was
+magnified about tenfold. The same direction went to the diffuse lookup. The
+box's rotation also turned the cubemap away from the world axes the street
+probe captures along.
+
+#### What changed
+
+- Without parallax correction the ray keeps its world direction.
+
+#### Effect
+
+With the glass made a mirror for the test, the door shows the building across
+the street with its window bars sharp; the real glass shows a faint, sharp
+reflection. A rotated probe without parallax correction no longer turns its
+cubemap. This workspace has no such probe that needs it: the street cubemap is
+captured along the world axes, and the dining room's probes are a solid colour.
+
+### Glass under an upscaler (`src/transmission.wesl`)
+
+#### What was wrong
+
+With an upscaler (any of them), the shop windows showed a blocky picture of
+the street, the street cubemap at its own resolution, where TAA showed the room
+behind the glass. It changed as the camera turned. Frosted glass (the menu
+boxes) was greyer and more grainy than under TAA.
+
+Bevy's screen-space transmission reads the picture behind a transmissive
+surface from a copy of the frame, at `offset_position`, a coordinate from 0 to
+1 over the whole texture. To keep what is in front of the surface out of it, it
+reads the depth prepass at `offset_position * view.viewport.zw`, which is the
+right pixel only while the view fills its textures. An upscaled view is drawn
+into a corner of them (`bevy_upscalers`, `main_pass.rs`, which makes
+`View::viewport` that corner): the depth came from another part of the picture,
+the background was thrown away wherever that depth was nearer than the glass,
+and the shader showed the environment map in its place. For rough glass, the
+blur's taps were spread over a share of the whole texture, wider than the
+view by the output-to-render ratio, and could land outside the corner, on
+pixels this frame never drew.
+
+#### What changed
+
+- `fetch_transmissive_background_non_rough` and
+  `fetch_transmissive_background` read the depth at `offset_position` times the
+  transmission texture's own size, the same coordinate the colour is read at.
+- The refracted position and every blur tap are kept inside the view's own
+  pixels (`clamp_to_view`), as they are kept on the texture's edge when the view
+  fills it.
+- The blur's spread is a share of the view, not of the texture (`view_share`).
+
+#### Effect
+
+Le Paris Club camera turned 40 degrees, 4K, RTX 4090, DLSS Quality: the window
+shows the dining room as it does under TAA. On the menu box's frosted glass
+the mean difference from TAA fell from 5.5 to 3.1 levels (DLSS at full
+resolution: 2.2); the rest is the frosted texture rendered at two thirds of
+the resolution.
+
+### Contact shadows under an upscaler (`src/ssr/raymarch.wesl`)
+
+#### What was wrong
+
+Bevy marches contact shadows (and screen-space reflections) through the depth
+buffer with coordinates from 0 to 1 over the whole texture. In an upscaled view
+every step read the depth of another part of the picture: most real contact
+shadows went missing and false ones appeared (a door's outline cast on the wall
+beside it). Until this change `bevy_render_targets` switched contact shadows
+off for upscaled views, which lost them under every upscaler.
+
+#### What changed
+
+- `depth_uv` maps the march's coordinate onto the view's corner and keeps it
+  there; `depth_sample_linear` and `depth_sample_nearest` read through it.
+- The step count is worked out in the view's pixels.
+
+#### Effect
+
+Le Paris Club, 4K, RTX 4090, against TAA at the same exposure, share of pixels
+more than 20 levels off: DLSS Quality 2.47% before, 0.87% after (DLSS at full
+resolution: 0.62%). The difference had been in every crevice: under the
+scooter, inside the bushes, along the step.
+
+### All three upscaled cases, measured
+
+27 views (Le Paris Club, camera 2 and the dining room; sun at 35, 4 and -12
+degrees; DLSS, FSR 3.1 and FSR 1 at Quality) against TAA, 4K, auto exposure:
+0.08% to 0.82% of pixels more than 20 levels off, mean difference 0.8 to 2.5
+levels. What is left is at edges, in foliage and on the smallest lights, where
+the upscaler works from fewer pixels. XeSS (DX12, against TAA on DX12) at
+Quality on Le Paris Club: 2.58% before the contact-shadow change, 0.83% after.
