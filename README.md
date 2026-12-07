@@ -8,8 +8,7 @@ and validated in the Bistro scene that ships with this repository.
 The project does not fork Bevy. It depends on the published `bevy = "0.20.1"`
 crate and adds compute passes, render systems and vendor SDK bridges through
 Bevy's public renderer API. Three small patches in `patches/` fix wgpu and Bevy
-behaviour the demo depends on ([patches/README.md](patches/README.md)); the
-crates work without them.
+behaviour the demo depends on; the crates work without them.
 
 ## What is here
 
@@ -27,11 +26,10 @@ crates work without them.
 
 Status words mean:
 
-- **Validated**: it ran on the hardware and backend named in
-  [docs/support_matrix.md](docs/support_matrix.md).
+- **Validated**: it has run on the hardware and backend recorded for it.
 - **Implemented**: the code is complete, but it has not run on that hardware
   yet.
-- **Planned**: committed to in [docs/targets.md](docs/targets.md), not built.
+- **Planned**: decided, not built.
 
 ### Ambient occlusion
 
@@ -73,9 +71,9 @@ FSR 4 follows the same rule: no FSR 3.1 stand-in under the FSR 4 name.
 `RenderFeatures::lighting` selects raster lighting (the default) or **Solari**,
 Bevy's ray-traced lighting (`bevy_solari`, the `solari` feature). Solari needs a
 device with ray queries and does not run on DX12 in wgpu 30, where the reason is
-reported instead. Its denoisers are selected separately: off, [SVGF](docs/svgf.md) (WGSL, runs
-anywhere Solari runs), DLSS Ray Reconstruction and MetalFX's denoised scaler.
-See [docs/solari-denoising.md](docs/solari-denoising.md).
+reported instead. Its denoisers are selected separately: off, [SVGF](docs/svgf.md)
+(WGSL, runs anywhere Solari runs), DLSS Ray Reconstruction and MetalFX's
+denoised scaler.
 
 ## Selecting features
 
@@ -122,9 +120,8 @@ manifest. The names are under [Locking targets out](#locking-targets-out).
 ## Getting started
 
 Everything needed to build and run is in this repository, the Bistro scene
-included (`assets/`, 1.9 GB, CC BY 4.0, see [assets/README.md](assets/README.md)).
-The vendor SDKs are not; they are optional and every developer fetches them
-from the vendor.
+included (`assets/`, 1.9 GB, CC BY 4.0). The vendor SDKs are not; they are
+optional and every developer fetches them from the vendor.
 
 1. **Rust**, stable, 1.97.1 or later. On Windows the MSVC toolchain with Visual
    Studio's C++ workload (`cargo xtask dist` also takes the Visual C++ runtime
@@ -134,9 +131,8 @@ from the vendor.
    or the three lines under [Run the demo](#run-the-demo) on any OS.
 3. **Optional, FSR 4, XeSS and DLSS:** their runtime DLLs come from AMD, Intel
    and NVIDIA. `scripts\fetch_vendor_sdks.ps1` downloads them into `vendor/`,
-   or you place them there by hand; [vendor/README.md](vendor/README.md) has
-   both routes. Without them those three are listed as unavailable and
-   everything else works.
+   or you place them there by hand. Without them those three are listed as
+   unavailable and everything else works.
 4. **Package:** `cargo xtask dist` writes `dist/Bistro` (`dist/Bistro.app` on
    macOS), with the vendor DLLs it finds in `vendor/` and none otherwise.
 
@@ -223,8 +219,7 @@ executables:
 `--no-build` packages what `target/dist` already has; `--clean` empties the
 output folder first. With assets the package is about 2.3 GB. On macOS it is
 `dist/Bistro.app`, signed ad hoc; `--sign <identity>` signs it with a Developer
-ID and the hardened runtime, ready for notarisation, as described in
-[docs/shipping.md](docs/shipping.md).
+ID and the hardened runtime, ready for notarisation.
 
 ## The demo
 
@@ -242,18 +237,15 @@ frame generation, `1/2/3` select static cameras, `H` hides the settings panel,
 Run benchmark, Quit), `Alt+Enter` toggles borderless fullscreen.
 
 The benchmark flies the camera tour once, about a minute, with the settings as
-they are, and shows the average and 1% low frame rate. Asset setup, lighting and
-material fixes, environment variables and known issues are in
-[docs/bistro.md](docs/bistro.md).
+they are, and shows the average and 1% low frame rate.
 
 ## Validation
 
 The current matrix was measured on an RTX 3050 Ti, an Intel Iris Xe and an AMD
 RX 6850M XT on Windows (Vulkan and DX12), and on an Apple A18 Pro (Metal).
 Earlier results came from an RTX 4090 and are marked historical. Per-technology
-rows, platform cells and the reason for every "unavailable" are in
-[docs/support_matrix.md](docs/support_matrix.md); frame rates are in
-[docs/perf-baseline-2026-12-05.md](docs/perf-baseline-2026-12-05.md).
+results and the reason for every "unavailable" are recorded with the
+measurements.
 
 | Backend | Status |
 | --- | --- |
@@ -287,34 +279,25 @@ policy; it cannot unlock what the application locked. A menu built on
 denoisers, needs no code of its own: the demo's panel lists only what those
 return.
 
-## Documentation
+## Deep dives
 
-| Document | Contents |
-| --- | --- |
-| [docs/targets.md](docs/targets.md) | Every target, its source and status |
-| [docs/support_matrix.md](docs/support_matrix.md) | Platform and feature matrix, plus recommended defaults |
-| [docs/cortao.md](docs/cortao.md) | CORTAO: algorithm, settings, measurements |
-| [docs/cacao.md](docs/cacao.md) | CACAO: adaptive horizon AO, the bridge, settings, measurements |
-| [docs/hbao.md](docs/hbao.md) | HBAO: the 2008 algorithm in WGSL, blur, quality presets, cost |
-| [docs/fsr1.md](docs/fsr1.md) | FSR 1: TAA, EASU and RCAS in WGSL, sharpness, history |
-| [docs/fsr31.md](docs/fsr31.md) | FSR 3.1: the WGSL port, upscaling, frame generation, the present thread |
-| [docs/dlss.md](docs/dlss.md) | DLSS: the NGX binding, Super Resolution, Frame Generation, Ray Reconstruction |
-| [docs/xess.md](docs/xess.md) | XeSS: the runtime binding, DX12 and Vulkan paths, driver limits |
-| [docs/fsr4.md](docs/fsr4.md) | FSR 4: AMD's runtime, provider selection, strictness, validation |
-| [docs/metalfx.md](docs/metalfx.md) | MetalFX: temporal scaler, denoised scaler, settings, limits |
-| [docs/svgf.md](docs/svgf.md) | SVGF: the Solari denoiser, its five dispatches, history, limits |
-| [docs/solari-denoising.md](docs/solari-denoising.md) | Solari denoisers and ReSTIR |
-| [docs/bistro.md](docs/bistro.md) | Demo assets, controls, lighting, known issues |
-| [docs/upscalers.md](docs/upscalers.md) | Vendor versions, integration options, test checklist |
-| [docs/shipping.md](docs/shipping.md) | Packaging, signing, vendor runtimes |
-| [docs/perf-baseline-2026-12-05.md](docs/perf-baseline-2026-12-05.md) | Measurements |
-| [docs/validation-matrix-2026-12-04.md](docs/validation-matrix-2026-12-04.md) | Upscaler validation run |
-| [docs/roadmap.md](docs/roadmap.md) | Phased plan |
-| [docs/remaining-work.md](docs/remaining-work.md) | Open work and hardware checklists |
+Each technique has a technical note covering how it runs, its settings and its
+measured results.
+
+- [CORTAO](docs/cortao.md)
+- [CACAO](docs/cacao.md)
+- [HBAO](docs/hbao.md)
+- [FSR 1](docs/fsr1.md)
+- [FSR 3.1](docs/fsr31.md)
+- [DLSS](docs/dlss.md)
+- [XeSS](docs/xess.md)
+- [FSR 4](docs/fsr4.md)
+- [MetalFX](docs/metalfx.md)
+- [SVGF](docs/svgf.md)
 
 ## Licence
 
-MIT, Copyright (c) 2026 ZERO ONE WORKS (01.ws, 01-ws). Third-party code, SDKs
-and assets keep their own licences, including the CORTAO reference
-implementation; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Working
-notes are in [CONTRIBUTING.md](CONTRIBUTING.md).
+MIT, Copyright (c) 2026 ZERO ONE WORKS (01.ws, 01-ws). Third-party notices,
+including the CORTAO reference implementation, are in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Working notes are in
+[CONTRIBUTING.md](CONTRIBUTING.md).

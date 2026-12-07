@@ -4,6 +4,13 @@ Setup is in the [README](README.md#getting-started). The list of open work is
 [docs/remaining-work.md](docs/remaining-work.md); the demo's controls and
 environment variables are in [docs/bistro.md](docs/bistro.md).
 
+## Contributions
+
+Contributions are not being considered until after the initial release; the
+plugin is changing too quickly for outside patches to land cleanly. Feature
+requests and RFEs are welcome as issues, with `[FEATURE]` or `[RFE]` in the
+title.
+
 ## Commands
 
 ```text
