@@ -245,8 +245,8 @@ impl ScaleProfile {
 ///
 /// Off by default. They darken the same crevices, contacts and leaves that
 /// ambient occlusion darkens, so with an AO technique on those places were
-/// darkened twice (Le Paris Club, 4K, CORTAO: 2.0% of pixels more than 20
-/// levels darker with the sun's on). The sun's cost 5% of the frame rate on
+/// darkened twice (Le Paris Club, 4K, CORTAO: 1.6% of the scene's pixels more
+/// than 20 levels darker with the sun's on). The sun's cost 5% of the frame rate on
 /// the RX 6850M XT and 6% on the Iris Xe; the lamps' a third, for every lamp
 /// a pixel is lit by marches the depth buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

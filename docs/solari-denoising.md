@@ -452,7 +452,7 @@ a trace of grain. Reflections in motion were not examined.
 |---|---|---|---|---|
 | RTX 3050 Ti, Vulkan | runs | runs (NVIDIA's own copy of the library; see above for shipping) | runs | not Apple, reason reported |
 | RX 6850M XT, Vulkan | runs | "DLSS does not run here: ... is not an NVIDIA GPU" | runs | not Apple, reason reported |
-| Either GPU, DX12 | does not run (no ray queries in wgpu 30) | reports Solari's reason | reports Solari's reason | reports Solari's reason |
+| Either GPU, DX12 | does not run (wgpu 30 has no arrays of buffers on DX12) | reports Solari's reason | reports Solari's reason | reports Solari's reason |
 | MacBook (A18 Pro), Metal | runs | not an NVIDIA GPU, reason reported | runs, with MetalFX after it | runs |
 | RTX 4090, BC-250 (Linux) | not tested yet | not tested | not tested | not Apple, reason reported |
 

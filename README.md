@@ -9,6 +9,8 @@ The project does not fork Bevy. It depends on the published `bevy = "0.20.1"`
 crate and adds compute passes, render systems and vendor SDK bridges through
 Bevy's public renderer API. Four small patches in `patches/` fix wgpu and Bevy
 behaviour the demo depends on; the crates work without them.
+[CHALLENGES.md](CHALLENGES.md) lists the faults and missing capabilities met in
+Bevy, wgpu, the vendor SDKs and the validation asset, and how each is handled.
 
 ## What is here
 
@@ -296,6 +298,15 @@ measured results.
 - [FSR 4](docs/fsr4.md)
 - [MetalFX](docs/metalfx.md)
 - [SVGF](docs/svgf.md)
+
+## Tested baseline
+
+- **XeSS on Intel GPUs:** Intel graphics driver 32.0.101.7095 or later.
+- **DLSS:** an RTX GPU with NVIDIA driver 596.49 or later.
+- **FSR 4:** DX12, on a GPU that AMD's runtime gives its 4.x provider.
+- **FSR 3.1 on DX12:** a build with the `dxc` feature.
+- **Solari:** Vulkan or Metal, on a GPU with ray queries.
+- **MetalFX:** macOS 13 or later; its denoiser, macOS 26.
 
 ## Licence
 
