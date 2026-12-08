@@ -1,18 +1,7 @@
 # bevy_upscalers
 
-[![CI](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/badges/workflows/ci.yml/badge.svg?branch=main&event=push)](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/actions?workflow=ci.yml)
-[![crates.io](https://img.shields.io/crates/v/bevy_upscalers.svg)](https://crates.io/crates/bevy_upscalers)
-[![docs.rs](https://img.shields.io/docsrs/bevy_upscalers)](https://docs.rs/bevy_upscalers)
-[![Bevy 0.20](https://img.shields.io/badge/Bevy-0.20-232326)](https://bevy.org)
-[![MSRV](https://img.shields.io/crates/msrv/bevy_upscalers)](https://crates.io/crates/bevy_upscalers)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/src/branch/main/LICENSE)
-
-> **CORTAO fork note:** this local copy adds native DirectX 12 FSR 4 (`fsr4`)
-> and XeSS 3 (`xess`) upscalers, plus a WGSL FSR 1 (spatial EASU + RCAS behind
-> a small TAA, every backend including Metal) and Apple MetalFX temporal
-> upscaling on Metal, on top of the upstream DLSS/FSR 3.1
-> implementation. The runtime DLLs are loaded from next to the executable or
-> from `CORTAO_FSR4_DLL` / `CORTAO_XESS_DLL`; they are not shipped here.
+> FSR 4 and XeSS load their runtime DLLs from next to the executable or from
+> `CORTAO_FSR4_DLL` / `CORTAO_XESS_DLL`. The DLLs are not shipped here.
 
 More frames for [Bevy](https://bevy.org): **frame generation** and **temporal upscaling** with
 NVIDIA [DLSS](https://developer.nvidia.com/rtx/dlss) and AMD
@@ -44,37 +33,14 @@ Windows.
 |---------------|------|------|-------|----------|
 | 0.1           | 0.20 | 30   | 3.1.4 | 310.9    |
 
-Every release is published to [crates.io](https://crates.io/crates/bevy_upscalers) and, with the
-same version, to the Connected Rails cargo registry on
-[Forgejo](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/packages), whose
-[releases](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/releases) carry the
-changelog and the `.crate` file. To take it from there instead:
-
-```toml
-# .cargo/config.toml
-[registries.forgejo]
-index = "sparse+https://git.connected-rails.org/api/packages/Connected-Rails/cargo/"
-```
-
-```toml
-# Cargo.toml
-[dependencies]
-bevy_upscalers = { version = "0.1", registry = "forgejo" }
-```
+The crate is part of this workspace and is not published to a registry. The
+workspace [README](../../README.md#add-it-to-your-app) shows how to depend on it.
 
 ## What has been tested
 
-FSR runs in automated tests against scenes whose right answer is known (software Vulkan in CI; by hand
-a Radeon RX 7900 XT, on Vulkan and on DirectX 12 through vkd3d-proton): generated frames come within
-44–55 dB of the truth. Switching, resizing and presenting were exercised on Wayland and Wine on the same
-machine.
-
-DLSS Super Resolution and Frame Generation ran on one NVIDIA GPU, a GeForce RTX 4080 (driver 616.64) on
-Windows, with Vulkan and with DirectX 12: ×2 with and without upscaling, DLAA, and switching and resizing
-at run time. Multi frame generation (×3 and up, RTX 50) and Linux have not run on NVIDIA hardware.
-Everything around the networks runs in automated tests against a stand-in for
-NGX that copies instead (`src/dlss/stub.rs`), on Vulkan and DirectX 12, up to ×4, without a complaint
-from Vulkan's validation layers. Reports are welcome.
+The workspace validates all of its crates on the same hardware. See
+[Validation](../../README.md#validation) in the workspace README and
+[docs/support_matrix.md](../../docs/support_matrix.md).
 
 ## Quick start
 
@@ -252,14 +218,13 @@ a game that does has to enable `dlss` in a `[target.'cfg(...)'.dependencies]` se
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/src/branch/main/CONTRIBUTING.md): building, tests (cargo-nextest on a
-real or software GPU), Conventional Commits and the automatic releases.
+See the workspace's [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## License
 
-Licensed under the [MIT License](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/src/branch/main/LICENSE).
-It was written for [Connected Rails](https://git.connected-rails.org/Connected-Rails/connected-rails).
+Licensed under the [MIT License](LICENSE). Derived from
+[`bevy_framegen`](https://crates.io/crates/bevy_framegen) 0.1.1 by Nils van Lück.
 
 FSR is AMD's, MIT, and comes through [sp-fidelity](https://github.com/stevepryde/sp-fidelity), MIT. DLSS
 is NVIDIA's and not part of this crate. See
-[THIRD_PARTY_LICENSES.md](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/src/branch/main/THIRD_PARTY_LICENSES.md).
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

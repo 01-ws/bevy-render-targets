@@ -9,7 +9,8 @@ file lists them, with the notice files that carry their texts.
 | What | Licence | In the repository | In a package (`cargo xtask dist`) |
 | --- | --- | --- | --- |
 | Code written here (the crates, shaders, scripts, documents) | MIT | yes | compiled in |
-| Bevy 0.20.1, wgpu 30 and the other Rust crates | mostly MIT OR Apache-2.0; see "Rust crates" | no (cargo fetches them); three patched copies in `patches/` | compiled in |
+| `bevy_framegen` 0.1.1 (Nils van Lück), the base of `crates/bevy_upscalers` | MIT | yes, as modified source | compiled in |
+| Bevy 0.20.1, wgpu 30 and the other Rust crates | mostly MIT OR Apache-2.0; see "Rust crates" | no (cargo fetches them); four patched copies in `patches/` | compiled in |
 | Amazon Lumberyard Bistro, adapted | CC BY 4.0 | yes, `assets/bistro` | yes |
 | Fill-light rig, prefiltered environment maps (DGriffin91/bevy_bistro_scene) | Apache-2.0 | yes, `assets/` | yes |
 | San Giuseppe Bridge HDRI (Poly Haven), prefiltered | CC0 | yes, `assets/environment_maps` | yes |
@@ -45,25 +46,39 @@ cache), SSAO/VBAO, the atmosphere, bloom, TAA and the glTF loader. Bevy's
 built-in UI font is a subset of Fira Mono (The Mozilla Foundation and
 Telefonica S.A., SIL Open Font License 1.1).
 
-## Patched copies of `wgpu-hal`, `bevy_render`, `bevy_render_macros`
+## Patched copies of `wgpu-hal`, `bevy_render`, `bevy_render_macros`, `bevy_pbr`
 
-`patches/wgpu-hal` (wgpu-hal 30.0.2), `patches/bevy_render` and
-`patches/bevy_render_macros` (Bevy 0.20.1) are copies of the published
-crates with local changes, used through `[patch.crates-io]`. All three are
-MIT OR Apache-2.0; each folder keeps its upstream licence files. The changes
+`patches/wgpu-hal` (wgpu-hal 30.0.2), `patches/bevy_render`,
+`patches/bevy_render_macros` and `patches/bevy_pbr` (Bevy 0.20.1) are copies
+of the published crates with local changes, used through
+`[patch.crates-io]`. All four are MIT OR Apache-2.0; each folder keeps its upstream licence files. The changes
 are listed in [`patches/README.md`](patches/README.md) and marked
 `CORTAO patch` in the source.
 
 wgpu: <https://github.com/gfx-rs/wgpu>
 
-## `bevy_upscalers`
+## `bevy_upscalers` and `bevy_framegen`
 
-`bevy_upscalers` 0.1.0 is the integration crate in this workspace, MIT
-licensed. It keeps the upstream `sp-fidelity` (AMD FidelityFX FSR 3.1, MIT)
-notice and adds the FSR 4, XeSS and MetalFX paths. See the crate's `LICENSE`
-and
-[`THIRD_PARTY_LICENSES.md`](crates/bevy_upscalers/THIRD_PARTY_LICENSES.md),
-which has the licence texts of sp-fidelity and of AMD's FidelityFX SDK.
+`crates/bevy_upscalers` is derived from `bevy_framegen` 0.1.1 by Nils van Lück
+(vanlueckn), MIT licensed, published on crates.io
+(<https://crates.io/crates/bevy_framegen>). The crate was renamed here. Its
+[`LICENSE`](crates/bevy_upscalers/LICENSE) keeps the original copyright notice.
+
+Compared by code line on 2026-12-08: 99% of `bevy_framegen` 0.1.1 is still in
+the crate, and it makes up about 73% of the crate.
+
+- From `bevy_framegen`: the upscaling and frame generation pipeline, the
+  DLSS (NGX) binding, the FSR 3.1 path with its copy of the `sp-fidelity-wgpu`
+  backend, the presenter, the tests and the example.
+- Added in this workspace: FSR 1 (`fsr1.rs`, `fsr1.wgsl`), FSR 4 (`fsr4.rs`),
+  XeSS (`xess.rs`, `xess/vulkan.rs`), MetalFX (`metalfx.rs`), Ray
+  Reconstruction (`ray_reconstruction.rs`), the DX12 command lists for the
+  native SDKs (`native.rs`), and changes in `lib.rs`, `upscaling.rs`,
+  `technique.rs`, the DLSS modules and the presenter.
+
+The crate's
+[`THIRD_PARTY_LICENSES.md`](crates/bevy_upscalers/THIRD_PARTY_LICENSES.md)
+has the licence texts of sp-fidelity and of AMD's FidelityFX SDK.
 
 ## AMD FidelityFX FSR 3.1 and FSR 1
 

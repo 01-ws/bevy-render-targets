@@ -2,6 +2,12 @@
 
 bevy_upscalers itself is MIT ([LICENSE](LICENSE)). What it contains or builds on:
 
+## bevy_framegen
+
+This crate is derived from bevy_framegen 0.1.1 by Nils van Lück
+(<https://crates.io/crates/bevy_framegen>), MIT. Its licence text and copyright
+notice are [LICENSE](LICENSE).
+
 ## sp-fidelity
 
 `src/fsr/backend.rs` is taken from sp-fidelity-wgpu 0.3.3, and the `fsr` feature depends on

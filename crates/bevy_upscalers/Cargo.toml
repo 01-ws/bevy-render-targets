@@ -1,6 +1,5 @@
-# Local fork of bevy_upscalers 0.1.0 (see README.md, "CORTAO fork note").
-# The manifest is in the form cargo writes when it publishes a crate, with
-# this workspace's additions (the fsr4 and xess features, MetalFX).
+# Frame generation and upscaling for Bevy. Third-party credits are in
+# THIRD_PARTY_LICENSES.md.
 
 [package]
 edition = "2024"
@@ -8,21 +7,13 @@ rust-version = "1.97.1"
 name = "bevy_upscalers"
 version = "0.1.0"
 build = "build.rs"
-exclude = [
-    "/.forgejo",
-    "/.cargo",
-    "/.config",
-    "/rust-toolchain.toml",
-    "/renovate.json5",
-    "/release-plz.toml",
-]
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
 description = "Frame generation and upscaling for Bevy: NVIDIA DLSS, AMD FSR 1/3/4, Intel XeSS and Apple MetalFX"
-documentation = "https://docs.rs/bevy_upscalers"
 readme = "README.md"
 keywords = [
     "bevy",
@@ -37,17 +28,7 @@ categories = [
     "rendering",
 ]
 license = "MIT"
-repository = "https://git.connected-rails.org/Connected-Rails/bevy_upscalers"
-
-[package.metadata.docs.rs]
-features = [
-    "fsr",
-    "dlss",
-]
-rustdoc-args = [
-    "--cfg",
-    "docsrs",
-]
+repository = "https://github.com/01-ws/bevy-render-targets"
 
 [features]
 auto-install = ["dep:sha2"]

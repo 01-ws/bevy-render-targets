@@ -8,7 +8,7 @@ Status: **Phase 0-2 implemented and smoke-tested** on the previous RTX 4090
 workspace (Vulkan + DX12). No vendor SDK is committed; the DLSS SDK is
 downloaded into `target/` at build time when the `dlss` feature is enabled.
 Phases 3-8 remain pending; Phase 4 (FSR 4) and Phase 5 (XeSS) now have native
-DX12 implementations through the local `bevy_upscalers` fork. MetalFX and Vulkan
+DX12 implementations in this workspace's `bevy_upscalers`. MetalFX and Vulkan
 native paths still need the relevant hardware/runtime work.
 
 > **Workspace handoff (December 2026):** the project is moving to an Intel Xe +

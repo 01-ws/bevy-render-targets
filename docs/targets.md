@@ -9,7 +9,7 @@ Status as of December 2026, Bevy 0.20.1 / wgpu 30. CACAO is now implemented
 as a WGSL target and smoke-tested on AMD, Intel, and NVIDIA DX12. HBAO (the
 algorithm published in 2008) was added on 2026-12-06 and has run on all four
 validation GPUs. FSR 4 and XeSS
-native DX12 paths are wired through the local `bevy_upscalers` fork. FSR 4 is
+native DX12 paths are wired in this workspace's `bevy_upscalers`. FSR 4 is
 refused where AMD's runtime offers only 3.1.6, as on Intel; the RDNA 2
 RX 6850M XT reported a 4.1.2 provider.
 

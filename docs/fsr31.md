@@ -454,10 +454,6 @@ What [`support_matrix.md`](support_matrix.md) records, and no more:
 | WebGPU | Unvalidated | Unvalidated |
 
 Linux and Vulkan frame generation beyond that row has not been measured here.
-The upstream crate's own automated tests run FSR against scenes with known
-answers on software Vulkan in CI, and by hand on a Radeon RX 7900 XT on Vulkan
-and DX12 through vkd3d-proton, where generated frames come within 44–55 dB of
-the truth; that is the port's evidence, not this workspace's.
 
 The Intel DX12 history is worth keeping, because it is easy to read the gate as
 a property of FSR. On 2026-12-04 driver 32.0.101.7095 hung the GPU (`igfxn`,

@@ -7,13 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.1](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/compare/v0.1.0...v0.1.1) - 2026-11-23
+## 0.1.0
 
-### Fixed
-
-- *(upscaling)* draw lights and transmission where the world is ([#11](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/pulls/11))
-
-## [0.1.0](https://git.connected-rails.org/Connected-Rails/bevy_upscalers/releases/tag/v0.1.0) - 2026-11-22
+The first version of this crate. It is derived from `bevy_framegen` 0.1.1.
 
 ### Added
 
@@ -23,3 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Generation (multi frame generation included), presented evenly spaced by a thread of its own,
   without moving the user interface.
 - `FrameGenSupport` says what runs on this machine, `FrameGenerationStats` what was presented.
+- FSR 1 on every backend: EASU and RCAS behind a small TAA pass.
+- FSR 4 on DirectX 12, through AMD's signed runtime.
+- XeSS on DirectX 12 and Vulkan, through Intel's signed runtime.
+- MetalFX temporal upscaling, and its denoised scaler, on Metal.
+- DLSS Ray Reconstruction as a denoiser.
