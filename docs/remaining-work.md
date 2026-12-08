@@ -1,10 +1,8 @@
 # Remaining work
 
-Status: December 2026, Bevy 0.20.1 / wgpu 30. Validation hardware: Intel Iris
-Xe, AMD RX 6850M XT (XG Mobile), NVIDIA RTX 3050 Ti, Apple A18 Pro. The RTX
-4090 results are historical. Not yet validated: an RTX 4090 workstation (DLSS
-5, HBAO+) and a BC-250 Linux machine. Version 0.1.0 packages were built for
-testing on 2026-12-06.
+Status: December 2026, Bevy 0.20.1 / wgpu 30. Validation hardware is listed in
+[support_matrix.md](support_matrix.md); the RTX 4090 results are historical.
+Each item below cites the document that holds its evidence.
 
 ## Release blockers
 
@@ -124,8 +122,8 @@ Scope, once an SDK exists:
 
 ### RTX 4090: HBAO+
 
-Approved 2026-12-06 as a DX12-only opt-in target; licence and notices approved.
-Nothing is built or linked. The public HBAO algorithm is a separate target
+A DX12-only opt-in target; licence and notices are cleared. Nothing is built or
+linked. The public HBAO algorithm is a separate target
 (`AoTechnique::Hbao`, WGSL, every GPU and API).
 
 Findings on 2026-12-06, from NVIDIA's repository and documentation, not from a

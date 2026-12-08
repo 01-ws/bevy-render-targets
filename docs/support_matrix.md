@@ -1,22 +1,18 @@
 # Support matrix and feature options
 
-Status: **December 2026**, Bevy 0.20.1 / wgpu 30. The previous workspace had
-only an RTX 4090; the current workspace adds Intel Xe and AMD hardware. Rows
-marked *unvalidated* are implemented or planned but have not been run on that
-platform.
+Status: **December 2026**, Bevy 0.20.1 / wgpu 30. Rows marked *unvalidated*
+are implemented or planned but have not been run on that platform. Measurements
+are in [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md).
 
-> **New workspace (December 2026):** validation moves to Intel Xe + AMD
-> hardware. The RTX 4090 results below are historical; DLSS cannot be
-> revalidated there. MetalFX is validated on an Apple A18 Pro (MacBook Neo). See [`remaining-work.md`](remaining-work.md) for the
-> hardware-specific checklist and acceptance criteria.
+## Validation hardware
 
-## New-workspace hardware
-
-| GPU | Role | Status |
+| Hardware | Backends | Used for |
 | --- | --- | --- |
-| Intel Xe / Arc | XeSS 3 (XMX or DP4a), FSR 3.1, VBAO/CORTAO, CACAO/XeGTAO | Pending baseline |
-| AMD RDNA 2/3/4 | FSR 4.1.2, FSR 3.1, CACAO, CORTAO/VBAO | Pending baseline |
-| Integrated Xe / APU | Low-power profile; XeSS DP4a; practical-light cost check | Pending baseline |
+| Intel Iris Xe (integrated) | DX12, Vulkan | XeSS DP4a, FSR 3.1 and FSR 1, CACAO, CORTAO, HBAO |
+| AMD RX 6850M XT (RDNA 2) | DX12, Vulkan | FSR 4, FSR 3.1, FSR 1, XeSS, CACAO, CORTAO, HBAO |
+| NVIDIA RTX 3050 Ti | Vulkan, DX12 | DLSS Super Resolution and Ray Reconstruction, FSR frame generation, HBAO |
+| NVIDIA RTX 4090 | Vulkan, DX12 | Historical DLSS and AO results |
+| Apple A18 Pro (MacBook Neo, macOS 27.0.1) | Metal | MetalFX, FSR 3.1, FSR 1, CORTAO, HBAO |
 
 ## AO techniques
 
@@ -28,7 +24,7 @@ platform.
 | **CACAO** | AMD FidelityFX CACAO (WGSL port) | Implemented; D3D12 smoke-tested on AMD, Intel, NVIDIA | MIT; adaptive horizon slices, depth/normal denoise, full/half resolution with joint-bilateral upsample; ambient-only bridge |
 | **HBAO** | Horizon-based AO as published in 2008 (WGSL, written here) | Implemented; run on the RX 6850M XT (Vulkan, DX12), the RTX 3050 Ti and the Iris Xe (Vulkan) and the A18 Pro (Metal) | 8 directions of 4 steps by default, normal rebuilt from depth, depth-aware blur, full/half resolution with depth-aware upsample; ambient-only bridge; patent note in `docs/bistro.md` |
 | **RTAO** | Hardware ray queries / Solari | Research only | Needs a different renderer path; not screen-space AO |
-| **HBAO+** | NVIDIA GameWorks (binary library) | Approved 2026-12-06, not built | DX12 only; for the RTX 4090 workstation (remaining-work.md, "Platform work") |
+| **HBAO+** | NVIDIA GameWorks (binary library) | Not built | DX12 only; tracked under Platform work in [remaining-work.md](remaining-work.md) |
 | **ASSAO / XeGTAO** | Obsolete samples | Skip | Bevy VBAO already covers this ground |
 | **VXAO / DFAO** | Voxel/distance fields | Out of scope | Requires extra scene data |
 | **SSGI** | n/a | Not AO | Separate GI feature |
@@ -43,8 +39,8 @@ ambient-only bridge; Bevy VBAO uses its own PBR path; Off removes the AO compone
 | --- | --- | --- | --- |
 | **FSR 3.1 upscaling** | `bevy_upscalers` 0.1.0 / `sp-fidelity` | Vulkan validated; DX12 validated with static DXC on AMD/NVIDIA, and on Intel driver 32.0.101.7095 (2026-12-05; the earlier TDR gate is now opt-in) | WGSL, MIT, no AMD DLL |
 | **FSR 3.1 frame generation** | `bevy_upscalers` | Available; x2. Validated 2026-12-05 on DX12 and Vulkan (RX 6850M XT, Iris Xe) and Metal (A18 Pro) | Same subgroup/DXC requirements as FSR upscaling. Needs the `wgpu-hal` command-pool patches (`patches/README.md`): without them AMD's DX12 driver and Intel's Vulkan driver run out of memory and lose the device within seconds |
-| **DLSS Super Resolution** | `bevy_upscalers` + DLSS SDK **310.9.16** | Vulkan + DX12 validated on RTX 4090 | Runtime `nvngx_dlss.dll`; project UUID required |
-| **DLSS Frame Generation** | Same | Vulkan + DX12 validated, x2 | Runtime `nvngx_dlssg.dll`; RTX 40+ |
+| **DLSS Super Resolution** | `bevy_upscalers` + DLSS SDK **310.9.16** | Vulkan + DX12 validated on RTX 4090 (historical) and RTX 3050 Ti | Runtime `nvngx_dlss.dll`; project UUID required |
+| **DLSS Frame Generation** | Same | Vulkan + DX12 validated on RTX 4090 (historical), x2 | Runtime `nvngx_dlssg.dll`; RTX 40+ |
 | **DLSS Ray Reconstruction** | `bevy_upscalers` (NGX binding), as a Solari denoiser | Validated on an RTX 3050 Ti (Vulkan, slow) | Selected as a Solari denoiser (`dlss-rr`), not as a standalone upscaler; replaces the upscaler while it runs. Quality and cost on faster RTX GPUs are open. See [`solari-denoising.md`](solari-denoising.md) |
 | **DLSS Multi Frame Generation** | Same NGX binding (`FG_MULTI_FRAME_COUNT` / `FG_MULTI_FRAME_INDEX`) | Wired; multipliers up to x4, x2 measured | `FrameGenSupport::max_multiplier(Dlss)` is 4; only x2 has been measured on the validation GPUs, x3 and x4 are untested |
 | **FSR 4.1.2** | AMD FSR SDK 2.4 + `fsr-sdk` | Implemented DX12; validated on RX 6850M XT | Strict: runs only when AMD's runtime reports an FSR 4 provider, otherwise unavailable with the reason (no FSR 3.1.6 stand-in); Vulkan pending |
@@ -56,14 +52,14 @@ ambient-only bridge; Bevy VBAO uses its own PBR path; Off removes the AO compone
 
 ## Platform matrix
 
-| Platform / backend | CORTAO | Bevy VBAO | Off | FSR 1 | FSR 3.1 | FSR FG | DLSS | DLSS FG | CACAO | FSR 4 | XeSS | MetalFX |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows Vulkan | Yes | Yes | Yes | Yes | Yes | Yes | Yes* | Yes* | pending | not wired (no Vulkan backend in `fsr-sdk`) | Yes | n/a |
-| Windows DX12 | Yes | Yes | Yes | Yes | Yes with static DXC | Yes with DXC | Yes* | Yes* | pending | Yes (RDNA2+) | Yes | n/a |
-| Linux Vulkan | Expected | Expected | Yes | Expected | Expected | Expected | Yes* | Yes* | planned | planned | planned | n/a |
-| macOS Metal | Yes† | Yes† | Yes† | Yes† (faster than native) | Yes† (slower than native) | Yes† (6.5 FPS rendered: the GPU is too slow for it to help) | n/a | n/a | Yes† | n/a | n/a | Yes† |
-| WebGPU | Unvalidated | Bevy says unsupported | Yes | Unvalidated | Unvalidated | Unvalidated | n/a | n/a | n/a | n/a | n/a | n/a |
-| WebGL2 | No | No | Yes | No | No | No | n/a | n/a | n/a | n/a | n/a | n/a |
+| Platform / backend | CORTAO | Bevy VBAO | Off | FSR 1 | FSR 3.1 | FSR FG | DLSS | DLSS FG | CACAO | HBAO | FSR 4 | XeSS | MetalFX |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Windows Vulkan | Yes | Yes | Yes | Yes | Yes | Yes | Yes* | Yes* | unvalidated | Yes | not wired (no Vulkan backend in `fsr-sdk`) | Yes | n/a |
+| Windows DX12 | Yes | Yes | Yes | Yes | Yes with static DXC | Yes with DXC | Yes* | Yes* | Yes | Yes | Yes (RDNA2+) | Yes | n/a |
+| Linux Vulkan | Expected | Expected | Yes | Expected | Expected | Expected | Yes* | Yes* | planned | Expected | planned | planned | n/a |
+| macOS Metal | Yes† | Yes† | Yes† | Yes† (faster than native) | Yes† (slower than native) | Yes† (6.5 FPS rendered: the GPU is too slow for it to help) | n/a | n/a | Yes† | Yes† | n/a | n/a | Yes† |
+| WebGPU | Unvalidated | Bevy says unsupported | Yes | Unvalidated | Unvalidated | Unvalidated | n/a | n/a | n/a | Unvalidated | n/a | n/a | n/a |
+| WebGL2 | No | No | Yes | No | No | No | n/a | n/a | n/a | No | n/a | n/a | n/a |
 
 `†` Validated 2026-12-05 on an Apple A18 Pro (MacBook Neo, macOS 27.0.1):
 the workspace tests pass (including the 14 GPU tests in `bevy_upscalers`
@@ -97,7 +93,6 @@ rule in the renderer. For a shipping profile, use these recommendations:
 | Target | AO default | Upscaler default | Why |
 | --- | --- | --- | --- |
 | NVIDIA RTX, Windows | CORTAO (or VBAO on very large scenes) | DLSS Quality + optional FG | Best quality; CORTAO noise is temporally resolved by DLSS |
-| AMD RDNA 2, Windows DX12 | CORTAO (or VBAO on very large scenes) | FSR 4 Quality | Validated on RX 6850M XT; pick FSR 3.1 explicitly on Vulkan |
 | AMD RDNA 2/3/4, Windows DX12 | CORTAO (VBAO if you need a clean, cheap baseline) | FSR 4 Quality (FSR 3.1 on Vulkan) | FSR 4 through AMD's signed DLL; validated on RX 6850M XT |
 | Intel Arc / iGPU, Windows | CORTAO (VBAO on low-end) | XeSS Quality on Vulkan (driver >= 32.x) | XeSS XMX on Arc, DP4a on Xe; on the Iris Xe 27.4 FPS against 23.1 native; see [`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md) |
 | Apple Silicon | CORTAO (at half resolution it costs the A18 Pro 1% in the benchmark; it was 38% at full resolution) | MetalFX Performance (FSR 1 Quality for the most FPS) | On the A18 Pro MetalFX Performance gives 23.5 FPS against 21.1 native and rebuilds thin detail better than native; Quality breaks even (20.6). FSR 1 is a little faster but spatial; FSR 3.1 is slower than native |

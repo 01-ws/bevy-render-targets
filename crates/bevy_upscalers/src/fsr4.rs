@@ -1,8 +1,9 @@
 //! AMD FSR Upscaling 4.x on DirectX 12.
 //!
 //! The FSR SDK 2.4 API is the same one introduced by FSR 3.1. The signed
-//! `amd_fidelityfx_upscaler_dx12.dll` loader selects FSR 4 on RDNA 3/4 and falls
-//! back to FSR 3.1.6 elsewhere. The runtime DLL is not shipped by this crate.
+//! `amd_fidelityfx_upscaler_dx12.dll` loader selects FSR 4 on RDNA 3/4 and the
+//! 3.1.6 provider elsewhere; this module accepts only a 4.x provider. The
+//! runtime DLL is not shipped by this crate.
 
 use bevy::log::info;
 use fsr_sdk::runtime::MovableRuntime;

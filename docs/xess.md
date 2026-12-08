@@ -360,7 +360,7 @@ for the settings panel.
 | Vulkan device not made by the hook | `the Vulkan device was not created with what XeSS needs (add FrameGenPlugin before DefaultPlugins)` |
 | an execute call returns < 0 | the code and name; the upscaler is marked broken, `ViewUpscaler` is removed and the next frame renders native |
 
-The driver case is the one that bites on this laptop. XeSS 3.0.2 refuses
+The driver case is the one that bites on the validation laptop. XeSS 3.0.2 refuses
 Intel driver `31.0.101.3962` (the ASUS package Windows ranks first for this
 GPU's hardware id) with `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`, and Windows
 Update reinstalls it over Intel's. A driver from the 32.x branch
@@ -432,8 +432,7 @@ In motion, Iris Xe on Vulkan at 1600x900, AO off, Quality, one 51.6 s tour:
 - **Reverse-Z and an infinite perspective only.** The init flag is set
   unconditionally, because that is what Bevy publishes; a custom projection
   with another depth convention would need this to change.
-- **No XeSS Inspector capture.** The vendor tool named in
-  [`upscalers.md`](upscalers.md) is not wired in. What was checked here is the
+- **No XeSS Inspector capture.** Intel's XeSS Inspector is not wired in. What was checked here is the
   tour screenshots, the benchmark's `xess_version`, and differences against
   native frames.
 

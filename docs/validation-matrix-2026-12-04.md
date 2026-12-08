@@ -1,5 +1,9 @@
 # Upscaler validation matrix, 2026-12-04
 
+Historical record. The 2026-12-05 baseline in
+[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md) supersedes these
+numbers; this file keeps the 2026-12-04 comparison.
+
 Control conditions: Bistro, fullscreen 1920×1200, camera 1, AO **off**,
 frame generation **off**, Quality unless marked Native, 45 s per cell, one
 fresh process per cell. Results are the in-app FPS/frame-time counter after

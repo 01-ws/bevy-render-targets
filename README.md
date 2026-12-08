@@ -1,28 +1,31 @@
 # bevy-render-targets
 
-Renderer feature targets for Bevy 0.20: four ambient occlusion techniques,
+The rendering-target layer for Bevy 0.20: four ambient occlusion techniques,
 temporal upscaling through FSR, DLSS, XeSS and MetalFX, and ray-traced lighting
 with Solari. Every target is a Cargo feature, selected per camera at runtime,
-and validated in the Bistro scene that ships with this repository.
+and validated in the Bistro scene that ships with this repository. The aim is
+the rendering-target layer a Bevy project can depend on instead of wiring each
+technique and vendor SDK itself.
 
 The project does not fork Bevy. It depends on the published `bevy = "0.20.1"`
 crate and adds compute passes, render systems and vendor SDK bridges through
 Bevy's public renderer API. Four small patches in `patches/` fix wgpu and Bevy
-behaviour the demo depends on; the crates work without them.
-[CHALLENGES.md](CHALLENGES.md) lists the faults and missing capabilities met in
-Bevy, wgpu, the vendor SDKs and the validation asset, and how each is handled.
+behaviour the demo depends on; the crates build against unpatched Bevy, with
+the costs [CHALLENGES.md](CHALLENGES.md) records. That file lists the faults and
+missing capabilities met in Bevy, wgpu, the vendor SDKs and the validation
+asset, and how each is handled.
 
 ## What is here
 
 | Crate | What it does |
 | --- | --- |
-| `bevy_cortao` | CORTAO ambient occlusion, the root package. Portable WGSL, no vendor code. |
-| `bevy_render_targets` | AO, upscaler and lighting selection per camera, the ambient-only AO bridge, the vendor SDK wiring, and `RenderTargetPolicy`. |
-| `bevy_upscalers` | Frame generation and upscaling: FSR 1, FSR 3.1, FSR 4, DLSS, XeSS and MetalFX. |
-| `bevy_render_launcher` | The launcher that ships with a game: picks the GPU and graphics API. Reusable for any Bevy game. |
-| `bistro_demo` | The validation scene, live settings menus, camera tooling and benchmark. |
-| `bistro_texprep` | Prepares the Bistro assets (mip chains, normal map handling). |
-| `xtask` | `cargo xtask dist`: the release build and package. |
+| [`bevy_cortao`](docs/cortao.md) | CORTAO ambient occlusion, the root package. Portable WGSL, no vendor code. |
+| [`bevy_render_targets`](crates/bevy_render_targets/README.md) | AO, upscaler and lighting selection per camera, the ambient-only AO bridge, the vendor SDK wiring, and `RenderTargetPolicy`. |
+| [`bevy_upscalers`](crates/bevy_upscalers/README.md) | Frame generation and upscaling: FSR 1, FSR 3.1, FSR 4, DLSS, XeSS and MetalFX. |
+| [`bevy_render_launcher`](crates/bevy_render_launcher/README.md) | The launcher that ships with a game: picks the GPU and graphics API. Reusable for any Bevy game. |
+| [`bistro_demo`](crates/bistro_demo/README.md) | The validation scene, live settings menus, camera tooling and benchmark. |
+| [`bistro_texprep`](crates/bistro_texprep/README.md) | Prepares the Bistro assets (mip chains, normal map handling). |
+| [`xtask`](xtask/README.md) | `cargo xtask dist`: the release build and package. |
 
 ## Implemented technologies
 
@@ -45,7 +48,7 @@ Status words mean:
 
 One technique runs per camera. CORTAO, CACAO and HBAO write into Bevy's PBR
 ambient path through an ambient-only bridge; Bevy VBAO keeps its own path.
-HBAO+ (the NVIDIA library) is approved for DX12 only and not built yet.
+HBAO+ (the NVIDIA library) is a DX12-only opt-in target, not built.
 Algorithm details, settings and measurements for CORTAO are in
 [docs/cortao.md](docs/cortao.md).
 
@@ -56,9 +59,9 @@ Algorithm details, settings and measurements for CORTAO are in
 | [FSR 1](docs/fsr1.md) | `bevy_upscalers` (WGSL: TAA, EASU, RCAS) | Validated on Vulkan, DX12 and Metal. No vendor runtime. |
 | [FSR 3.1](docs/fsr31.md) | `bevy_upscalers` and `sp-fidelity` (WGSL) | Validated on Vulkan, and on DX12 with static DXC. No AMD DLL. Frame generation is x2. |
 | [FSR 4.1.2](docs/fsr4.md) | AMD FSR SDK 2.4 runtime (DX12) | Validated on RDNA 2. Reported unavailable where AMD's runtime has no FSR 4 provider. |
-| [DLSS 4.5 Super Resolution](docs/dlss.md) | NVIDIA DLSS SDK 310.9.16 through our NGX binding | Validated on Vulkan and DX12 (RTX 4090). |
+| [DLSS 4.5 Super Resolution](docs/dlss.md) | NVIDIA DLSS SDK 310.9.16 through the NGX binding | Validated on Vulkan and DX12 (RTX 4090, RTX 3050 Ti). |
 | [DLSS Frame Generation](docs/dlss.md) | Same | Validated on Vulkan and DX12, x2, RTX 40 and later. |
-| [DLSS Ray Reconstruction](docs/dlss.md) | Same binding, as a Solari denoiser | Implemented; not yet validated on an RTX GPU. |
+| [DLSS Ray Reconstruction](docs/dlss.md) | Same binding, as a Solari denoiser | Validated on an RTX 3050 Ti (Vulkan). |
 | [XeSS 3.0.2](docs/xess.md) | Intel XeSS SDK 3.0.2 runtime | Validated on DX12 and Vulkan (Windows). Needs Intel driver 32.x or later. |
 | [MetalFX](docs/metalfx.md) | Apple's `MTLFXTemporalScaler` through `objc2-metal-fx` | Validated on Metal (Apple A18 Pro). Part of macOS, nothing to ship. |
 | TAA or off | Bevy `TemporalAntiAliasing`, native resolution | Default. TAA is removed while an upscaler runs and restored when it stops or is unavailable. |
@@ -237,7 +240,7 @@ FPS, frame time and a graph.
 
 Keys: `O` cycles AO, `U` cycles the upscaler, `Y` cycles quality, `F` toggles
 frame generation, `1/2/3` select static cameras, `H` hides the menu bar,
-`F1` hides the performance overlay, `Alt+F` cycles Walk/Fly, `Esc` opens the pause menu (Resume,
+`F1` toggles the performance overlay, `Alt+F` cycles Walk/Fly, `Esc` opens the pause menu (Resume,
 Run benchmark, Quit), `Alt+Enter` toggles borderless fullscreen.
 
 The benchmark flies the camera tour once, about a minute, with the settings as
@@ -299,7 +302,7 @@ measured results.
 - [MetalFX](docs/metalfx.md)
 - [SVGF](docs/svgf.md)
 
-## Tested baseline
+## Requirements
 
 - **XeSS on Intel GPUs:** Intel graphics driver 32.0.101.7095 or later.
 - **DLSS:** an RTX GPU with NVIDIA driver 596.49 or later.
@@ -311,6 +314,6 @@ measured results.
 ## Licence
 
 MIT, Copyright (c) 2026 ZERO ONE WORKS (01.ws, 01-ws). Third-party notices,
-including the CORTAO reference implementation, are in
+including the CORTAO reference implementation; see
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Working notes are in
 [CONTRIBUTING.md](CONTRIBUTING.md).

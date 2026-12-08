@@ -4,18 +4,19 @@
 > `CORTAO_FSR4_DLL` / `CORTAO_XESS_DLL`. The DLLs are not shipped here.
 
 More frames for [Bevy](https://bevy.org): **frame generation** and **temporal upscaling** with
-NVIDIA [DLSS](https://developer.nvidia.com/rtx/dlss) and AMD
-[FSR 3.1](https://gpuopen.com/fidelityfx-super-resolution-3/), on Vulkan and DirectX 12, on Linux and
-Windows.
+AMD FSR 1, FSR 3.1 and FSR 4, NVIDIA [DLSS](https://developer.nvidia.com/rtx/dlss), Intel XeSS and
+Apple MetalFX, on Vulkan, DirectX 12 and Metal.
 
-|                          | Vulkan, Linux | Vulkan, Windows | DirectX 12, Windows | GPUs            |
-|--------------------------|:-------------:|:---------------:|:-------------------:|-----------------|
-| FSR 1 upscaling          | ✓             | ✓               | ✓                   | any (also Metal) |
-| MetalFX upscaling        | no            | no              | no                  | Apple, on Metal (macOS) |
-| FSR 3.1 upscaling        | ✓             | ✓               | ✓                   | any             |
-| FSR 3.1 frame generation | ✓             | ✓               | ✓                   | any             |
-| DLSS Super Resolution    | ✓             | ✓               | ✓                   | GeForce RTX     |
-| DLSS Frame Generation    | ✓             | ✓               | ✓                   | GeForce RTX 40+ |
+|                          | Vulkan          | DirectX 12      | Metal   | GPUs                     |
+|--------------------------|:---------------:|:---------------:|:-------:|--------------------------|
+| FSR 1 upscaling          | yes             | yes             | yes     | any                      |
+| FSR 3.1 upscaling        | yes             | yes with DXC    | no      | any                      |
+| FSR 3.1 frame generation | yes             | yes with DXC    | no      | any                      |
+| FSR 4 upscaling          | no              | yes             | no      | Radeon, AMD runtime 4.x  |
+| DLSS Super Resolution    | yes             | yes             | no      | GeForce RTX              |
+| DLSS Frame Generation    | yes             | yes             | no      | GeForce RTX 40+          |
+| XeSS upscaling           | yes             | yes             | no      | Arc, Xe, DP4a elsewhere  |
+| MetalFX upscaling        | no              | no              | yes     | Apple Silicon            |
 
 - **Two components** on a camera, `Upscaling` and `FrameGeneration`, independent of each other. They
   pick what runs on the player's machine, and can be changed, added and removed while the game runs.
@@ -38,9 +39,9 @@ workspace [README](../../README.md#add-it-to-your-app) shows how to depend on it
 
 ## What has been tested
 
-The workspace validates all of its crates on the same hardware. See
-[Validation](../../README.md#validation) in the workspace README and
-[docs/support_matrix.md](../../docs/support_matrix.md).
+Validation is recorded per backend in
+[docs/support_matrix.md](../../docs/support_matrix.md), with the numbers in
+[docs/perf-baseline-2026-12-05.md](../../docs/perf-baseline-2026-12-05.md).
 
 ## Quick start
 
@@ -160,7 +161,7 @@ download the parts it needs:
 
 ```toml
 [dependencies]
-bevy_upscalers = { version = "0.1", features = ["dlss", "auto-install"] }
+bevy_upscalers = { path = "crates/bevy_upscalers", features = ["dlss", "auto-install"] }
 ```
 
 or set `DLSS_SDK` to a checkout of [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) 310.9. Then name your
@@ -195,7 +196,8 @@ a game that does has to enable `dlss` in a `[target.'cfg(...)'.dependencies]` se
 
 - Perspective cameras without MSAA, that cover their whole target. One frame-generating camera per
   window.
-- FSR is 3.1, the analytical one. AMD's FSR 4 is a closed library for Windows and newer Radeons.
+- FSR 3.1 is the portable path. FSR 4 is an optional DX12 path that needs AMD's runtime and a 4.x
+  provider (feature `fsr4`); it does not fall back to FSR 3.1.
 - No NVIDIA Reflex, which NVIDIA expects of games that ship DLSS Frame Generation: generated frames cost
   latency, and Reflex wins some of it back. On Vulkan it is `VK_NV_low_latency2`, which has to be chained
   to swapchains and submissions: wgpu 30 has no way to, its trunk does. On DirectX 12 it is NVAPI, which
@@ -220,10 +222,11 @@ a game that does has to enable `dlss` in a `[target.'cfg(...)'.dependencies]` se
 
 See the workspace's [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
-## License
+## Licence
 
-Licensed under the [MIT License](LICENSE). Derived from
-[`bevy_framegen`](https://crates.io/crates/bevy_framegen) 0.1.1 by Nils van Lück.
+MIT. This crate is a derivative work of
+[`bevy_framegen`](https://crates.io/crates/bevy_framegen) 0.1.1 by Nils van Lück,
+and its [`LICENSE`](LICENSE) keeps the original copyright line.
 
 FSR is AMD's, MIT, and comes through [sp-fidelity](https://github.com/stevepryde/sp-fidelity), MIT. DLSS
 is NVIDIA's and not part of this crate. See

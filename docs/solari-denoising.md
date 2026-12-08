@@ -16,9 +16,9 @@ that cannot run is kept as selected, the camera renders as with `None`, and
 | Value | What it is | Runs on | Also upscales |
 |---|---|---|---|
 | `None` (default), shown as `Off` | nothing | everything | no |
-| `DlssRayReconstruction`, shown as `DLSS RR` | NVIDIA DLSS Ray Reconstruction through our own NGX binding | RTX GPUs, Vulkan, built with `dlss` | yes, replaces the upscaler |
-| `Svgf`, shown as `SVGF` | our own filter in WGSL (`shaders/solari_svgf.wgsl`) | every GPU and API that runs Solari: seen on AMD and NVIDIA with Vulkan and on Apple with Metal | no, the camera's upscaler or TAA follows |
-| `MetalFxDenoiser`, shown as `MetalFX Denoiser` | Apple's `MTLFXTemporalDenoisedScaler` through our own MetalFX binding | Apple GPUs, Metal, macOS 26 or later, built with `metalfx` | yes, replaces the upscaler |
+| `DlssRayReconstruction`, shown as `DLSS RR` | NVIDIA DLSS Ray Reconstruction through the NGX binding | RTX GPUs, Vulkan, built with `dlss` | yes, replaces the upscaler |
+| `Svgf`, shown as `SVGF` | the workspace's filter in WGSL (`shaders/solari_svgf.wgsl`) | every GPU and API that runs Solari: seen on AMD and NVIDIA with Vulkan and on Apple with Metal | no, the camera's upscaler or TAA follows |
+| `MetalFxDenoiser`, shown as `MetalFX Denoiser` | Apple's `MTLFXTemporalDenoisedScaler` through the MetalFX binding | Apple GPUs, Metal, macOS 26 or later, built with `metalfx` | yes, replaces the upscaler |
 
 In the demo: `BISTRO_SOLARI_DENOISER=dlss-rr`, `svgf` or `metalfx-denoiser`
 (default `none`).
@@ -43,8 +43,8 @@ needs NGX to report the feature.
 
 Two routes were on the table:
 
-- (a) Extend our own NGX binding (`crates/bevy_upscalers/src/dlss/`) with a
-  Ray Reconstruction mode and feed it guide buffers we make ourselves.
+- (a) Extend the NGX binding (`crates/bevy_upscalers/src/dlss/`) with a
+  Ray Reconstruction mode and feed it guide buffers made here.
 - (b) Switch on Bevy's `bevy/dlss` (`dlss_wgpu`) and use the guide resolve
   that `bevy_solari` already has.
 
@@ -52,7 +52,7 @@ Route (a) was taken. Reasons:
 
 - (b) brings a second NGX binding into the process next to ours. Both would
   initialise NGX on the same device and both hook device creation to request
-  Vulkan extensions. Our upscaler and frame generation would have to move to
+  Vulkan extensions. The upscaler and frame generation would have to move to
   `dlss_wgpu` too, or the two would have to be taught to share.
 - (b) needs the NVIDIA SDK at build time through `dlss_wgpu`'s own mechanism
   (`DLSS_SDK` environment variable, bindgen, libclang). Ours declares the few
@@ -61,11 +61,11 @@ Route (a) was taken. Reasons:
   `upscaling` and without `solari`, and reports the missing feature as the
   reason.
 - Ray Reconstruction is the same NGX call sequence as Super Resolution with
-  feature id 13 and five more inputs. In our binding that was about 150 lines.
+  feature id 13 and five more inputs. In this binding that was about 150 lines.
 
 What (a) costs: `bevy_solari` compiles its guide-buffer shader
-(`resolve_dlss_rr_textures.wesl`) only under Bevy's `dlss` feature, so we
-cannot call it. `shaders/solari_guides.wgsl` is our port of the part that
+(`resolve_dlss_rr_textures.wesl`) only under Bevy's `dlss` feature, so the
+workspace cannot call it. `shaders/solari_guides.wgsl` is the port of the part that
 needs no ray tracing. Left out is primary surface replacement: Solari's
 version follows a mirror's reflection and describes the reflected surface to
 the denoiser. Ours describes the mirror, and the reflection moves with the
@@ -96,7 +96,7 @@ Ray Reconstruction needs `nvngx_dlssd.dll`. The SDK copy the build fetches
 (`target/dlss-sdk/v310.9.16`) holds `nvngx_dlss.dll` and `nvngx_dlssg.dll`
 only; `build.rs` never asked for the third one.
 
-On this machine it runs anyway: NGX loads the copy NVIDIA's driver service
+On the validation machines it runs anyway: NGX loads the copy NVIDIA's driver service
 downloaded (`C:\ProgramData\NVIDIA\NGX\models\dlssd\versions\20318480\`,
 which is 310.9.16).
 
@@ -108,7 +108,7 @@ in a directory NGX was told of, the reason in `SolariDenoiserReasons` is
 it says no with the file present, NGX's own reason is passed on. The "no"
 cases are covered by unit tests (`a_missing_ray_reconstruction_library_is_named`,
 `a_library_is_found_by_the_start_of_its_name`); they could not be produced on
-this laptop without removing NVIDIA's copy.
+the validation laptop without removing NVIDIA's copy.
 
 To ship it: `scripts/fetch_vendor_sdks.ps1` downloads it into `vendor/`
 with the other two DLSS libraries
@@ -246,8 +246,8 @@ Researched from the vendors' own pages on 2026-12-06.
 |---|---|---|---|---|---|
 | Own WGSL filter (SVGF style) | yes | yes | yes, once Solari runs there | ours, MIT | built, see below |
 | MetalFX denoised scaler | no | no | yes, macOS 26 | OS framework | built, see below |
-| AMD FSR Ray Regeneration | no | no | no | binary DLL | covers none of our targets |
-| NVIDIA NRD (ReBLUR, ReLAX) | yes | yes, untested on RADV | unverified | NVIDIA RTX SDKs licence | possible as opt-in, not as our code |
+| AMD FSR Ray Regeneration | no | no | no | binary DLL | covers none of the targets here |
+| NVIDIA NRD (ReBLUR, ReLAX) | yes | yes, untested on RADV | unverified | NVIDIA RTX SDKs licence | possible as opt-in, not as local code |
 | Intel OIDN | no | no | no | | not real-time |
 
 - **FSR Ray Regeneration** (FSR SDK 2.1.0 of 2025-12-10, now 1.2.1 in SDK
@@ -278,7 +278,7 @@ Researched from the vendors' own pages on 2026-12-06.
   quality is the best of the vendor-neutral options. Source:
   <https://github.com/NVIDIA-RTX/NRD/blob/master/LICENSE.txt>.
 - **Own WGSL filter.** The only candidate that covers every target and stays
-  our code. Weakest of the four in reflections.
+  the local code. Weakest of the four in reflections.
 
 ### Recommendation
 
@@ -311,7 +311,7 @@ is kept for when the denoiser is switched off.
   inputs).
 - `objc2-metal-fx` 0.3.2 binds the class except for `setWorldToViewMatrix:`
   and `setViewToClipMatrix:`, which take a `simd_float4x4` by value. Those
-  two are sent by hand with a four-vector struct of our own; the scaler is
+  two are sent by hand with a four-vector struct of its own; the scaler is
   asked whether it responds to them first.
 - The scaler's `encodeToCommandBuffer:` waits until the command buffer of
   its previous frame has been submitted. Bevy submits a frame at a time, so

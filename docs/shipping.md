@@ -77,20 +77,20 @@ HBAO is the published algorithm written in WGSL here: no runtime files, the
 notice is in `THIRD_PARTY_LICENSES.md`, and a patent note (US 8,878,849 B2)
 is in `bistro.md`, "HBAO".
 
-HBAO+ is not in any build. It is approved (2026-12-06, licence and notices
-signed off) as a DX12-only opt-in target, to be built and tested on the RTX
-4090 workstation: a feature of its own, NVIDIA's `GFSDK_SSAO_D3D12` library
+HBAO+ is not in any build. It is a DX12-only opt-in target whose licence and
+notices are cleared: a feature of its own, NVIDIA's `GFSDK_SSAO_D3D12` library
 next to the executable, its notice in `THIRD_PARTY_LICENSES.md`, and nothing
-of it in a build without the feature. The plan is in `remaining-work.md`, "Platform work".
+of it in a build without the feature. The plan is in `remaining-work.md`,
+"Platform work".
 
 ## FSR 4 (DX12)
 
 `fsr4` enables the native FSR SDK path through `crates/bevy_upscalers`. The
 runtime is loaded explicitly from `amd_fidelityfx_upscaler_dx12.dll`; deploy it
 (and `amd_fidelityfx_loader_dx12.dll`) next to the executable, or set
-`CORTAO_FSR4_DLL`. The loader selects FSR 4.1.2 on supported Radeon hardware,
-including the RX 6850M XT in this workspace, and falls back to FSR 3.1.6 on
-Intel.
+`CORTAO_FSR4_DLL`. The loader selects FSR 4.1.2 on supported Radeon hardware, including the
+RX 6850M XT, and selects its 3.1.6 provider elsewhere. The integration accepts
+only a 4.x provider and reports FSR 4 unavailable otherwise.
 
 For a release, `cargo xtask dist --ffx-sdk <dir>` (or `FFX_SDK`) takes both
 DLLs from the extracted FidelityFX SDK. `scripts/stage_vendor_runtimes.ps1`
@@ -110,7 +110,7 @@ it for development runs. XeSS also runs on Vulkan on Windows (see
 
 ## MetalFX
 
-Part of macOS (13 or later): nothing to ship and no license gate. Validated on
+Part of macOS (13 or later): nothing to ship and no licence gate. Validated on
 an Apple A18 Pro. The MetalFX Denoiser (Solari's denoiser and upscaler in
 one) needs macOS 26 or later; on an older system it is reported unavailable.
 
@@ -160,7 +160,7 @@ feature carries none.
 ### macOS: the bundle, signing and notarisation
 
 `dist/Bistro.app` has the launcher as its executable, the game beside it in
-`Contents/MacOS`, and `launcher.toml`, the assets and the license files in
+`Contents/MacOS`, and `launcher.toml`, the assets and the licence files in
 `Contents/Resources`. Nothing is written into the bundle at runtime:
 screenshots and benchmark results go to `~/Pictures/Bistro`, the log and the
 launcher's choice to `~/Library/Application Support/Bistro`. The bundle needs
@@ -200,7 +200,7 @@ is kept in the repository.
    spctl --assess --type execute --verbose dist/Bistro.app
    ```
 
-Not verified here: this Mac has no Developer ID, so only the ad hoc path has
+Not verified here: the validation Mac has no Developer ID, so only the ad hoc path has
 been run (`codesign --verify --deep --strict` passes, and the bundle starts
 through its launcher). The hardened runtime may need entitlements if a later
 dependency loads unsigned code; the game as it is loads none.
@@ -208,7 +208,7 @@ dependency loads unsigned code; the game as it is loads none.
 ## Release checklist
 
 1. Build the default and `upscaling` configurations without any vendor SDK.
-2. Build `dlss` only after the license gate is signed off.
+2. Build `dlss` only after NVIDIA's terms are accepted.
 3. Run the renderer lab on Vulkan and DX12:
    ```powershell
    cargo run -p bevy_render_targets --example renderer_lab

@@ -613,7 +613,7 @@ The crate's `examples/showcase.rs` is the quickest test bed, and
 - **Primary surface replacement for mirrors** is missing from the guide pass:
   Ray Reconstruction is told about the mirror, not about what the mirror shows.
 - **Multi frame generation** is not in the validation record. The binding and
-  the multiplier table allow up to ×4; the support matrix lists it as not wired;
+  the multiplier table allow up to ×4; the support matrix lists it as wired, up to ×4;
   only ×2 is measured.
 - **DLSS 5 is not started.** It is not a replacement for 4.5 here: the pinned
   SDK 310.9.16 and this binding stay as they are. Section 16 of

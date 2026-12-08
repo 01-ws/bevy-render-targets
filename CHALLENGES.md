@@ -237,7 +237,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | --- | --- | --- | --- | --- |
 | B12 | Bevy ships one AO technique (`ScreenSpaceAmbientOcclusion`, VBAO) and its PBR shaders have no input for another. | The camera keeps the SSAO component. `prepare_ambient_bridge` and its CACAO and HBAO forms replace the SSAO texture before `prepare_mesh_view_bind_groups`. | Worked around | `crates/bevy_render_targets/src/ao.rs` |
 | B13 | `prepare_ssao_pipelines` adds `SsaoPipelineId` again every frame, and `Commands` are flushed after `Core3d`. | `disable_builtin_ssao` is an exclusive system. | Worked around | `crates/bevy_render_targets/src/ao.rs` |
-| B14 | Bevy still creates the SSAO textures and bind groups for the bridged view. | None. A bridge resource of its own is planned. | Open | `docs/roadmap.md` |
+| B14 | Bevy still creates the SSAO textures and bind groups for the bridged view. | None. A bridge resource of its own is planned. | Open | `crates/bevy_render_targets/src/lib.rs` (ambient bridge) |
 | B16 | The normal prepass holds shading normals. A normal that faces away from the viewer made CORTAO write a black pixel. A normal map can make a flat wall occlude itself in CACAO. | CORTAO mirrors such a normal (`toward_viewer`). The CACAO case is accepted. | Worked around (CORTAO), Open (CACAO) | `src/shaders/cortao_main.wgsl`; `docs/cacao.md` |
 | B17 | VBAO has no WebGPU support. On the RX 6850M XT with DX12 it is the most expensive AO (1.54 ms against 1.05 ms on Vulkan). | Capability flag. CACAO is the cheaper choice there. | Open | `docs/support_matrix.md`; `docs/perf-baseline-2026-12-05.md` |
 

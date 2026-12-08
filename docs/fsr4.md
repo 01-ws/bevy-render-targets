@@ -121,8 +121,8 @@ Two descriptions elsewhere are looser than the code. The comment at the top of
 `fsr4.rs` says the loader selects FSR 4 on RDNA 3/4, and `docs/targets.md` says
 FSR 4 "runs through its FSR 3.1.6 fallback on RDNA 2". The validated part is
 RDNA 2 and it reports 4.1.2, so neither a comment nor a generation table
-decides: the provider does. AMD's own support list (`docs/upscalers.md`) is RX
-6000/7000/9000 and select Ryzen AI / Z2 parts.
+decides: the provider does. AMD's published support list is RX 6000/7000/9000 and select Ryzen AI / Z2
+parts.
 
 ## What it is given
 

@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "Just-in-time renderer targets and integrations for Bevy: AO techniques, ambient-only AO, temporal upscaling, and vendor SDKs."
 license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
 
 [dependencies]
 bevy = "0.20.1"

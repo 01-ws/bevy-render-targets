@@ -1,6 +1,7 @@
 # Working on this project
 
-Setup is in the [README](README.md#getting-started). The list of open work is
+Setup is in the [README](README.md#getting-started). Scope and design
+principles are in [docs/roadmap.md](docs/roadmap.md); the list of open work is
 [docs/remaining-work.md](docs/remaining-work.md); the demo's controls and
 environment variables are in [docs/bistro.md](docs/bistro.md).
 

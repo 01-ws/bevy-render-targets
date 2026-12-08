@@ -382,7 +382,7 @@ intensity 1.5, and the 1/40 blur sharpness read as metres.
 
 NVIDIA holds US 8,878,849 B2, "Horizon split ambient occlusion" (filed 2007,
 granted 2014, listed as active). Whether it covers this algorithm is a legal
-question that the project has not examined; it is flagged for the project owner
+question that the project has not examined; it is left as an open decision
 in [bistro.md](bistro.md) and [remaining-work.md](remaining-work.md). This
 document records the patent's existence and nothing more.
 

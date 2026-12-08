@@ -3,7 +3,10 @@ name = "bevy_render_launcher"
 version = "0.1.0"
 edition = "2024"
 description = "A small pre-launch menu for Bevy (wgpu) games: detect the GPUs and graphics APIs, let the player pick one, start the game on it."
-license = "MIT OR Apache-2.0"
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
 
 [[bin]]
 name = "launcher"

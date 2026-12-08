@@ -4,7 +4,7 @@ bevy_upscalers itself is MIT ([LICENSE](LICENSE)). What it contains or builds on
 
 ## bevy_framegen
 
-This crate is derived from bevy_framegen 0.1.1 by Nils van Lück
+This crate is a derivative work of bevy_framegen 0.1.1 by Nils van Lück
 (<https://crates.io/crates/bevy_framegen>), MIT. Its licence text and copyright
 notice are [LICENSE](LICENSE).
 
@@ -68,7 +68,7 @@ THE SOFTWARE.
 ## NVIDIA DLSS SDK
 
 Not part of this crate. The `dlss` feature links NVIDIA's DLSS SDK, and `auto-install` downloads it,
-under the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt), which you
-accept by using it. Games that ship it have to follow that licence's terms. `src/dlss/ffi.rs` and
+under the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt), which
+applies when it is used. A game that ships it follows those terms. `src/dlss/ffi.rs` and
 `src/dlss/params.rs` declare the parts of its interface that are used; they contain no code of
 NVIDIA's.

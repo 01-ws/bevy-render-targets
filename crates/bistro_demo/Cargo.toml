@@ -2,8 +2,11 @@
 name = "bistro_demo"
 version = "0.1.0"
 edition = "2024"
-description = "Bistro validation scene for bevy-render-targets: CORTAO/VBAO and FSR/DLSS."
-license = "MIT OR Apache-2.0"
+description = "Bistro validation scene for bevy-render-targets: every AO, upscaling and lighting target in one build."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
 
 [dependencies]
 bevy = { version = "0.20.1", features = [

@@ -18,7 +18,7 @@ The first version of this crate. It is derived from `bevy_framegen` 0.1.1.
 - `FrameGeneration`: generated frames between the rendered ones with AMD FSR 3.1 or NVIDIA DLSS Frame
   Generation (multi frame generation included), presented evenly spaced by a thread of its own,
   without moving the user interface.
-- `FrameGenSupport` says what runs on this machine, `FrameGenerationStats` what was presented.
+- `FrameGenSupport` says what runs on the device, `FrameGenerationStats` what was presented.
 - FSR 1 on every backend: EASU and RCAS behind a small TAA pass.
 - FSR 4 on DirectX 12, through AMD's signed runtime.
 - XeSS on DirectX 12 and Vulkan, through Intel's signed runtime.

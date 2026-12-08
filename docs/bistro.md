@@ -5,7 +5,8 @@ Bistro** exterior, using the qian-o glTF 2.0 + KTX2 conversion.
 
 ## One bundle, vendor-neutral by default
 
-`bistro_demo`'s default features are `upscaling` + `dxc` + `fsr4` + `xess`, so
+`bistro_demo`'s default features are `upscaling` + `dxc` + `fsr4` + `xess` +
+`solari`, so
 an AMD or Intel checkout gets FSR 3.1/4 and XeSS on DX12, and FSR 3.1 on
 Vulkan, without downloading the NVIDIA SDK. The vendor DLLs are optional at
 runtime, are not in the repository (`vendor/README.md` says how to get
@@ -195,8 +196,8 @@ the Iris Xe (Vulkan), and a still view on the A18 Pro (Metal).
 
 Patent note: NVIDIA holds US 8,878,849 B2, 'Horizon split ambient occlusion'
 (filed 2007, granted 2014, listed as active). Whether it covers this
-algorithm is a legal question that has not been looked at; it is flagged for
-the project owner.
+algorithm is a legal question that has not been looked at; it is left as
+an open decision.
 
 ## Camera modes and static cameras
 
@@ -1096,7 +1097,7 @@ removed. The two inside are at eye height for the scene (it is built about
   (above). Vulkan is 22.6 FPS there and still the launcher's default.
 - **XeSS on the Iris Xe needs Intel's own driver bound to the GPU.** The
   ASUS driver 31.0.101.3962 returns `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`.
-  Installing Intel's driver is not enough on this laptop: the ASUS driver
+  Installing Intel's driver is not enough on the validation laptop: the ASUS driver
   matches the GPU's full hardware id, so Windows ranks it higher and Windows
   Update put it back about a minute after Intel's installer finished
   (2026-12-04, `setupapi.dev.log`: two "Install Windows Update driver"

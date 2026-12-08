@@ -41,8 +41,8 @@ of the set, and the technique a settings menu offers by name.
 
 The version is worth stating precisely, because three numbers appear in the
 docs. What is compiled here is the FidelityFX SDK **1.1.4** shader set, which
-the vendor matrix lists as FSR **3.1.4**; [`upscalers.md`](upscalers.md)
-recommends FSR **3.1.6** as the current release to ship against. The API and
+the vendor matrix lists as FSR **3.1.4**; AMD's current 3.1 release is
+**3.1.6**, which keeps the same API and pass structure. The API and
 the pass structure did not change between them, but nothing in this crate has
 been diffed against 3.1.6.
 
@@ -607,7 +607,7 @@ like-for-like rows).
 
 ## See also
 
-- [`upscalers.md`](upscalers.md): which upscaler to use, and the vendor SDK paths
+- [`upscalers.md`](upscalers.md): which upscaler to use and what it needs
 - [`support_matrix.md`](support_matrix.md): the platform grid and the Intel DX12 gate
 - [`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md): every number quoted here, with its raw data path
 - [`../patches/README.md`](../patches/README.md): the wgpu-hal and bevy_render patches frame generation needs

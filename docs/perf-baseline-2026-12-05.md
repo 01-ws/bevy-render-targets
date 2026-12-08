@@ -4,7 +4,7 @@ All numbers come from `scripts/bench_matrix.ps1 -GpuTimings`. The run
 settings were:
 
 - Bistro exterior + interior, camera 1, borderless fullscreen 1920x1200 on
-  the laptop panel.
+  the built-in panel.
 - 8 s warm-up, then 10 s measured.
 - One fresh process per cell.
 - Quality preset for every upscaler.
@@ -781,11 +781,11 @@ Raw data:
 - `matrix-intel-spans\bench.jsonl` (Intel AO and FSR spans)
 - `matrix-nv-amd\bench.jsonl`
 
-## Why upscalers barely move the frame rate on this laptop
+## Why upscalers barely move the frame rate on the validation laptop
 
 Every upscaler that runs cuts the main pass roughly in half on every GPU,
 and its output matches native (XeSS verified visually on NVIDIA DX12).
-Frame rate still barely moves, because on this machine the frame is not
+Frame rate still barely moves, because on the validation machines the frame is not
 bound by GPU rendering work. The bench's `cpu_phases` show where the time
 goes:
 
@@ -820,7 +820,7 @@ What the phases show:
 - **Iris Xe Vulkan** is genuinely GPU-bound: the 3D engine is at ~100%.
   There, FSR 3.1's own 12.5 ms equals what it saves, so it breaks even.
 
-**Use Vulkan** on every GPU in this machine (as measured before the DX12 fix below; after it, AMD DX12 is within 7% of Vulkan). Expect upscaler FPS gains only
+**Use Vulkan** on every GPU in the validation machines (as measured before the DX12 fix below; after it, AMD DX12 is within 7% of Vulkan). Expect upscaler FPS gains only
 where rendering is the bottleneck: an external monitor on the XG Mobile, a
 higher resolution, or heavier AO and lighting.
 

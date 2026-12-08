@@ -5,18 +5,11 @@ integrations. The rule is simple: a target is listed as **implemented** only
 when it renders and is selectable in the demo; a target that needs porting or a
 vendor runtime is marked **candidate** or **blocked**, not stubbed.
 
-Status as of December 2026, Bevy 0.20.1 / wgpu 30. CACAO is now implemented
-as a WGSL target and smoke-tested on AMD, Intel, and NVIDIA DX12. HBAO (the
-algorithm published in 2008) was added on 2026-12-06 and has run on all four
-validation GPUs. FSR 4 and XeSS
-native DX12 paths are wired in this workspace's `bevy_upscalers`. FSR 4 is
-refused where AMD's runtime offers only 3.1.6, as on Intel; the RDNA 2
-RX 6850M XT reported a 4.1.2 provider.
-
-> **Workspace handoff:** the project is moving to Intel Xe + AMD GPUs. The
-> targets below that were validated on the RTX 4090 stay listed as historical
-> results. The new-workspace integration and validation plan is in
-> [`remaining-work.md`](remaining-work.md).
+Status as of December 2026, Bevy 0.20.1 / wgpu 30. CACAO is implemented as a
+WGSL target and smoke-tested on AMD, Intel and NVIDIA DX12. HBAO has run on all
+four validation GPUs. FSR 4 and XeSS native DX12 paths are wired in
+`bevy_upscalers`. FSR 4 is refused where AMD's runtime offers only 3.1.6, as on
+Intel; the RDNA 2 RX 6850M XT reported a 4.1.2 provider.
 
 ## AO targets
 
@@ -27,11 +20,11 @@ RX 6850M XT reported a 4.1.2 provider.
 | **Off** | n/a | Implemented | A/B reference. |
 | **GTAO** | three.js `GTAOShader` via `gtao-pass-wgpu` 0.1.1 (MIT) | Candidate | Raw wgpu render pass, not a Bevy plugin. Needs an adapter for Bevy's reverse-Z prepass depth and the ambient-only AO bridge. |
 | **XeGTAO** | Intel XeGTAO (MIT) | Candidate | No Bevy 0.20 crate exists; requires a WGSL/render-graph port. |
-| **CACAO** | AMD FidelityFX CACAO (MIT) | Implemented (WGSL port) | Adaptive horizon slices, depth/normal denoise, full or half resolution with joint-bilateral upsample. Selectable as `AoTechnique::Cacao`; uses the ambient bridge. Pending validation on AMD and Intel. |
+| **CACAO** | AMD FidelityFX CACAO (MIT) | Implemented (WGSL port) | Adaptive horizon slices, depth/normal denoise, full or half resolution with joint-bilateral upsample. Selectable as `AoTechnique::Cacao`; uses the ambient bridge. Smoke-tested on AMD, Intel and NVIDIA DX12. |
 | **HBAO** | Horizon-based AO as published (Bavoil, Sainz, Dimitrov 2008); written here, with NVIDIA's `nvpro-samples/gl_ssao` (Apache-2.0) as the public reference sample | Implemented (WGSL) | Selectable as `AoTechnique::Hbao`, `BISTRO_AO=hbao`, lock name `hbao`; uses the ambient bridge. 4 to 8 screen directions of 4 or 8 steps by quality preset (8 of 4 by default), normal rebuilt from depth, depth-aware blur in two passes, full or half resolution with a depth-aware upsample. Controls: radius, intensity, quality, resolution. 0.46 ms at half resolution and 0.88 ms at full on the RX 6850M XT (Vulkan, 1600x900, Bistro Courtyard camera), where CACAO at half resolution took 0.68 ms. Also run on DX12 (RX 6850M XT), on the RTX 3050 Ti and the Iris Xe (Vulkan) and on the A18 Pro (Metal). HBAO+ is a separate, planned target (row below). A patent note is in `docs/bistro.md` ("HBAO"). |
 | **ASSAO** | Intel ASSAO (MIT) | Candidate | Older, superseded by XeGTAO; kept as an optional comparison target. |
 | **RTAO** | Hardware ray queries / Bevy Solari | Candidate | Separate hardware-RT path, not screen-space. `bevy_solari` 0.20.1 provides ray-traced lighting/GI, not a drop-in AO component. |
-| **HBAO+** | NVIDIA GameWorks | Approved 2026-12-06, not built | A binary library with DX11 and DX12 entry points (no Vulkan, no Metal). To be a DX12-only opt-in target, built and tested on the RTX 4090 workstation together with DLSS 5; licence and notices are signed off. Plan: `remaining-work.md`, "Platform work". |
+| **HBAO+** | NVIDIA GameWorks | Not built | A binary library with DX11 and DX12 entry points (no Vulkan, no Metal), planned as a DX12-only opt-in; licence and notices are cleared. Plan: `remaining-work.md`, "Platform work". |
 | **VXAO / DFAO** | Voxel/distance-field AO | Out of scope | Requires extra scene data. |
 | **SSGI** | n/a | Not AO | Separate global-illumination feature. |
 
@@ -88,16 +81,16 @@ clouds are one material on one mesh, so they need no render-graph code.
 | --- | --- | --- | --- |
 | **FSR 3.1** | `bevy_upscalers` / `sp-fidelity` | Implemented | Vulkan + DX12 (static DXC). |
 | **FSR 3.1 Frame Generation** | `bevy_upscalers` | Implemented | x2. |
-| **DLSS Super Resolution** | `bevy_upscalers` + DLSS SDK 310.9.16 | Implemented | Vulkan + DX12, RTX 40 validated. |
-| **DLSS Frame Generation** | Same | Implemented | x2. |
+| **DLSS Super Resolution** | `bevy_upscalers` + DLSS SDK 310.9.16 | Implemented and validated | Vulkan and DX12, on RTX 4090 and RTX 3050 Ti. |
+| **DLSS Frame Generation** | Same | Implemented | x2 measured; up to x4 wired. |
 | **TAA** | Bevy | Implemented | Fallback denoiser when no upscaler is active. |
-| **FSR 4.1.2** | AMD FSR SDK 2.4 + `fsr-sdk` | Implemented and validated (DX12) | Native signed-DLL path; validated on RX 6850M XT (RDNA 2), falls back to FSR 3.1.6 on Intel. Vulkan is not wired yet. |
-| **XeSS 3.0.2** | Intel XeSS SDK 3.0.2 | Implemented (DX12, validation pending) | Native `libxess.dll` FFI; XMX on Arc, DP4a elsewhere. Vulkan is not wired yet. |
+| **FSR 4.1.2** | AMD FSR SDK 2.4 + `fsr-sdk` | Implemented and validated (DX12) | Native signed-DLL path; validated on the RX 6850M XT (RDNA 2). Reported unavailable where AMD's runtime offers only a 3.1.6 provider, as on Intel; no stand-in is run under the FSR 4 name. Vulkan is not wired yet. |
+| **XeSS 3.0.2** | Intel XeSS SDK 3.0.2 | Implemented and validated (DX12 and Vulkan on Windows) | Native `libxess.dll` FFI; XMX on Arc, DP4a elsewhere. Intel driver 32.x or later. |
 | **MetalFX** | `bevy_upscalers` (`metalfx.rs`) | Implemented | Apple's temporal scaler; validated on an A18 Pro. |
 | **DLSS Ray Reconstruction** | `bevy_upscalers` + NGX feature 13 | Implemented | Solari's denoiser on NVIDIA (`SolariDenoiser::DlssRayReconstruction`); run on the RTX 3050 Ti. |
 | **MetalFX Denoiser** | `bevy_upscalers` (`metalfx.rs`, `MTLFXTemporalDenoisedScaler`) | Implemented 2026-12-06 | Solari's denoiser and upscaler on Apple, macOS 26 or later (`SolariDenoiser::MetalFxDenoiser`); run on the A18 Pro. |
 | **SVGF** | `bevy_render_targets` (`solari_svgf.wgsl`) | Implemented | Solari's denoiser wherever Solari runs. `solari-denoising.md`. |
-| **DLSS MFG** | Streamline / DLSS | Candidate | Not wired in this integration. |
+| **DLSS MFG** | `bevy_upscalers` | Implemented | Wired through NGX's count and index parameters; up to x4, x2 measured. |
 
 ## Integration policy
 
@@ -112,6 +105,6 @@ clouds are one material on one mesh, so they need no render-graph code.
 - A selector lists what can run on the machine it is on and what the
   application has not locked (`RenderTargetPolicy`), as game settings do.
 - Validate each target on the Bistro scene at the same camera and exposure.
-- Record the target's license and required runtime files in
+- Record the target's licence and required runtime files in
   [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) and
   [`shipping.md`](shipping.md).

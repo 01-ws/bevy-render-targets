@@ -3,7 +3,10 @@ name = "bistro_texprep"
 version = "0.1.0"
 edition = "2024"
 description = "Offline Bistro texture prep: adds full mip chains to the single-level UASTC KTX2 textures."
-license = "MIT OR Apache-2.0"
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
 publish = false
 
 [dependencies]

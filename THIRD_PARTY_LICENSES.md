@@ -59,22 +59,35 @@ wgpu: <https://github.com/gfx-rs/wgpu>
 
 ## `bevy_upscalers` and `bevy_framegen`
 
-`crates/bevy_upscalers` is derived from `bevy_framegen` 0.1.1 by Nils van Lück
-(vanlueckn), MIT licensed, published on crates.io
-(<https://crates.io/crates/bevy_framegen>). The crate was renamed here. Its
-[`LICENSE`](crates/bevy_upscalers/LICENSE) keeps the original copyright notice.
+`crates/bevy_upscalers` is a derivative work of `bevy_framegen` 0.1.1 by Nils
+van Lück (vanlueckn), published on crates.io
+(<https://crates.io/crates/bevy_framegen>) under the MIT licence. It is not a
+clean-room implementation: most of its source began as that crate, and the
+original copyright and permission notice must travel with it. The crate was
+renamed here. Its [`LICENSE`](crates/bevy_upscalers/LICENSE) keeps the original
+copyright line and adds this project's.
 
-Compared by code line on 2026-12-08: 99% of `bevy_framegen` 0.1.1 is still in
-the crate, and it makes up about 73% of the crate.
+Measured on 2026-12-08 by comparing non-comment `.rs` and `.wgsl` source lines:
+99.0% of `bevy_framegen` 0.1.1's lines are present in the crate, and they make
+up 73.6% of the crate's lines. The comparison is a line-multiset match after
+trimming whitespace, not a diff of file history.
 
-- From `bevy_framegen`: the upscaling and frame generation pipeline, the
-  DLSS (NGX) binding, the FSR 3.1 path with its copy of the `sp-fidelity-wgpu`
-  backend, the presenter, the tests and the example.
-- Added in this workspace: FSR 1 (`fsr1.rs`, `fsr1.wgsl`), FSR 4 (`fsr4.rs`),
-  XeSS (`xess.rs`, `xess/vulkan.rs`), MetalFX (`metalfx.rs`), Ray
-  Reconstruction (`ray_reconstruction.rs`), the DX12 command lists for the
-  native SDKs (`native.rs`), and changes in `lib.rs`, `upscaling.rs`,
-  `technique.rs`, the DLSS modules and the presenter.
+From `bevy_framegen`:
+
+- the upscaling and frame-generation pipeline,
+- the DLSS (NGX) binding,
+- the FSR 3.1 path, including its copy of the `sp-fidelity-wgpu` backend,
+- the presenter and its pacing thread,
+- the tests and the example.
+
+Added here:
+
+- FSR 1 (`fsr1.rs`, `fsr1.wgsl`), FSR 4 (`fsr4.rs`), XeSS (`xess.rs`,
+  `xess/vulkan.rs`), MetalFX (`metalfx.rs`), Ray Reconstruction
+  (`ray_reconstruction.rs`), and the DX12 command lists for the native SDKs
+  (`native.rs`);
+- changes across `lib.rs`, `upscaling.rs`, `technique.rs`, the DLSS modules and
+  the presenter.
 
 The crate's
 [`THIRD_PARTY_LICENSES.md`](crates/bevy_upscalers/THIRD_PARTY_LICENSES.md)
