@@ -628,9 +628,11 @@ fn cover_discs(
 }
 
 /// Gives the street's probes the cubemap, at the strength of the sky light.
-#[allow(clippy::type_complexity)]
+/// The Debug menu's "Street reflections" row takes it away again.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn light_probes(
     mut commands: Commands,
+    debug: Option<Res<crate::display::DebugView>>,
     state: Res<Capture>,
     images: Res<CaptureImages>,
     views: Query<&EnvironmentMapLight, MainView>,
@@ -697,7 +699,15 @@ fn light_probes(
     // The probes get the light once the first cubemap is whole: half a
     // cubemap would be a street lit from three sides.
     let whole = state.taken > 1 || (state.taken == 1 && state.filter == 0);
-    let Some(filtered) = filtered.filter(|_| whole) else {
+    let shown = debug.is_none_or(|debug| debug.street_reflections);
+    let Some(filtered) = filtered.filter(|_| whole && shown) else {
+        if !shown {
+            for (probe, light) in &probes {
+                if light.is_some() {
+                    commands.entity(probe).remove::<EnvironmentMapLight>();
+                }
+            }
+        }
         return;
     };
     for (probe, light) in &mut probes {

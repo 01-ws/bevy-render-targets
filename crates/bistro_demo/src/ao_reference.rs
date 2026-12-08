@@ -10,7 +10,7 @@
 //!
 //! The result builds up while the camera stands still and the scene is
 //! complete; a few hundred frames give a clean picture. This is a measuring
-//! tool, not a technique to play with: it is not in the settings panel.
+//! tool, not a technique to play with: it is not in the menus.
 
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},

@@ -91,7 +91,7 @@ impl Cli {
         self.height.unwrap_or(900)
     }
 
-    // Runtime-adjustable defaults below are env-only. The settings panel is
+    // Runtime-adjustable defaults below are env-only. The menus are
     // the normal way to change them; these exist for scripted launches.
 
     pub fn ao(&self) -> AoTechnique {
@@ -243,7 +243,7 @@ impl Cli {
              -h, --help\n\
              \n\
              AO, upscaler, quality, frame generation, lighting, camera and path\n\
-             are changed live in the settings panel. Use BISTRO_* environment\n\
+             are changed live in the menus. Use BISTRO_* environment\n\
              variables only for scripted startup overrides.\n"
         );
     }

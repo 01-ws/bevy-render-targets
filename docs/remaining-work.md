@@ -35,7 +35,6 @@ testing on 2026-12-06.
 | Parallax and tessellation | The asset has no height or displacement maps (base colour, normal, specular and emissive only), and Bevy has no tessellation stage. Bevy's parallax mapping needs a depth map per material; none can be made from what the scene ships without inventing it. |
 | Upscaler flicker on foliage | Most of what the upscalers showed was the street cubemap's hot spots (fixed 2026-12-07, `bistro.md`, "What the street reflects"). What remains is on the distant tree. Still, at 4K in the Archway view (RTX 4090), the mean temporal deviation is 0.29 for native TAA, 0.42 for DLSS, 0.44 for FSR 3.1, 0.81 for XeSS and 0.84 for FSR 1 (0.39, 0.61, 0.86, 1.35 and 1.85 before; 0-255 luminance). It sits on alpha-tested leaves. A less negative mip bias changed little. On the green door behind the tree: 0.23 TAA, 0.31 DLSS, 0.42 XeSS, 0.57 FSR 3.1, 0.66 FSR 1 (0.54, 0.76, 1.64, 1.54 and 2.49 before the cubemap fix), left on the thin bright edges of the jambs and the sill. |
 | Foliage translucency | Off by default and not part of the benchmark or the reference scene. With it on (diffuse transmission 0.6 on leaves, plants and curtains), the leaves' brightness depends on the light behind them and does not hold steady across the AO techniques and lighting conditions, so it cannot be tuned against them. Needs its own tuning pass before it can return to the default scene. |
-| VSync while playing | No VSync row in the panel. Since 2026-12-07 the demo presents with strict vsync on every API (a late frame waits for the next refresh and does not tear; `BISTRO_PRESENT=relaxed` is the earlier handling). The benchmark presents without vsync on every API. |
 | Mirrors | No primary surface replacement for DLSS Ray Reconstruction or the MetalFX denoiser. |
 | Upstream limits | No Solari on DX12 (wgpu lacks `BUFFER_BINDING_ARRAY` there). No leaf shadows under Solari (no alpha test for rays); `masked_block_rays` is the solid-card alternative. |
 | Iris Xe DX12 | 21.1 FPS against 22.6 on Vulkan after the 2026-12-05 fixes. The difference is GPU time: opaque pass 19.4 ms on DX12 against 16.7 on Vulkan, prepass 6.6 against 5.8. Vulkan remains the launcher's default. |
@@ -117,7 +116,7 @@ Scope, once an SDK exists:
   (albedo, normals, roughness) that Ray Reconstruction takes; anything further
   belongs in `crates/bevy_upscalers/src/inputs.rs`.
 - Availability from the runtime, never from a GPU name. A new name in
-  `RenderTarget::LOCKABLE` (`dlss5`) and a row in the panel where the runtime
+  `RenderTarget::LOCKABLE` (`dlss5`) and a row in the menus where the runtime
   reports support.
 - Acceptance: tests, package, default benchmark with it on and off, screenshots
   at the Bookshop and Courtyard cameras by day and night, and a row in the
@@ -195,8 +194,8 @@ Expected behaviour:
 | Solari | Runs if RADV exposes ray queries and the binding-array features on this GPU; otherwise no Lighting row. Watch memory with 16 GB shared. |
 | Release | No scripts in a release, as on the other platforms. |
 
-Acceptance: build and tests, a manual run of the demo to confirm the panel
-lists what is expected, the default benchmark, the package, then Solari and its
+Acceptance: build and tests, a manual run of the demo to confirm the menus
+list what is expected, the default benchmark, the package, then Solari and its
 denoiser if ray queries are present. One row each in the perf baseline matrix
 and `support_matrix.md`.
 
@@ -255,7 +254,7 @@ notes](https://bevy.org/news/bevy-0-20/), including passing mentions.
   `BEVY_RENDER_TARGETS_LOCK`, the launcher's `[env]` table and the demo's
   `--lock`.
 - **AO techniques**: CACAO port, HBAO port, the ambient-only bridge, the AO
-  settings panel, and the reference pass that leaves are counted in.
+  settings menus, and the reference pass that leaves are counted in.
 - **Bistro fidelity pass** (two rounds, 2026-12-06): lamp glass, translucency,
   glass transmission, dining-room reflection probes, auto exposure, metalness,
   contact shadows, string lights, bloom, window glass, and the second copy of
@@ -297,7 +296,7 @@ notes](https://bevy.org/news/bevy-0-20/), including passing mentions.
 | Packaging and licences | [`shipping.md`](shipping.md), `THIRD_PARTY_LICENSES.md` |
 
 **When a target counts as implemented.** It has a real implementation, is
-selectable in the settings panel, falls back in a defined way where it cannot
+selectable in the settings menus, falls back in a defined way where it cannot
 run, has run on the hardware it is for on the documented graphics APIs, has its
 licence and runtime files in `THIRD_PARTY_LICENSES.md` and `shipping.md`, and
 has the GPU, driver, API and date of the run in the perf baseline matrix.

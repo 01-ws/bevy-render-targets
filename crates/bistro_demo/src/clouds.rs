@@ -37,7 +37,7 @@ use bevy::{
 };
 use bevy_render_targets::{RenderFeatures, UpscalerTechnique};
 
-use crate::{MoonLight, ScaleProfile, SunLight, env_parse};
+use crate::{MoonLight, ScaleProfile, SceneDetail, SunLight, env_parse};
 
 /// Cloud settings, changed from the panel.
 #[derive(Resource, Clone, Debug)]
@@ -81,7 +81,8 @@ impl Clouds {
         self.enabled && self.cover > 0.0 && self.shade
     }
 
-    /// (view steps, light steps) for a scene profile.
+    /// (view steps, light steps) at a cloud quality: [`SceneDetail::clouds_high`]
+    /// is the full profile.
     pub(crate) fn steps_for(&self, profile: ScaleProfile) -> (u32, u32) {
         let (view, light) = profile.pick((28, 4), (16, 3));
         (self.steps.unwrap_or(view), light)
@@ -269,7 +270,7 @@ fn spawn_dome(
 fn update_clouds(
     time: Res<Time>,
     mut clouds: ResMut<Clouds>,
-    profile: Option<Res<ScaleProfile>>,
+    detail: Option<Res<SceneDetail>>,
     sun: Query<(&DirectionalLight, &Transform), (With<SunLight>, Without<MoonLight>)>,
     moon: Query<(&DirectionalLight, &Transform), (With<MoonLight>, Without<SunLight>)>,
     cameras: Query<(Has<TemporalAntiAliasing>, Option<&RenderFeatures>), crate::MainView>,
@@ -322,7 +323,7 @@ fn update_clouds(
             )
         })
     });
-    let (steps, light_steps) = clouds.steps_for(profile.map_or(ScaleProfile::Full, |p| *p));
+    let (steps, light_steps) = clouds.steps_for(detail.map_or(ScaleProfile::Full, |detail| detail.cloud_profile()));
 
     material.uniform = CloudUniform {
         sun_direction: sun_direction.extend(if temporal { 1.0 } else { 0.0 }),

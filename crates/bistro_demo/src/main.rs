@@ -43,6 +43,7 @@ mod ao_reference;
 mod bench;
 mod cli;
 mod clouds;
+mod display;
 mod pause;
 mod settings;
 mod street_probe;
@@ -97,7 +98,7 @@ fn main() {
                 },
                 // Vsync, except in a benchmark (see `bench`); `BISTRO_PRESENT`
                 // fixes the mode for both.
-                present_mode: present_mode(),
+                present_mode: display::Presentation::from_env().mode(),
                 ..default()
             }),
             ..default()
@@ -120,6 +121,7 @@ fn main() {
             azimuth_deg: cli.sun_azimuth(),
             elevation_deg: cli.sun_elevation(),
         })
+        .add_plugins(display::DisplayPlugin)
         .add_plugins(SettingsPlugin)
         .add_plugins(pause::PausePlugin)
         .add_plugins(bench::BenchPlugin {
@@ -192,18 +194,20 @@ fn main() {
         .add_systems(
             Update,
             apply_perf
-                .run_if(resource_exists::<ScaleProfile>)
+                .run_if(resource_exists::<SceneDetail>)
                 .run_if(resource_exists::<PerfKnobs>),
         );
 
     app.run();
 }
 
-/// Scene-cost profile. `Igpu` is picked automatically on integrated GPUs
-/// (`BISTRO_PROFILE=full|igpu` overrides) and trades shadow and practical-light
-/// reach for frame time; every individual `BISTRO_*` knob still wins.
+/// The GPU's class: it picks the starting values of [`SceneDetail`].
+/// `Igpu` is picked automatically on integrated GPUs (`BISTRO_PROFILE=full|igpu`
+/// overrides). It is not a setting of its own: the Graphics menu changes each
+/// value it starts from.
 ///
-/// Measured on Iris Xe, Vulkan, 1920x1200: 16.3 -> 22.3 FPS.
+/// Measured on Iris Xe, Vulkan, 1920x1200: 16.3 -> 22.3 FPS with the
+/// integrated-GPU values.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScaleProfile {
     Full,
@@ -233,52 +237,108 @@ impl ScaleProfile {
             Self::Igpu => igpu,
         }
     }
+}
+
+/// Which lights cast contact shadows: Bevy's screen-space shadows, marched
+/// through the depth buffer toward the light, for gaps a shadow map is too
+/// coarse for.
+///
+/// Off by default. They darken the same crevices, contacts and leaves that
+/// ambient occlusion darkens, so with an AO technique on those places were
+/// darkened twice (Le Paris Club, 4K, CORTAO: 2.0% of pixels more than 20
+/// levels darker with the sun's on). The sun's cost 5% of the frame rate on
+/// the RX 6850M XT and 6% on the Iris Xe; the lamps' a third, for every lamp
+/// a pixel is lit by marches the depth buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContactShadowLights {
+    Off,
+    Sun,
+    SunAndLamps,
+}
+
+/// The scene's quality settings, one value for each thing they change (the
+/// Graphics menu). They start from the GPU's class ([`ScaleProfile`]) and the
+/// `BISTRO_*` switches. Until 2026-12-07 they were one "Scene detail" row,
+/// Full or Reduced, that changed all of them at once.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SceneDetail {
+    /// Sun shadows: High is a 2048 shadow map in 3 cascades to 100 m, Low a
+    /// 1024 map in 2 cascades to 60 m. `BISTRO_SHADOW_MAP_SIZE`,
+    /// `BISTRO_CASCADES` and `BISTRO_SHADOW_DISTANCE` set each part.
+    pub shadows_high: bool,
+    /// Which lights cast contact shadows. `BISTRO_CONTACT_SHADOWS=0|1|2`
+    /// starts with off, the sun's, or the lamps' too.
+    pub contact_shadows: ContactShadowLights,
+    /// The lamps' point lights reach their full range, or half of it.
+    /// `BISTRO_LIGHT_RANGE_SCALE` sets the share.
+    pub lamp_range_full: bool,
+    /// The clouds' ray steps: 28 view and 4 light steps, or 16 and 3.
+    /// `BISTRO_CLOUD_STEPS` sets the view steps.
+    pub clouds_high: bool,
+}
+
+impl SceneDetail {
+    fn for_profile(profile: ScaleProfile) -> Self {
+        Self {
+            shadows_high: profile == ScaleProfile::Full,
+            contact_shadows: match env_parse::<u32>("BISTRO_CONTACT_SHADOWS") {
+                Some(1) => ContactShadowLights::Sun,
+                Some(n) if n >= 2 => ContactShadowLights::SunAndLamps,
+                _ => ContactShadowLights::Off,
+            },
+            lamp_range_full: profile == ScaleProfile::Full,
+            clouds_high: profile == ScaleProfile::Full,
+        }
+    }
+
+    fn shadow_profile(self) -> ScaleProfile {
+        if self.shadows_high {
+            ScaleProfile::Full
+        } else {
+            ScaleProfile::Igpu
+        }
+    }
+
+    /// The cloud steps' profile ([`clouds::Clouds::steps_for`]).
+    pub(crate) fn cloud_profile(self) -> ScaleProfile {
+        if self.clouds_high {
+            ScaleProfile::Full
+        } else {
+            ScaleProfile::Igpu
+        }
+    }
 
     /// Sun shadow-map resolution; `BISTRO_SHADOW_MAP_SIZE` wins.
     fn shadow_map_size(self) -> usize {
-        env_parse("BISTRO_SHADOW_MAP_SIZE").unwrap_or(self.pick(2048, 1024))
+        env_parse("BISTRO_SHADOW_MAP_SIZE").unwrap_or(self.shadow_profile().pick(2048, 1024))
     }
 
     /// Sun cascades; `BISTRO_CASCADES` and `BISTRO_SHADOW_DISTANCE` win.
     fn cascades(self) -> bevy::light::CascadeShadowConfig {
+        let profile = self.shadow_profile();
         CascadeShadowConfigBuilder {
-            num_cascades: env_parse("BISTRO_CASCADES").unwrap_or(self.pick(3, 2)),
+            num_cascades: env_parse("BISTRO_CASCADES").unwrap_or(profile.pick(3, 2)),
             minimum_distance: 0.05,
-            maximum_distance: env_parse("BISTRO_SHADOW_DISTANCE").unwrap_or(self.pick(100.0, 60.0)),
+            maximum_distance: env_parse("BISTRO_SHADOW_DISTANCE")
+                .unwrap_or(profile.pick(100.0, 60.0)),
             first_cascade_far_bound: 10.0,
             ..default()
         }
         .build()
     }
 
-    /// Contact shadows, Bevy's screen-space shadows for what a shadow map is
-    /// too coarse for: 0 none, 1 the sun's, 2 the lamps' too;
-    /// `BISTRO_CONTACT_SHADOWS` wins. The sun's cost 5% of the frame rate on
-    /// the RX 6850M XT and 6% on the Iris Xe, so the integrated-GPU profile
-    /// has none. The lamps' cost a third of the frame rate, for every lamp a
-    /// pixel is lit by marches the depth buffer.
-    fn contact_shadows(self) -> u32 {
-        env_parse("BISTRO_CONTACT_SHADOWS").unwrap_or(self.pick(1, 0))
+    fn sun_contact_shadows(self) -> bool {
+        self.contact_shadows != ContactShadowLights::Off
+    }
+
+    fn lamp_contact_shadows(self) -> bool {
+        self.contact_shadows == ContactShadowLights::SunAndLamps
     }
 
     /// Practical-light reach; `BISTRO_LIGHT_RANGE_SCALE` wins.
     fn light_range_scale(self) -> f32 {
-        env_parse::<f32>("BISTRO_LIGHT_RANGE_SCALE").unwrap_or(self.pick(1.0, 0.5))
-    }
-}
-
-/// How frames reach the display. `BISTRO_PRESENT=vsync` (the default) is
-/// strict vsync: a frame that misses a refresh waits for the next one.
-/// `relaxed` shows a late frame at once, and on Vulkan that tears whenever a
-/// frame takes longer than a refresh (above 8.3 ms on a 120 Hz panel).
-/// `immediate` is no vsync; `mailbox` replaces a waiting frame with a newer one.
-pub(crate) fn present_mode() -> bevy::window::PresentMode {
-    use bevy::window::PresentMode;
-    match std::env::var("BISTRO_PRESENT").as_deref() {
-        Ok("immediate") => PresentMode::AutoNoVsync,
-        Ok("mailbox") => PresentMode::Mailbox,
-        Ok("relaxed") => PresentMode::FifoRelaxed,
-        _ => PresentMode::Fifo,
+        env_parse::<f32>("BISTRO_LIGHT_RANGE_SCALE")
+            .unwrap_or(if self.lamp_range_full { 1.0 } else { 0.5 })
     }
 }
 
@@ -299,7 +359,7 @@ fn direct_drawing(adapter: Option<&bevy::render::renderer::RenderAdapterInfo>) -
     adapter.is_some_and(|info| info.vendor == INTEL && format!("{:?}", info.backend) == "Dx12")
 }
 
-/// Scene costs the settings panel switches at run time, on top of [`ScaleProfile`].
+/// Scene costs the menus switch at run time, on top of [`SceneDetail`].
 #[derive(Resource, Clone, Copy, Debug)]
 pub(crate) struct PerfKnobs {
     /// Sun shadow maps (`BISTRO_SUN_SHADOWS=0` starts with them off).
@@ -550,7 +610,7 @@ fn stage_translucency(
     }
 }
 
-/// A point light placed at a lamp, with the range it has at full profile.
+/// A point light placed at a lamp, with the range it has at full lamp range.
 #[derive(Component)]
 pub(crate) struct PracticalLight {
     base_range: f32,
@@ -655,11 +715,11 @@ fn lamp_order(position: Vec3) -> f32 {
     hash.fract().abs()
 }
 
-/// Applies the profile and the panel's knobs when either changes, so the
-/// panel can switch them without a restart.
+/// Applies the scene's detail and the panel's knobs when either changes, so
+/// the menus can switch them without a restart.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply_perf(
-    profile: Res<ScaleProfile>,
+    detail: Res<SceneDetail>,
     knobs: Res<PerfKnobs>,
     capabilities: Res<RendererCapabilities>,
     cameras: Query<&RenderFeatures, crate::MainView>,
@@ -674,11 +734,11 @@ fn apply_perf(
         features.lighting == LightingTechnique::Solari
             && capabilities.supports_lighting(LightingTechnique::Solari)
     });
-    if !(profile.is_changed() || knobs.is_changed() || solari != *raytraced) {
+    if !(detail.is_changed() || knobs.is_changed() || solari != *raytraced) {
         return;
     }
     *raytraced = solari;
-    let size = profile.shadow_map_size();
+    let size = detail.shadow_map_size();
     if shadow_map.size != size {
         shadow_map.size = size;
     }
@@ -688,18 +748,22 @@ fn apply_perf(
             sun.shadow_maps_enabled = shadow_maps;
         }
         // The sun's contact shadows go with its shadow maps.
-        let contact = shadow_maps && profile.contact_shadows() >= 1;
+        let contact = shadow_maps && detail.sun_contact_shadows();
         if sun.contact_shadows_enabled != contact {
             sun.contact_shadows_enabled = contact;
         }
-        *cascades = profile.cascades();
+        *cascades = detail.cascades();
     }
     // `stage_lamps` shows and hides the lights.
-    let scale = profile.light_range_scale();
+    let scale = detail.light_range_scale();
+    let lamp_contact = detail.lamp_contact_shadows() && !solari;
     for (practical, mut light) in &mut lights {
         light.range = practical.base_range * scale;
+        if light.contact_shadows_enabled != lamp_contact {
+            light.contact_shadows_enabled = lamp_contact;
+        }
     }
-    info!("Scene profile {:?}, {knobs:?}", *profile);
+    info!("Scene detail {:?}, {knobs:?}", *detail);
 }
 
 /// Whether `StandardMaterial` is bindless on this device. Without it every
@@ -733,10 +797,12 @@ fn setup(
 ) {
     let profile = ScaleProfile::detect(adapter.as_deref());
     info!("Scene profile: {profile:?} (BISTRO_PROFILE=full|igpu overrides)");
+    let detail = SceneDetail::for_profile(profile);
     commands.insert_resource(profile);
+    commands.insert_resource(detail);
     commands.insert_resource(PerfKnobs::from_env());
     commands.insert_resource(bevy::light::DirectionalLightShadowMap {
-        size: profile.shadow_map_size(),
+        size: detail.shadow_map_size(),
     });
 
     let use_atmosphere = std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none();
@@ -914,8 +980,8 @@ fn setup(
             .insert(bevy::render::view::NoIndirectDrawing);
     }
 
-    // The lights say which of them have contact shadows (the profile's
-    // choice, which the panel can change); the camera only allows them.
+    // The lights say which of them have contact shadows (`SceneDetail`,
+    // which the Graphics menu changes); the camera only allows them.
     if env_parse::<u32>("BISTRO_CONTACT_SHADOWS") != Some(0) {
         commands
             .entity(camera)
@@ -979,12 +1045,12 @@ fn setup(
                     shadow_maps_enabled: env_parse::<u32>("BISTRO_SUN_SHADOWS") != Some(0),
                     shadow_depth_bias: 0.1,
                     shadow_normal_bias: 0.2,
-                    contact_shadows_enabled: profile.contact_shadows() >= 1,
+                    contact_shadows_enabled: detail.sun_contact_shadows(),
                     ..default()
                 },
                 sun_transform(lighting.azimuth_deg, lighting.elevation_deg),
                 SunDisk::EARTH,
-                profile.cascades(),
+                detail.cascades(),
             ))
             .id();
         // Shadow cascades get the same two-phase occlusion culling.
@@ -1028,7 +1094,7 @@ pub(crate) struct MoonLight;
 struct FakeGiRoot;
 
 #[derive(Component)]
-struct StatsRoot;
+pub(crate) struct StatsRoot;
 
 #[derive(Component)]
 struct StatsText;
@@ -1040,13 +1106,13 @@ struct ModeText;
 /// `BISTRO_CAMERA_LOOK_AT`, `BISTRO_SUN_AZIMUTH` and `BISTRO_SUN_ELEVATION`
 /// take: a screenshot carries what it takes to stand in the same place.
 #[derive(Component)]
-struct PlaceText;
+pub(crate) struct PlaceText;
 
 #[derive(Component)]
 struct FrameBar;
 
 #[derive(Resource, Default)]
-struct DisplayState {
+pub(crate) struct DisplayState {
     windowed_size: Option<Vec2>,
     windowed_position: Option<IVec2>,
 }
@@ -1559,8 +1625,8 @@ fn controls(
     mut free_cameras: Query<&mut FreeCameraState, crate::MainView>,
     paused: Res<pause::Paused>,
     mut commands: Commands,
-    mut stats_ui: Query<&mut Visibility, (With<StatsRoot>, Without<SettingsRoot>)>,
-    mut settings_ui: Query<&mut Visibility, (With<SettingsRoot>, Without<StatsRoot>)>,
+    mut settings_ui: Query<&mut Visibility, With<SettingsRoot>>,
+    mut debug: ResMut<display::DebugView>,
     mut day_night: ResMut<DayNight>,
 ) {
     // The Esc menu (pause.rs) owns Esc; shortcuts wait while it is open.
@@ -1571,6 +1637,7 @@ fn controls(
     if keys.just_pressed(KeyCode::KeyN) {
         day_night.request = Some(SkyRequest::Swap);
     }
+    // H: the menu bar.
     if keys.just_pressed(KeyCode::KeyH)
         && let Ok(mut visibility) = settings_ui.single_mut()
     {
@@ -1579,13 +1646,9 @@ fn controls(
             _ => Visibility::Hidden,
         };
     }
-    if keys.just_pressed(KeyCode::F1)
-        && let Ok(mut visibility) = stats_ui.single_mut()
-    {
-        *visibility = match *visibility {
-            Visibility::Hidden => Visibility::Visible,
-            _ => Visibility::Hidden,
-        };
+    // F1: the performance overlay, as the Debug menu's row.
+    if keys.just_pressed(KeyCode::F1) {
+        debug.stats = !debug.stats;
     }
 
     let alt_pressed = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
@@ -1777,24 +1840,37 @@ fn toggle_fullscreen(
     let Ok(mut window) = windows.single_mut() else {
         return;
     };
+    let fullscreen = is_fullscreen(&window);
+    set_fullscreen(&mut window, &mut display, !fullscreen);
+}
 
-    match window.mode {
-        WindowMode::BorderlessFullscreen(_) | WindowMode::Fullscreen(..) => {
-            window.mode = WindowMode::Windowed;
-            if let Some(size) = display.windowed_size {
-                window.resolution.set(size.x, size.y);
-            }
-            if let Some(position) = display.windowed_position {
-                window.position = WindowPosition::At(position);
-            }
+pub(crate) fn is_fullscreen(window: &Window) -> bool {
+    matches!(
+        window.mode,
+        WindowMode::BorderlessFullscreen(_) | WindowMode::Fullscreen(..)
+    )
+}
+
+/// Borderless fullscreen on the window's monitor, or back to the window's
+/// size and place before it (`Alt+Enter`, the Display menu).
+pub(crate) fn set_fullscreen(window: &mut Window, display: &mut DisplayState, on: bool) {
+    if is_fullscreen(window) == on {
+        return;
+    }
+    if on {
+        display.windowed_size = Some(window.resolution.size());
+        display.windowed_position = match window.position {
+            WindowPosition::At(position) => Some(position),
+            _ => None,
+        };
+        window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+    } else {
+        window.mode = WindowMode::Windowed;
+        if let Some(size) = display.windowed_size {
+            window.resolution.set(size.x, size.y);
         }
-        _ => {
-            display.windowed_size = Some(window.resolution.size());
-            display.windowed_position = match window.position {
-                WindowPosition::At(position) => Some(position),
-                _ => None,
-            };
-            window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+        if let Some(position) = display.windowed_position {
+            window.position = WindowPosition::At(position);
         }
     }
 }
@@ -1971,17 +2047,17 @@ fn add_pending_scene_lights(
     mut roots: Query<(Entity, &mut SceneLightsPending)>,
     children: Query<&Children>,
     lamps: Query<(&GlobalTransform, Option<&Aabb>, Option<&GltfMaterialName>)>,
-    profile: Option<Res<ScaleProfile>>,
+    detail: Option<Res<SceneDetail>>,
     knobs: Option<Res<PerfKnobs>>,
 ) {
-    let profile = profile.map_or(ScaleProfile::Full, |profile| *profile);
+    let detail = detail.map_or(SceneDetail::for_profile(ScaleProfile::Full), |detail| *detail);
     let shown = if knobs.is_none_or(|knobs| knobs.practical_lights) {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
     let skip_lights = std::env::var_os("BISTRO_NO_PRACTICAL_LIGHTS").is_some();
-    let range_scale = profile.light_range_scale();
+    let range_scale = detail.light_range_scale();
     for (root, mut pending) in &mut roots {
         if skip_lights {
             commands.entity(root).remove::<SceneLightsPending>();
@@ -2030,7 +2106,7 @@ fn add_pending_scene_lights(
                     color,
                     intensity,
                     range: range * range_scale,
-                    contact_shadows_enabled: profile.contact_shadows() >= 2,
+                    contact_shadows_enabled: detail.lamp_contact_shadows(),
                     ..default()
                 },
                 Transform::from_translation(position),

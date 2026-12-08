@@ -45,6 +45,7 @@
 //! late frame through, Direct3D 12's holds it for the next refresh, which cost
 //! the RX 6850M XT 17% of its average and a third of its 1% low on a 120 Hz
 //! panel). `BISTRO_PRESENT=vsync|immediate|mailbox` fixes the mode instead.
+//! The Display menu's FPS limit is lifted while a benchmark runs too.
 //!
 //! F12 saves a screenshot at any time, bench or not: to
 //! `BISTRO_SCREENSHOT_DIR`, else `screenshots/` in the working directory
@@ -105,7 +106,7 @@ impl Plugin for BenchPlugin {
             .add_systems(
                 Update,
                 (
-                    bench_present_mode.run_if(|| std::env::var_os("BISTRO_PRESENT").is_none()),
+                    bench_present_mode,
                     screenshot_key,
                     track_scene,
                     pan_camera.run_if(resource_exists::<Bench>),
@@ -230,16 +231,20 @@ impl Bench {
     }
 }
 
-/// Vsync off while a benchmark runs, back on after: see the module
+/// Vsync off while a benchmark runs (unless `BISTRO_PRESENT` fixes the mode),
+/// the Display menu's setting the rest of the time: see the module
 /// documentation.
 fn bench_present_mode(
     bench: Option<Res<Bench>>,
+    presentation: Res<crate::display::Presentation>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
-    let wanted = if bench.is_some_and(|bench| bench.running()) {
+    let wanted = if bench.is_some_and(|bench| bench.running())
+        && std::env::var_os("BISTRO_PRESENT").is_none()
+    {
         PresentMode::AutoNoVsync
     } else {
-        crate::present_mode()
+        presentation.mode()
     };
     for mut window in &mut windows {
         if window.present_mode != wanted {

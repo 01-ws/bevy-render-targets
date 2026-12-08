@@ -1,14 +1,16 @@
-//! Live settings panel for the Bistro demo.
+//! The Bistro demo's menu bar: General, Level, Graphics, Display and Debug,
+//! each a dropdown of settings. A heading opens its menu and closes the one
+//! that was open; `H` hides the bar.
 //!
-//! The panel is intentionally built from Bevy's own UI widgets (no egui) so it
-//! ships with the same dependency set as the rest of the demo.
+//! The menus are built from Bevy's own UI widgets (no egui) so they ship with
+//! the same dependency set as the rest of the demo.
 
 use bevy::{
     camera::Exposure,
     camera_controller::free_camera::FreeCameraState,
-    ecs::relationship::RelatedSpawnerCommands,
+    ecs::{relationship::RelatedSpawnerCommands, system::SystemParam},
     pbr::ScreenSpaceAmbientOcclusionQualityLevel,
-    picking::hover::Hovered,
+    picking::{Pickable, hover::Hovered},
     post_process::bloom::Bloom,
     prelude::*,
     ui::{Overflow, Pressed},
@@ -16,8 +18,9 @@ use bevy::{
         Activate, Button as UiButton, ScrollArea, Slider, SliderPrecision, SliderRange, SliderStep,
         SliderThumb, SliderValue, TrackClick, ValueChange, observe, slider_self_update,
     },
+    window::PrimaryWindow,
 };
-use bevy_cortao::Cortao;
+use bevy_cortao::{Cortao, CortaoDisplay};
 use bevy_render_targets::{
     AoTechnique, CacaoQuality, HbaoQuality, LightingReasons, LightingTechnique, RenderFeatures,
     RendererCapabilities, SolariDenoiser, SolariDenoiserReasons, UpscalerQuality, UpscalerReasons,
@@ -25,8 +28,12 @@ use bevy_render_targets::{
 };
 
 use crate::{
-    CameraMode, DayNight, PerfKnobs, ScaleProfile, SkyRequest, SunLight, camera_presets,
-    clouds::Clouds, street_probe::ReflectionResolution,
+    CameraMode, ContactShadowLights, DayNight, DisplayState, PerfKnobs, SceneDetail, SkyRequest,
+    SunLight, camera_presets,
+    clouds::Clouds,
+    display::{DebugView, FPS_LIMITS, Presentation},
+    is_fullscreen, set_fullscreen,
+    street_probe::ReflectionResolution,
 };
 
 const PANEL_BG: Color = Color::srgba(0.025, 0.035, 0.055, 0.94);
@@ -78,8 +85,70 @@ pub fn sun_transform(azimuth_deg: f32, elevation_deg: f32) -> Transform {
     Transform::from_translation(direction * 50.0).looking_at(Vec3::ZERO, Vec3::Y)
 }
 
+/// The menu bar; `H` hides it.
 #[derive(Component)]
 pub struct SettingsRoot;
+
+/// The menus of the bar, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    /// The camera, and the keys.
+    General,
+    /// The scene's day, sky, lamps and clouds.
+    Level,
+    /// How the picture is made: anti-aliasing, ambient occlusion, lighting,
+    /// shadows and detail.
+    Graphics,
+    /// The window, vsync and the FPS limit.
+    Display,
+    /// Overlays and passes switched off to see what they add.
+    Debug,
+}
+
+impl Menu {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Level,
+        Self::Graphics,
+        Self::Display,
+        Self::Debug,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "GENERAL",
+            Self::Level => "LEVEL",
+            Self::Graphics => "GRAPHICS",
+            Self::Display => "DISPLAY",
+            Self::Debug => "DEBUG",
+        }
+    }
+}
+
+/// A menu's heading in the bar: a press opens or closes its dropdown.
+#[derive(Component, Clone, Copy)]
+struct MenuHeader(Menu);
+
+/// A menu's dropdown, under its heading.
+#[derive(Component, Clone, Copy)]
+struct MenuDropdown(Menu);
+
+/// The menu that is open, if any. All are closed at the start, unless
+/// `BISTRO_MENU=general|level|graphics|display|debug` opens one (for
+/// screenshots).
+#[derive(Resource)]
+struct OpenMenu(Option<Menu>);
+
+impl Default for OpenMenu {
+    fn default() -> Self {
+        let wanted = std::env::var("BISTRO_MENU").unwrap_or_default();
+        Self(
+            Menu::ALL
+                .into_iter()
+                .find(|menu| menu.title().eq_ignore_ascii_case(&wanted)),
+        )
+    }
+}
 
 #[derive(Component, Clone, Copy)]
 struct WidgetButton(ButtonKind);
@@ -88,7 +157,6 @@ struct WidgetButton(ButtonKind);
 #[derive(Clone, Copy, PartialEq)]
 enum ButtonKind {
     SwapDayNight,
-    ToggleLighting,
 }
 
 /// A setting with a few named values. It is one row of the panel: its name,
@@ -111,8 +179,14 @@ enum SelectorKind {
     Lighting,
     Denoiser,
     Restir,
-    Profile,
     SunShadows,
+    /// High or Low ([`SceneDetail::shadows_high`]).
+    ShadowQuality,
+    ContactShadows,
+    /// Full or Half ([`SceneDetail::lamp_range_full`]).
+    LampRange,
+    /// High or Low ([`SceneDetail::clouds_high`]).
+    CloudQuality,
     Lamps,
     Translucency,
     Clouds,
@@ -121,6 +195,18 @@ enum SelectorKind {
     AutoExposure,
     Mode,
     StaticCamera,
+    /// Fullscreen or windowed.
+    WindowMode,
+    Vsync,
+    FpsLimit,
+    /// The Debug menu's rows ([`DebugView`]).
+    Stats,
+    PlaceReadout,
+    BloomPass,
+    TransmissionPass,
+    StreetReflections,
+    /// What CORTAO shows: the picture, or its occlusion or bent normals.
+    AoView,
 }
 
 /// One value of a [`SelectorKind`].
@@ -134,10 +220,13 @@ enum Choice {
     HbaoQuality(HbaoQuality),
     Lighting(LightingTechnique),
     Denoiser(SolariDenoiser),
-    Profile(ScaleProfile),
+    Contact(ContactShadowLights),
+    FpsLimit(Option<u32>),
+    AoView(CortaoDisplay),
     Mode(CameraMode),
     Camera(usize),
-    /// On or off; for an AO resolution, half or full.
+    /// On or off; for an AO resolution, half or full; for a quality, high
+    /// or low.
     Flag(bool),
 }
 
@@ -163,12 +252,19 @@ struct PanelState {
     cortao_half: bool,
     mode: CameraMode,
     day_cycle: bool,
-    profile: Option<ScaleProfile>,
+    /// The scene's quality settings; not there before the scene is set up.
+    detail: Option<SceneDetail>,
     knobs: PerfKnobs,
     clouds: bool,
     /// The clouds dim the sun (`Clouds::shade`).
     cloud_shade: bool,
     camera: usize,
+    presentation: Presentation,
+    fullscreen: bool,
+    debug: DebugView,
+    ao_view: CortaoDisplay,
+    /// The street has its reflection cubemap (`street_probe::enabled`).
+    street_probe: bool,
 }
 
 impl PanelState {
@@ -210,8 +306,11 @@ impl SelectorKind {
             Self::Lighting => "Lighting (L)",
             Self::Denoiser => "Denoiser",
             Self::Restir => "ReSTIR",
-            Self::Profile => "Scene detail",
             Self::SunShadows => "Sun shadows",
+            Self::ShadowQuality => "Shadow quality",
+            Self::ContactShadows => "Contact shadows",
+            Self::LampRange => "Lamp light range",
+            Self::CloudQuality => "Cloud quality",
             Self::Lamps => "Lamps",
             Self::Translucency => "Translucency",
             Self::Clouds => "Clouds",
@@ -220,6 +319,15 @@ impl SelectorKind {
             Self::AutoExposure => "Auto exposure",
             Self::Mode => "Camera mode (Alt+F)",
             Self::StaticCamera => "Static camera",
+            Self::WindowMode => "Window (Alt+Enter)",
+            Self::Vsync => "VSync",
+            Self::FpsLimit => "FPS limit",
+            Self::Stats => "Performance overlay (F1)",
+            Self::PlaceReadout => "Position readout",
+            Self::BloomPass => "Bloom",
+            Self::TransmissionPass => "Glass transmission",
+            Self::StreetReflections => "Street reflections",
+            Self::AoView => "CORTAO buffer",
         }
     }
 
@@ -268,10 +376,21 @@ impl SelectorKind {
             ]
             .map(Choice::Denoiser)
             .to_vec(),
-            Self::Profile => vec![
-                Choice::Profile(ScaleProfile::Full),
-                Choice::Profile(ScaleProfile::Igpu),
-            ],
+            Self::ContactShadows => [
+                ContactShadowLights::Off,
+                ContactShadowLights::Sun,
+                ContactShadowLights::SunAndLamps,
+            ]
+            .map(Choice::Contact)
+            .to_vec(),
+            Self::FpsLimit => FPS_LIMITS.map(Choice::FpsLimit).to_vec(),
+            Self::AoView => [
+                CortaoDisplay::SceneOnly,
+                CortaoDisplay::VisualizeOcclusion,
+                CortaoDisplay::VisualizeBentNormal,
+            ]
+            .map(Choice::AoView)
+            .to_vec(),
             Self::Mode => vec![
                 Choice::Mode(CameraMode::Static),
                 Choice::Mode(CameraMode::Walk),
@@ -284,12 +403,22 @@ impl SelectorKind {
             | Self::HbaoResolution
             | Self::CortaoResolution
             | Self::SunShadows
+            | Self::ShadowQuality
+            | Self::LampRange
+            | Self::CloudQuality
             | Self::Lamps
             | Self::Translucency
             | Self::Clouds
             | Self::CloudShade
             | Self::DayCycle
-            | Self::AutoExposure => flags(),
+            | Self::AutoExposure
+            | Self::WindowMode
+            | Self::Vsync
+            | Self::Stats
+            | Self::PlaceReadout
+            | Self::BloomPass
+            | Self::TransmissionPass
+            | Self::StreetReflections => flags(),
         }
     }
 
@@ -316,8 +445,19 @@ impl SelectorKind {
             Self::Lighting => Choice::Lighting(features.lighting),
             Self::Denoiser => Choice::Denoiser(features.solari_denoiser),
             Self::Restir => Choice::Flag(features.solari_restir),
-            Self::Profile => Choice::Profile(state.profile.unwrap_or(ScaleProfile::Full)),
             Self::SunShadows => Choice::Flag(state.knobs.sun_shadows),
+            Self::ShadowQuality => {
+                Choice::Flag(state.detail.is_none_or(|detail| detail.shadows_high))
+            }
+            Self::ContactShadows => Choice::Contact(
+                state
+                    .detail
+                    .map_or(ContactShadowLights::Off, |detail| detail.contact_shadows),
+            ),
+            Self::LampRange => {
+                Choice::Flag(state.detail.is_none_or(|detail| detail.lamp_range_full))
+            }
+            Self::CloudQuality => Choice::Flag(state.detail.is_none_or(|detail| detail.clouds_high)),
             Self::Lamps => Choice::Flag(state.knobs.practical_lights),
             Self::Translucency => Choice::Flag(state.knobs.translucency),
             Self::Clouds => Choice::Flag(state.clouds),
@@ -326,6 +466,15 @@ impl SelectorKind {
             Self::AutoExposure => Choice::Flag(state.knobs.auto_exposure),
             Self::Mode => Choice::Mode(state.mode),
             Self::StaticCamera => Choice::Camera(state.camera),
+            Self::WindowMode => Choice::Flag(state.fullscreen),
+            Self::Vsync => Choice::Flag(state.presentation.vsync),
+            Self::FpsLimit => Choice::FpsLimit(state.presentation.fps_limit),
+            Self::Stats => Choice::Flag(state.debug.stats),
+            Self::PlaceReadout => Choice::Flag(state.debug.place),
+            Self::BloomPass => Choice::Flag(state.debug.bloom),
+            Self::TransmissionPass => Choice::Flag(state.debug.transmission),
+            Self::StreetReflections => Choice::Flag(state.debug.street_reflections),
+            Self::AoView => Choice::AoView(state.ao_view),
         }
     }
 
@@ -348,8 +497,24 @@ impl SelectorKind {
                 | Self::CortaoResolution,
                 _,
             ) if state.solari() => false,
-            // Without clouds there is nothing to shade the scene.
-            (Self::CloudShade, _) if !state.clouds => false,
+            // Without clouds there is nothing to shade the scene, and no
+            // steps to take through them.
+            (Self::CloudShade | Self::CloudQuality, _) if !state.clouds => false,
+            // The scene's quality settings come with the scene.
+            (
+                Self::ShadowQuality | Self::ContactShadows | Self::LampRange | Self::CloudQuality,
+                _,
+            ) if state.detail.is_none() => false,
+            // Solari traces the sun's shadows: no shadow maps, no contact
+            // shadows.
+            (Self::ShadowQuality | Self::ContactShadows, _) if state.solari() => false,
+            // CORTAO's buffers, while CORTAO runs.
+            (Self::AoView, _) => {
+                !state.solari()
+                    && state.features.ao == AoTechnique::Cortao
+                    && capabilities.supports_ao(AoTechnique::Cortao)
+            }
+            (Self::StreetReflections, _) => state.street_probe,
             // The denoiser and ReSTIR belong to Solari.
             (Self::Denoiser, _) | (Self::Restir, _) if !state.solari() => false,
             (_, Choice::Denoiser(denoiser)) => state.denoisers.supports(denoiser),
@@ -362,7 +527,6 @@ impl SelectorKind {
                 UpscalerTechnique::Dlss => capabilities.frame_generation_dlss,
                 _ => false,
             },
-            (_, Choice::Profile(_)) => state.profile.is_some(),
             _ => true,
         }
     }
@@ -437,8 +601,28 @@ impl SelectorKind {
             (_, Choice::Lighting(LightingTechnique::Raster)) => "Raster".into(),
             (_, Choice::Lighting(LightingTechnique::Solari)) => "Solari".into(),
             (_, Choice::Denoiser(denoiser)) => denoiser.label().into(),
-            (_, Choice::Profile(ScaleProfile::Full)) => "Full".into(),
-            (_, Choice::Profile(ScaleProfile::Igpu)) => "Reduced".into(),
+            (_, Choice::Contact(ContactShadowLights::Off)) => "Off".into(),
+            (_, Choice::Contact(ContactShadowLights::Sun)) => "Sun".into(),
+            (_, Choice::Contact(ContactShadowLights::SunAndLamps)) => "Sun and lamps".into(),
+            (_, Choice::FpsLimit(None)) => "Off".into(),
+            (_, Choice::FpsLimit(Some(fps))) => format!("{fps}"),
+            (_, Choice::AoView(view)) => match view {
+                CortaoDisplay::SceneOnly => "Picture",
+                CortaoDisplay::Composite => "Composite",
+                CortaoDisplay::VisualizeOcclusion => "Occlusion",
+                CortaoDisplay::VisualizeBentNormal => "Bent normals",
+            }
+            .into(),
+            (Self::ShadowQuality | Self::CloudQuality, Choice::Flag(high)) => {
+                if high { "High" } else { "Low" }.into()
+            }
+            (Self::LampRange, Choice::Flag(full)) => if full { "Full" } else { "Half" }.into(),
+            (Self::WindowMode, Choice::Flag(fullscreen)) => if fullscreen {
+                "Fullscreen"
+            } else {
+                "Windowed"
+            }
+            .into(),
             (_, Choice::Mode(CameraMode::Static)) => "Static".into(),
             (_, Choice::Mode(CameraMode::Walk)) => "Walk".into(),
             (_, Choice::Mode(CameraMode::Fly)) => "Fly".into(),
@@ -486,14 +670,6 @@ struct AoGroup(AoTechnique);
 /// Upscaler options that only matter while an upscaler is selected.
 #[derive(Component)]
 struct UpscalerOptions;
-
-/// The collapsible lighting section.
-#[derive(Component)]
-struct LightingGroup;
-
-/// Whether the lighting section is expanded.
-#[derive(Resource, Default)]
-struct LightingExpanded(bool);
 
 /// One line saying what the selected upscaler is doing, or why it is not.
 #[derive(Component)]
@@ -551,14 +727,15 @@ pub struct SettingsPlugin;
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightingState>()
-            .init_resource::<LightingExpanded>()
             .init_resource::<ShownCamera>()
+            .init_resource::<OpenMenu>()
             .add_systems(PostStartup, spawn_settings)
             .add_systems(
                 Update,
                 (
                     update_slider_visuals,
                     update_button_visuals,
+                    update_menus,
                     update_selectors,
                     sync_cycle_sliders,
                     update_groups,
@@ -566,9 +743,78 @@ impl Plugin for SettingsPlugin {
                     update_lighting_status,
                 ),
             )
+            .add_observer(on_menu_header)
             .add_observer(on_widget_button)
             .add_observer(on_selector_arrow)
             .add_observer(on_param_change);
+    }
+}
+
+/// What the menus change besides the camera and the scene's knobs.
+#[derive(SystemParam)]
+struct MenuSettings<'w, 's> {
+    detail: Option<ResMut<'w, SceneDetail>>,
+    presentation: ResMut<'w, Presentation>,
+    debug: ResMut<'w, DebugView>,
+    display: ResMut<'w, DisplayState>,
+    windows: Query<'w, 's, &'static mut Window, With<PrimaryWindow>>,
+}
+
+/// The same, to read.
+#[derive(SystemParam)]
+struct MenuSettingsRead<'w, 's> {
+    detail: Option<Res<'w, SceneDetail>>,
+    presentation: Res<'w, Presentation>,
+    debug: Res<'w, DebugView>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+/// A heading was pressed: open its menu, or close it if it is open.
+fn on_menu_header(
+    activate: On<Activate>,
+    headers: Query<&MenuHeader>,
+    mut open: ResMut<OpenMenu>,
+) {
+    let Ok(header) = headers.get(activate.entity) else {
+        return;
+    };
+    open.0 = if open.0 == Some(header.0) {
+        None
+    } else {
+        Some(header.0)
+    };
+}
+
+/// Shows the open menu's dropdown and marks its heading.
+fn update_menus(
+    open: Res<OpenMenu>,
+    mut dropdowns: Query<(&MenuDropdown, &mut Node)>,
+    mut headers: Query<(
+        &MenuHeader,
+        &Hovered,
+        Has<Pressed>,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
+) {
+    for (dropdown, mut node) in &mut dropdowns {
+        let wanted = if open.0 == Some(dropdown.0) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != wanted {
+            node.display = wanted;
+        }
+    }
+    for (header, hovered, pressed, mut background, mut border) in &mut headers {
+        style_button(
+            &mut background,
+            &mut border,
+            open.0 == Some(header.0),
+            hovered.get(),
+            pressed,
+        );
     }
 }
 
@@ -780,166 +1026,329 @@ fn spawn_settings(
         },
     ];
 
-    let panel = commands
+    let spec = |kind: ParamKind| {
+        *specs
+            .iter()
+            .find(|spec| spec.kind == kind)
+            .expect("every slider has a spec")
+    };
+
+    // The bar, centred at the top. The full-width row under it lets clicks
+    // through to the scene.
+    let root = commands
         .spawn((
             SettingsRoot,
             Node {
                 position_type: PositionType::Absolute,
-                right: px(12.0),
-                top: px(12.0),
-                width: px(360.0),
-                max_height: percent(96.0),
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(10.0)),
-                row_gap: px(4.0),
+                top: px(8.0),
+                left: px(0.0),
+                right: px(0.0),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    let bar = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: px(3.0),
+                padding: UiRect::all(px(3.0)),
                 border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(8.0)),
-                overflow: Overflow::scroll_y(),
+                border_radius: BorderRadius::all(px(6.0)),
                 ..default()
             },
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
-            ScrollArea,
+            ChildOf(root),
         ))
         .id();
 
-    commands.entity(panel).with_children(|panel| {
-        panel.spawn((
-            Text::new("BISTRO SETTINGS"),
-            TextFont::from_font_size(16.0),
-            TextColor(Color::WHITE),
-        ));
-        panel.spawn((
-            Text::new("Drag sliders to tune. H hides panel. F1 toggles stats."),
-            TextFont::from_font_size(9.0),
-            TextColor(HINT_COLOR),
-        ));
-
-        section_label(panel, "GRAPHICS");
-        panel.spawn(selector_row(SelectorKind::Upscaler));
-        panel.spawn((
-            UpscalerStatusText,
-            Text::new(""),
-            TextFont::from_font_size(8.5),
-            TextColor(HINT_COLOR),
-            Node {
-                max_width: px(338.0),
-                ..default()
-            },
-        ));
-        panel
+    let mut dropdowns = Vec::new();
+    for menu in Menu::ALL {
+        let slot = commands
             .spawn((
-                UpscalerOptions,
                 Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(4.0),
                     ..default()
                 },
+                ChildOf(bar),
             ))
-            .with_children(|group| {
-                group.spawn(selector_row(SelectorKind::UpscalerQuality));
-                group.spawn(selector_row(SelectorKind::FrameGen));
-            });
-
-        panel.spawn(selector_row(SelectorKind::Ao));
-        // Only the selected technique's settings are shown.
-        panel
-            .spawn(group_node(AoGroup(AoTechnique::Cortao)))
-            .with_children(|group| {
-                group.spawn(selector_row(SelectorKind::CortaoResolution));
-                for spec in &specs[0..4] {
-                    group.spawn(param_slider_bundle(*spec));
-                }
-            });
-        panel
-            .spawn(group_node(AoGroup(AoTechnique::Cacao)))
-            .with_children(|group| {
-                group.spawn(selector_row(SelectorKind::CacaoQuality));
-                group.spawn(selector_row(SelectorKind::CacaoResolution));
-                for spec in &specs[4..6] {
-                    group.spawn(param_slider_bundle(*spec));
-                }
-            });
-        panel
-            .spawn(group_node(AoGroup(AoTechnique::Hbao)))
-            .with_children(|group| {
-                group.spawn(selector_row(SelectorKind::HbaoQuality));
-                group.spawn(selector_row(SelectorKind::HbaoResolution));
-                for spec in &specs[6..8] {
-                    group.spawn(param_slider_bundle(*spec));
-                }
-            });
-        panel
-            .spawn(group_node(AoGroup(AoTechnique::BevyVbao)))
-            .with_children(|group| {
-                group.spawn(selector_row(SelectorKind::VbaoQuality));
-                for spec in &specs[8..10] {
-                    group.spawn(param_slider_bundle(*spec));
-                }
-            });
-
-        panel.spawn(selector_row(SelectorKind::Lighting));
-        panel.spawn(selector_row(SelectorKind::Denoiser));
-        panel.spawn(selector_row(SelectorKind::Restir));
-        panel.spawn((
-            LightingStatusText,
-            Text::new(""),
-            TextFont::from_font_size(8.5),
-            TextColor(HINT_COLOR),
+            .id();
+        commands.spawn((
+            UiButton,
+            Hovered::default(),
+            MenuHeader(menu),
             Node {
-                max_width: px(338.0),
+                height: px(26.0),
+                padding: UiRect::horizontal(px(14.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(4.0)),
                 ..default()
             },
+            BackgroundColor(PASS_IDLE),
+            BorderColor::all(PASS_BORDER),
+            children![(
+                Text::new(menu.title()),
+                TextFont::from_font_size(11.0),
+                TextColor(Color::WHITE),
+            )],
+            ChildOf(slot),
         ));
-
-        section_label(panel, "SCENE");
-        panel.spawn(selector_row(SelectorKind::Profile));
-        panel.spawn((
-            Text::new("Reduced: 2 shadow cascades, 1024 shadow map, 60 m, no contact shadows, half lamp range"),
-            TextFont::from_font_size(8.5),
-            TextColor(HINT_COLOR),
-        ));
-        panel.spawn(selector_row(SelectorKind::SunShadows));
-        panel.spawn(selector_row(SelectorKind::Lamps));
-        panel.spawn(selector_row(SelectorKind::Translucency));
-        panel.spawn(selector_row(SelectorKind::Clouds));
-        panel.spawn(selector_row(SelectorKind::CloudShade));
-
-        section_label(panel, "SKY");
-        panel.spawn(selector_row(SelectorKind::DayCycle));
-        panel.spawn(selector_row(SelectorKind::AutoExposure));
-        panel.spawn(button_row()).with_children(|row| {
-            row.spawn(widget_button(
-                ButtonKind::SwapDayNight,
-                150.0,
-                "Go to night (N)",
-            ));
-            row.spawn(widget_button(
-                ButtonKind::ToggleLighting,
-                170.0,
-                "Sky and light sliders: show",
-            ));
-        });
-        panel
+        // The two menus on the right open toward the left, to stay on screen.
+        let right_side = matches!(menu, Menu::Display | Menu::Debug);
+        let dropdown = commands
             .spawn((
-                LightingGroup,
+                MenuDropdown(menu),
                 Node {
+                    position_type: PositionType::Absolute,
+                    top: px(32.0),
+                    left: if right_side { auto() } else { px(0.0) },
+                    right: if right_side { px(0.0) } else { auto() },
+                    width: px(DROPDOWN_WIDTH),
+                    max_height: vh(85.0),
                     flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(px(10.0)),
                     row_gap: px(4.0),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(px(8.0)),
+                    overflow: Overflow::scroll_y(),
                     display: Display::None,
                     ..default()
                 },
+                BackgroundColor(PANEL_BG),
+                BorderColor::all(PANEL_BORDER),
+                GlobalZIndex(10),
+                ScrollArea,
+                ChildOf(slot),
             ))
-            .with_children(|group| {
-                for spec in &specs[10..18] {
-                    group.spawn(param_slider_bundle(*spec));
-                }
-            });
+            .id();
+        dropdowns.push((menu, dropdown));
+    }
+    let dropdown = |menu: Menu| {
+        dropdowns
+            .iter()
+            .find(|(of, _)| *of == menu)
+            .map(|(_, entity)| *entity)
+            .expect("every menu has a dropdown")
+    };
 
-        section_label(panel, "CAMERA");
-        panel.spawn(selector_row(SelectorKind::Mode));
-        panel.spawn(selector_row(SelectorKind::StaticCamera));
-    });
+    commands
+        .entity(dropdown(Menu::General))
+        .with_children(|panel| {
+            section_label(panel, "CAMERA");
+            panel.spawn(selector_row(SelectorKind::Mode));
+            panel.spawn(selector_row(SelectorKind::StaticCamera));
+            section_label(panel, "KEYS");
+            hint(
+                panel,
+                "H hides this bar. F1 shows or hides the performance overlay. \
+                 Alt+F cycles the camera mode; 1, 2 and 3 jump to a static camera. \
+                 U anti-aliasing, Y upscaler quality, F frame generation, \
+                 O ambient occlusion, L lighting. N goes to night or day. \
+                 Alt+Enter fullscreen. F12 saves a screenshot. Esc pauses.",
+            );
+        });
+
+    commands
+        .entity(dropdown(Menu::Level))
+        .with_children(|panel| {
+            section_label(panel, "SKY");
+            panel.spawn(selector_row(SelectorKind::DayCycle));
+            panel.spawn(button_row()).with_children(|row| {
+                row.spawn(widget_button(
+                    ButtonKind::SwapDayNight,
+                    150.0,
+                    "Go to night (N)",
+                ));
+            });
+            panel.spawn(selector_row(SelectorKind::AutoExposure));
+            for kind in [
+                ParamKind::SunIntensity,
+                ParamKind::SunAzimuth,
+                ParamKind::SunElevation,
+                ParamKind::Ambient,
+                ParamKind::IblIntensity,
+                ParamKind::Exposure,
+            ] {
+                panel.spawn(param_slider_bundle(spec(kind)));
+            }
+            section_label(panel, "SCENE");
+            panel.spawn(selector_row(SelectorKind::Lamps));
+            panel.spawn(selector_row(SelectorKind::Clouds));
+            panel.spawn(selector_row(SelectorKind::CloudShade));
+            panel.spawn(param_slider_bundle(spec(ParamKind::CloudCover)));
+        });
+
+    commands
+        .entity(dropdown(Menu::Graphics))
+        .with_children(|panel| {
+            section_label(panel, "ANTI-ALIASING");
+            panel.spawn(selector_row(SelectorKind::Upscaler));
+            panel.spawn((
+                UpscalerStatusText,
+                Text::new(""),
+                TextFont::from_font_size(8.5),
+                TextColor(HINT_COLOR),
+                Node {
+                    max_width: px(HINT_WIDTH),
+                    ..default()
+                },
+            ));
+            panel
+                .spawn((
+                    UpscalerOptions,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(4.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|group| {
+                    group.spawn(selector_row(SelectorKind::UpscalerQuality));
+                    group.spawn(selector_row(SelectorKind::FrameGen));
+                });
+
+            section_label(panel, "AMBIENT OCCLUSION");
+            panel.spawn(selector_row(SelectorKind::Ao));
+            // Only the selected technique's settings are shown.
+            panel
+                .spawn(group_node(AoGroup(AoTechnique::Cortao)))
+                .with_children(|group| {
+                    group.spawn(selector_row(SelectorKind::CortaoResolution));
+                    for kind in [
+                        ParamKind::CortaoRadius,
+                        ParamKind::CortaoStrength,
+                        ParamKind::CortaoScreenRatio,
+                        ParamKind::CortaoSlope,
+                    ] {
+                        group.spawn(param_slider_bundle(spec(kind)));
+                    }
+                });
+            panel
+                .spawn(group_node(AoGroup(AoTechnique::Cacao)))
+                .with_children(|group| {
+                    group.spawn(selector_row(SelectorKind::CacaoQuality));
+                    group.spawn(selector_row(SelectorKind::CacaoResolution));
+                    for kind in [ParamKind::CacaoRadius, ParamKind::CacaoStrength] {
+                        group.spawn(param_slider_bundle(spec(kind)));
+                    }
+                });
+            panel
+                .spawn(group_node(AoGroup(AoTechnique::Hbao)))
+                .with_children(|group| {
+                    group.spawn(selector_row(SelectorKind::HbaoQuality));
+                    group.spawn(selector_row(SelectorKind::HbaoResolution));
+                    for kind in [ParamKind::HbaoRadius, ParamKind::HbaoIntensity] {
+                        group.spawn(param_slider_bundle(spec(kind)));
+                    }
+                });
+            panel
+                .spawn(group_node(AoGroup(AoTechnique::BevyVbao)))
+                .with_children(|group| {
+                    group.spawn(selector_row(SelectorKind::VbaoQuality));
+                    for kind in [ParamKind::GtaoRadius, ParamKind::GtaoThickness] {
+                        group.spawn(param_slider_bundle(spec(kind)));
+                    }
+                });
+
+            section_label(panel, "LIGHTING");
+            panel.spawn(selector_row(SelectorKind::Lighting));
+            panel.spawn(selector_row(SelectorKind::Denoiser));
+            panel.spawn(selector_row(SelectorKind::Restir));
+            panel.spawn((
+                LightingStatusText,
+                Text::new(""),
+                TextFont::from_font_size(8.5),
+                TextColor(HINT_COLOR),
+                Node {
+                    max_width: px(HINT_WIDTH),
+                    ..default()
+                },
+            ));
+
+            section_label(panel, "SHADOWS");
+            panel.spawn(selector_row(SelectorKind::SunShadows));
+            panel.spawn(selector_row(SelectorKind::ShadowQuality));
+            hint(
+                panel,
+                "High: a 2048 shadow map in 3 cascades to 100 m. \
+                 Low: 1024 in 2 cascades to 60 m.",
+            );
+            panel.spawn(selector_row(SelectorKind::ContactShadows));
+            hint(
+                panel,
+                "Screen-space shadows for small gaps. They darken the same \
+                 places as ambient occlusion, so with both on those places \
+                 are darkened twice. Off by default.",
+            );
+
+            section_label(panel, "DETAIL");
+            panel.spawn(selector_row(SelectorKind::LampRange));
+            hint(
+                panel,
+                "Half: each lamp lights half as far, which saves frame time \
+                 on integrated GPUs.",
+            );
+            panel.spawn(selector_row(SelectorKind::CloudQuality));
+            hint(panel, "Ray steps through the clouds: 28 at High, 16 at Low.");
+            panel.spawn(selector_row(SelectorKind::Translucency));
+            panel.spawn(param_slider_bundle(spec(ParamKind::ReflectionResolution)));
+            panel.spawn(param_slider_bundle(spec(ParamKind::Bloom)));
+        });
+
+    commands
+        .entity(dropdown(Menu::Display))
+        .with_children(|panel| {
+            panel.spawn(selector_row(SelectorKind::WindowMode));
+            panel.spawn(selector_row(SelectorKind::Vsync));
+            panel.spawn(selector_row(SelectorKind::FpsLimit));
+            hint(
+                panel,
+                "VSync waits for the display's refresh, so a frame never \
+                 tears. The FPS limit holds the frame rate at or under the \
+                 number. A benchmark runs without either.",
+            );
+        });
+
+    commands
+        .entity(dropdown(Menu::Debug))
+        .with_children(|panel| {
+            section_label(panel, "OVERLAY");
+            panel.spawn(selector_row(SelectorKind::Stats));
+            panel.spawn(selector_row(SelectorKind::PlaceReadout));
+            section_label(panel, "PASSES");
+            hint(
+                panel,
+                "Switch a pass off to see what it adds. These are not \
+                 settings: the scene is meant to be seen with all of them on.",
+            );
+            panel.spawn(selector_row(SelectorKind::BloomPass));
+            panel.spawn(selector_row(SelectorKind::TransmissionPass));
+            panel.spawn(selector_row(SelectorKind::StreetReflections));
+            panel.spawn(selector_row(SelectorKind::AoView));
+        });
+}
+
+/// The width of a dropdown, and of the text lines in it.
+const DROPDOWN_WIDTH: f32 = 380.0;
+const HINT_WIDTH: f32 = DROPDOWN_WIDTH - 22.0;
+
+/// A line or two that says what the rows above it do.
+fn hint(panel: &mut RelatedSpawnerCommands<ChildOf>, text: &'static str) {
+    panel.spawn((
+        Text::new(text),
+        TextFont::from_font_size(8.5),
+        TextColor(HINT_COLOR),
+        Node {
+            max_width: px(HINT_WIDTH),
+            ..default()
+        },
+    ));
 }
 
 /// One selector: its name on the left; on the right the value between two
@@ -1181,14 +1590,12 @@ fn on_widget_button(
     activate: On<Activate>,
     buttons: Query<&WidgetButton>,
     mut day_night: ResMut<DayNight>,
-    mut lighting_expanded: ResMut<LightingExpanded>,
 ) {
     let Ok(button) = buttons.get(activate.entity) else {
         return;
     };
     match button.0 {
         ButtonKind::SwapDayNight => day_night.request = Some(SkyRequest::Swap),
-        ButtonKind::ToggleLighting => lighting_expanded.0 = !lighting_expanded.0,
     }
 }
 
@@ -1211,7 +1618,7 @@ fn on_selector_arrow(
     denoisers: Res<SolariDenoiserReasons>,
     mut mode: ResMut<CameraMode>,
     mut day_night: ResMut<DayNight>,
-    mut profile: Option<ResMut<ScaleProfile>>,
+    mut menu: MenuSettings,
     mut knobs: Option<ResMut<PerfKnobs>>,
     mut clouds: ResMut<Clouds>,
     mut shown_camera: ResMut<ShownCamera>,
@@ -1232,11 +1639,16 @@ fn on_selector_arrow(
         cortao_half: cortao.half_resolution,
         mode: *mode,
         day_cycle: day_night.enabled && day_night.running,
-        profile: profile.as_deref().copied(),
+        detail: menu.detail.as_deref().copied(),
         knobs: knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
         clouds: clouds.enabled,
         cloud_shade: clouds.shade,
         camera: shown_camera.0,
+        presentation: *menu.presentation,
+        fullscreen: menu.windows.single().is_ok_and(is_fullscreen),
+        debug: *menu.debug,
+        ao_view: cortao.display,
+        street_probe: crate::street_probe::enabled(),
     };
     let Some(choice) = arrow.kind.stepped(&state, arrow.delta) else {
         return;
@@ -1280,11 +1692,41 @@ fn on_selector_arrow(
             features.solari_restir = value.default_restir();
         }
         (SelectorKind::Restir, Choice::Flag(value)) => features.solari_restir = value,
-        (SelectorKind::Profile, Choice::Profile(value)) => {
-            if let Some(profile) = profile.as_mut() {
-                profile.set_if_neq(value);
+        (SelectorKind::ShadowQuality, Choice::Flag(value)) => {
+            if let Some(detail) = menu.detail.as_mut() {
+                detail.shadows_high = value;
             }
         }
+        (SelectorKind::ContactShadows, Choice::Contact(value)) => {
+            if let Some(detail) = menu.detail.as_mut() {
+                detail.contact_shadows = value;
+            }
+        }
+        (SelectorKind::LampRange, Choice::Flag(value)) => {
+            if let Some(detail) = menu.detail.as_mut() {
+                detail.lamp_range_full = value;
+            }
+        }
+        (SelectorKind::CloudQuality, Choice::Flag(value)) => {
+            if let Some(detail) = menu.detail.as_mut() {
+                detail.clouds_high = value;
+            }
+        }
+        (SelectorKind::WindowMode, Choice::Flag(value)) => {
+            if let Ok(mut window) = menu.windows.single_mut() {
+                set_fullscreen(&mut window, &mut menu.display, value);
+            }
+        }
+        (SelectorKind::Vsync, Choice::Flag(value)) => menu.presentation.vsync = value,
+        (SelectorKind::FpsLimit, Choice::FpsLimit(value)) => menu.presentation.fps_limit = value,
+        (SelectorKind::Stats, Choice::Flag(value)) => menu.debug.stats = value,
+        (SelectorKind::PlaceReadout, Choice::Flag(value)) => menu.debug.place = value,
+        (SelectorKind::BloomPass, Choice::Flag(value)) => menu.debug.bloom = value,
+        (SelectorKind::TransmissionPass, Choice::Flag(value)) => menu.debug.transmission = value,
+        (SelectorKind::StreetReflections, Choice::Flag(value)) => {
+            menu.debug.street_reflections = value;
+        }
+        (SelectorKind::AoView, Choice::AoView(value)) => cortao.display = value,
         (SelectorKind::SunShadows, Choice::Flag(value)) => {
             if let Some(knobs) = knobs.as_mut() {
                 knobs.sun_shadows = value;
@@ -1342,10 +1784,11 @@ fn update_selectors(
     denoisers: Res<SolariDenoiserReasons>,
     mode: Res<CameraMode>,
     day_night: Res<DayNight>,
-    profile: Option<Res<ScaleProfile>>,
+    menu: MenuSettingsRead,
     knobs: Option<Res<PerfKnobs>>,
     clouds: Res<Clouds>,
     mut shown_camera: ResMut<ShownCamera>,
+    mut street_probe: Local<Option<bool>>,
     mut rows: Query<(&SelectorRow, &mut Node)>,
     mut values: Query<(&SelectorValue, &mut Text)>,
     mut arrows: Query<
@@ -1371,11 +1814,16 @@ fn update_selectors(
         cortao_half: cortao.half_resolution,
         mode: *mode,
         day_cycle: day_night.enabled && day_night.running,
-        profile: profile.as_deref().copied(),
+        detail: menu.detail.as_deref().copied(),
         knobs: knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
         clouds: clouds.enabled,
         cloud_shade: clouds.shade,
         camera: shown_camera.0,
+        presentation: *menu.presentation,
+        fullscreen: menu.windows.single().is_ok_and(is_fullscreen),
+        debug: *menu.debug,
+        ao_view: cortao.display,
+        street_probe: *street_probe.get_or_insert_with(crate::street_probe::enabled),
     };
 
     for (row, mut node) in &mut rows {
@@ -1406,31 +1854,15 @@ fn update_selectors(
     }
 }
 
-/// Shows the selected AO technique's settings, the upscaler options while an
-/// upscaler is selected, and the lighting section when expanded.
+/// Shows the selected AO technique's settings, and the upscaler options while
+/// an upscaler is selected.
 #[allow(clippy::type_complexity)]
 fn update_groups(
     cameras: Query<&RenderFeatures, crate::MainView>,
     capabilities: Res<RendererCapabilities>,
     denoisers: Res<SolariDenoiserReasons>,
-    lighting_expanded: Res<LightingExpanded>,
-    mut ao_groups: Query<(&AoGroup, &mut Node), (Without<UpscalerOptions>, Without<LightingGroup>)>,
-    mut upscaler_options: Query<
-        &mut Node,
-        (
-            With<UpscalerOptions>,
-            Without<AoGroup>,
-            Without<LightingGroup>,
-        ),
-    >,
-    mut lighting: Query<
-        &mut Node,
-        (
-            With<LightingGroup>,
-            Without<AoGroup>,
-            Without<UpscalerOptions>,
-        ),
-    >,
+    mut ao_groups: Query<(&AoGroup, &mut Node), Without<UpscalerOptions>>,
+    mut upscaler_options: Query<&mut Node, (With<UpscalerOptions>, Without<AoGroup>)>,
 ) {
     let Ok(features) = cameras.single() else {
         return;
@@ -1455,12 +1887,6 @@ fn update_groups(
                 || (features.upscaler != UpscalerTechnique::Off
                     && capabilities.supports_upscaler(features.upscaler)),
         );
-        if node.display != wanted {
-            node.display = wanted;
-        }
-    }
-    for mut node in &mut lighting {
-        let wanted = display(lighting_expanded.0);
         if node.display != wanted {
             node.display = wanted;
         }
@@ -1749,7 +2175,6 @@ fn update_slider_visuals(
 fn update_button_visuals(
     day_night: Res<DayNight>,
     lighting: Res<LightingState>,
-    lighting_expanded: Res<LightingExpanded>,
     mut buttons: Query<(
         &WidgetButton,
         &Hovered,
@@ -1763,7 +2188,6 @@ fn update_button_visuals(
     for (button, hovered, pressed, mut background, mut border, children) in &mut buttons {
         let selected = match button.0 {
             ButtonKind::SwapDayNight => day_night.swap.is_some(),
-            ButtonKind::ToggleLighting => lighting_expanded.0,
         };
         style_button(
             &mut background,
@@ -1781,10 +2205,6 @@ fn update_button_visuals(
                 "Go to day (N)"
             }
             .to_string(),
-            ButtonKind::ToggleLighting => format!(
-                "Sky and light sliders: {}",
-                if lighting_expanded.0 { "hide" } else { "show" }
-            ),
         };
         if let Some(&child) = children.first()
             && let Ok(mut text) = text_query.get_mut(child)
@@ -1848,11 +2268,21 @@ mod tests {
             cortao_half: true,
             mode: CameraMode::Fly,
             day_cycle: false,
-            profile: Some(ScaleProfile::Full),
+            detail: Some(SceneDetail {
+                shadows_high: true,
+                contact_shadows: ContactShadowLights::Off,
+                lamp_range_full: true,
+                clouds_high: true,
+            }),
             knobs: KNOBS_DEFAULT,
             clouds: true,
             cloud_shade: false,
             camera: 1,
+            presentation: Presentation::from_env(),
+            fullscreen: false,
+            debug: DebugView::default(),
+            ao_view: CortaoDisplay::SceneOnly,
+            street_probe: true,
         }
     }
 
@@ -1932,9 +2362,55 @@ mod tests {
         state.capabilities.lighting_solari = false;
         assert_eq!(SelectorKind::Lighting.options(&state).len(), 1);
         assert_eq!(SelectorKind::Lighting.stepped(&state, 1), None);
-        // Without the scene's profile resource there is no profile to pick.
-        state.profile = None;
-        assert_eq!(SelectorKind::Profile.stepped(&state, 1), None);
+        // Before the scene is set up there are no scene settings to pick.
+        state.detail = None;
+        assert_eq!(SelectorKind::ShadowQuality.stepped(&state, 1), None);
+        assert_eq!(SelectorKind::ContactShadows.stepped(&state, 1), None);
+    }
+
+    #[test]
+    fn contact_shadows_are_their_own_row_and_start_off() {
+        let mut state = amd_on_vulkan();
+        assert_eq!(
+            SelectorKind::ContactShadows.shown(&state),
+            Choice::Contact(ContactShadowLights::Off)
+        );
+        let listed: Vec<String> = SelectorKind::ContactShadows
+            .options(&state)
+            .into_iter()
+            .map(|choice| SelectorKind::ContactShadows.text(choice))
+            .collect();
+        assert_eq!(listed, ["Off", "Sun", "Sun and lamps"]);
+        // Solari traces the shadows: no shadow map rows.
+        state.features.lighting = LightingTechnique::Solari;
+        assert!(SelectorKind::ContactShadows.options(&state).is_empty());
+        assert!(SelectorKind::ShadowQuality.options(&state).is_empty());
+    }
+
+    #[test]
+    fn the_display_rows_name_their_values() {
+        let state = amd_on_vulkan();
+        let limits: Vec<String> = SelectorKind::FpsLimit
+            .options(&state)
+            .into_iter()
+            .map(|choice| SelectorKind::FpsLimit.text(choice))
+            .collect();
+        assert_eq!(limits, ["Off", "30", "60", "90", "120", "144", "165", "240"]);
+        assert_eq!(SelectorKind::WindowMode.text(Choice::Flag(true)), "Fullscreen");
+        assert_eq!(SelectorKind::ShadowQuality.text(Choice::Flag(false)), "Low");
+        assert_eq!(SelectorKind::LampRange.text(Choice::Flag(false)), "Half");
+    }
+
+    #[test]
+    fn the_cortao_buffer_row_comes_with_cortao() {
+        let mut state = amd_on_vulkan();
+        state.features.ao = AoTechnique::Cortao;
+        assert_eq!(SelectorKind::AoView.options(&state).len(), 3);
+        state.features.ao = AoTechnique::Cacao;
+        assert!(SelectorKind::AoView.options(&state).is_empty());
+        // Without the street's cubemap there is nothing to switch off.
+        state.street_probe = false;
+        assert!(SelectorKind::StreetReflections.options(&state).is_empty());
     }
 
     #[test]
@@ -2048,8 +2524,11 @@ mod tests {
             SelectorKind::Lighting,
             SelectorKind::Denoiser,
             SelectorKind::Restir,
-            SelectorKind::Profile,
             SelectorKind::SunShadows,
+            SelectorKind::ShadowQuality,
+            SelectorKind::ContactShadows,
+            SelectorKind::LampRange,
+            SelectorKind::CloudQuality,
             SelectorKind::Lamps,
             SelectorKind::Translucency,
             SelectorKind::Clouds,
@@ -2058,6 +2537,15 @@ mod tests {
             SelectorKind::AutoExposure,
             SelectorKind::Mode,
             SelectorKind::StaticCamera,
+            SelectorKind::WindowMode,
+            SelectorKind::Vsync,
+            SelectorKind::FpsLimit,
+            SelectorKind::Stats,
+            SelectorKind::PlaceReadout,
+            SelectorKind::BloomPass,
+            SelectorKind::TransmissionPass,
+            SelectorKind::StreetReflections,
+            SelectorKind::AoView,
         ] {
             assert!(!kind.label().is_empty());
             let choices = kind.choices();

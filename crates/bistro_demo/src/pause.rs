@@ -4,7 +4,7 @@
 //!
 //! Esc opens it over a dimmed scene: the mouse is released and free movement
 //! stops. Esc again or Resume closes it and returns to the camera mode it was
-//! opened from. Built from Bevy's UI widgets, like the settings panel.
+//! opened from. Built from Bevy's UI widgets, like the menu bar.
 
 use bevy::{
     camera_controller::free_camera::FreeCameraState,

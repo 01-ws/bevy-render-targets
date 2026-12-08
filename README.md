@@ -18,7 +18,7 @@ behaviour the demo depends on; the crates work without them.
 | `bevy_render_targets` | AO, upscaler and lighting selection per camera, the ambient-only AO bridge, the vendor SDK wiring, and `RenderTargetPolicy`. |
 | `bevy_upscalers` | Frame generation and upscaling: FSR 1, FSR 3.1, FSR 4, DLSS, XeSS and MetalFX. |
 | `bevy_render_launcher` | The launcher that ships with a game: picks the GPU and graphics API. Reusable for any Bevy game. |
-| `bistro_demo` | The validation scene, live settings panel, camera tooling and benchmark. |
+| `bistro_demo` | The validation scene, live settings menus, camera tooling and benchmark. |
 | `bistro_texprep` | Prepares the Bistro assets (mip chains, normal map handling). |
 | `xtask` | `cargo xtask dist`: the release build and package. |
 
@@ -224,16 +224,18 @@ ID and the hardened runtime, ready for notarisation.
 ## The demo
 
 `bistro_demo` is the Amazon Lumberyard Bistro exterior with every implemented
-toggle in one build. The settings panel at the top right has one row per
-setting, and each row lists only what this GPU and graphics API can run:
-anti-aliasing and upscaler, upscaler quality, frame generation, ambient
-occlusion, lighting, scene detail, sky, camera mode and five named static
-cameras. Below the rows are sliders for the selected technique's parameters. A
-performance HUD at the top left shows smoothed FPS, frame time and a graph.
+toggle in one build. A menu bar at the top (General, Level, Graphics, Display,
+Debug) has one row per setting, and each row lists only what this GPU and
+graphics API can run: anti-aliasing and upscaler, upscaler quality, frame
+generation, ambient occlusion, lighting, shadows and detail, sky, window,
+vsync and FPS limit, camera mode and the named static cameras. Sliders under
+the rows set the selected technique's parameters. The Debug menu switches
+overlays and passes. A performance overlay at the top left shows smoothed
+FPS, frame time and a graph.
 
 Keys: `O` cycles AO, `U` cycles the upscaler, `Y` cycles quality, `F` toggles
-frame generation, `1/2/3` select static cameras, `H` hides the settings panel,
-`F1` hides the HUD, `Alt+F` cycles Walk/Fly, `Esc` opens the pause menu (Resume,
+frame generation, `1/2/3` select static cameras, `H` hides the menu bar,
+`F1` hides the performance overlay, `Alt+F` cycles Walk/Fly, `Esc` opens the pause menu (Resume,
 Run benchmark, Quit), `Alt+Enter` toggles borderless fullscreen.
 
 The benchmark flies the camera tour once, about a minute, with the settings as
@@ -276,7 +278,7 @@ behind a beta switch. The environment variable adds to the application's
 policy; it cannot unlock what the application locked. A menu built on
 `RendererCapabilities::supports_ao`, `supports_upscaler` and
 `supports_lighting`, and on `SolariDenoiserReasons::supports` for Solari's
-denoisers, needs no code of its own: the demo's panel lists only what those
+denoisers, needs no code of its own: the demo's menus list only what those
 return.
 
 ## Deep dives
