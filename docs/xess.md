@@ -198,7 +198,12 @@ created later reports "the Vulkan device was not created with what XeSS needs
 `add_create_instance_callback` asks
 `xessVKGetRequiredInstanceExtensions` for its list and compares it with
 `enumerate_instance_extension_properties`. If any is missing, the reason is
-stored and no extension is added. If all are there, each is pushed unless
+stored and no extension is added. The same call returns the lowest
+`VkApplicationInfo::apiVersion` the runtime accepts (Vulkan 1.1 in Intel's
+developer guide). wgpu-hal fills that field itself after the callback, with
+1.3 (1.0 on a 1.0 loader), so the callback compares and, if the runtime wants
+more, stores "XeSS needs Vulkan X.Y and the instance is created for 1.3"
+rather than letting `xessVKCreateContext` fail later. If all are there, each is pushed unless
 already present. Everything the module's own notes list for the two GPUs here
 is on the device side, so in practice this callback adds nothing and the device
 callback below is where the work is.

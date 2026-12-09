@@ -146,6 +146,12 @@ pub(crate) fn register(vulkan: &mut RawVulkanInitSettings) -> Result<(), FrameGe
                     "xessVKGetRequiredInstanceExtensions returned {}",
                     result_name(result)
                 ))
+            } else if let Some(short) = api_version_short(
+                api,
+                // A plain query of the loader (the closure is in `unsafe`).
+                args.entry.try_enumerate_instance_version().ok().flatten(),
+            ) {
+                Some(short)
             } else {
                 let required = leaked(count, names);
                 let supported = args
@@ -190,6 +196,45 @@ pub(crate) fn register(vulkan: &mut RawVulkanInitSettings) -> Result<(), FrameGe
         });
     }
     Ok(())
+}
+
+/// The Vulkan API version wgpu-hal asks for in `VkApplicationInfo`: 1.0 with a
+/// 1.0 loader, otherwise 1.3, its maximum (`patches/wgpu-hal`,
+/// `vulkan/instance.rs`, `init_with_callback`).
+fn wgpu_instance_api_version(loader: Option<u32>) -> u32 {
+    match loader {
+        Some(version) if version >= vk::API_VERSION_1_1 => vk::API_VERSION_1_3,
+        _ => vk::API_VERSION_1_0,
+    }
+}
+
+/// Why the instance wgpu creates is too old for XeSS, if it is.
+///
+/// `xessVKGetRequiredInstanceExtensions` also returns the lowest
+/// `VkApplicationInfo::apiVersion` the runtime accepts (Vulkan 1.1 for XeSS
+/// 2.x and 3.0, per Intel's XeSS-SR developer guide). wgpu-hal sets that field
+/// itself, after the callback, so this can only compare and refuse. `0` is "no
+/// requirement". `loader` is what `vkEnumerateInstanceVersion` returned, `None`
+/// for a 1.0 loader.
+fn api_version_short(required: u32, loader: Option<u32>) -> Option<String> {
+    let requested = wgpu_instance_api_version(loader);
+    // Major, minor, patch: the variant bits are 0 for desktop Vulkan.
+    let triple = |v: u32| {
+        (
+            vk::api_version_major(v),
+            vk::api_version_minor(v),
+            vk::api_version_patch(v),
+        )
+    };
+    (required != 0 && triple(requested) < triple(required)).then(|| {
+        format!(
+            "XeSS needs Vulkan {}.{} and the instance is created for {}.{}",
+            vk::api_version_major(required),
+            vk::api_version_minor(required),
+            vk::api_version_major(requested),
+            vk::api_version_minor(requested),
+        )
+    })
 }
 
 /// What XeSS asked for that this integration knows how to enable.
@@ -619,4 +664,40 @@ pub(super) fn record(
     );
     commands.on_submitted_work_done(move || drop(kept));
     Ok(commands)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wgpu_asks_for_1_3_unless_the_loader_is_1_0() {
+        assert_eq!(wgpu_instance_api_version(None), vk::API_VERSION_1_0);
+        assert_eq!(
+            wgpu_instance_api_version(Some(vk::API_VERSION_1_0)),
+            vk::API_VERSION_1_0
+        );
+        assert_eq!(
+            wgpu_instance_api_version(Some(vk::API_VERSION_1_1)),
+            vk::API_VERSION_1_3
+        );
+        assert_eq!(
+            wgpu_instance_api_version(Some(vk::make_api_version(0, 1, 4, 300))),
+            vk::API_VERSION_1_3
+        );
+    }
+
+    #[test]
+    fn xess_api_version_is_compared_with_what_wgpu_asks_for() {
+        let loader = Some(vk::make_api_version(0, 1, 4, 300));
+        // No requirement, and the documented 1.1.
+        assert_eq!(api_version_short(0, loader), None);
+        assert_eq!(api_version_short(vk::API_VERSION_1_1, loader), None);
+        assert_eq!(api_version_short(vk::API_VERSION_1_3, loader), None);
+        // wgpu never asks for more than 1.3.
+        let short = api_version_short(vk::make_api_version(0, 1, 4, 0), loader).unwrap();
+        assert!(short.contains("1.4") && short.contains("1.3"), "{short}");
+        // A 1.0 loader: wgpu asks for 1.0.
+        assert!(api_version_short(vk::API_VERSION_1_1, None).is_some());
+    }
 }
