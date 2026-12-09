@@ -28,6 +28,11 @@ settings panel. `docs/bistro.md` lists every `BISTRO_*` variable.
 - Intel DX12 driver `32.x`: XeSS and FSR 3.1 both work (2026-12-05). If the
   GPU hangs (`igfxn` 4101), set `BEVY_RENDER_TARGETS_BLOCK_INTEL_DX12_UPSCALERS=1`
   to turn FSR and DLSS off there.
+- XeSS on Vulkan has the same driver floor as DX12 (Intel `32.x`). It needs
+  `FrameGenPlugin` before `DefaultPlugins` and the `wgpu-hal` patch; when it
+  is off, the settings panel's reason (and, at debug log level, the line
+  `XeSS on Vulkan: ...`) says which extension or feature the device lacks. The
+  validation matrix runs `*-vulkan-xess` cells on all three vendors.
 - The console prints the selected renderer adapter and FSR availability. If
   the adapter line is not the requested GPU, the adapter name did not match.
 - Build first if needed:

@@ -46,6 +46,7 @@ function Cell([string]$Adapter, [string]$Backend, [string]$Upscaler, [string]$Na
 $amd = @(
     Cell "AMD" "vulkan" "off"   "amd-vulkan-off"
     Cell "AMD" "vulkan" "fsr31" "amd-vulkan-fsr31"
+    Cell "AMD" "vulkan" "xess"  "amd-vulkan-xess"
     Cell "AMD" "dx12"   "off"   "amd-dx12-off"
     Cell "AMD" "dx12"   "fsr31" "amd-dx12-fsr31"
     Cell "AMD" "dx12"   "fsr4"  "amd-dx12-fsr4"
@@ -54,6 +55,7 @@ $amd = @(
 $intel = @(
     Cell "Intel" "vulkan" "off"   "intel-vulkan-off"
     Cell "Intel" "vulkan" "fsr31" "intel-vulkan-fsr31"
+    Cell "Intel" "vulkan" "xess"  "intel-vulkan-xess"
     Cell "Intel" "dx12"   "off"   "intel-dx12-off"
     Cell "Intel" "dx12"   "fsr31" "intel-dx12-fsr31"
     Cell "Intel" "dx12"   "fsr4"  "intel-dx12-fsr4"
@@ -63,6 +65,7 @@ $nvidia = @(
     Cell "NVIDIA" "vulkan" "off"   "nvidia-vulkan-off"
     Cell "NVIDIA" "vulkan" "fsr31" "nvidia-vulkan-fsr31"
     Cell "NVIDIA" "vulkan" "dlss"  "nvidia-vulkan-dlss"
+    Cell "NVIDIA" "vulkan" "xess"  "nvidia-vulkan-xess"
     Cell "NVIDIA" "dx12"   "off"   "nvidia-dx12-off"
     Cell "NVIDIA" "dx12"   "fsr31" "nvidia-dx12-fsr31"
     Cell "NVIDIA" "dx12"   "fsr4"  "nvidia-dx12-fsr4"
@@ -76,7 +79,8 @@ if (-not $SkipNative) {
         Cell "AMD" "dx12"   "fsr4"  "amd-dx12-fsr4-native"    "native"
     )
     $intel += @(
-        Cell "Intel" "dx12" "fsr31" "intel-dx12-fsr31-native" "native"
+        Cell "Intel" "dx12"   "fsr31" "intel-dx12-fsr31-native"  "native"
+        Cell "Intel" "vulkan" "xess"  "intel-vulkan-xess-native" "native"
     )
     $nvidia += @(
         Cell "NVIDIA" "vulkan" "dlss" "nvidia-vulkan-dlss-native" "native"
