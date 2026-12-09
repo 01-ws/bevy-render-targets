@@ -350,3 +350,34 @@ degrees; DLSS, FSR 3.1 and FSR 1 at Quality) against TAA, 4K, auto exposure:
 levels. What is left is at edges, in foliage and on the smallest lights, where
 the upscaler works from fewer pixels. XeSS (DX12, against TAA on DX12) at
 Quality on Le Paris Club: 2.58% before the contact-shadow change, 0.83% after.
+
+## `bevy_post_process` 0.20.1: auto exposure that stays off
+
+### What was wrong
+
+Taking `AutoExposure` off a camera did not stop auto exposure. The demo's
+Auto exposure row (and `BISTRO_DETERMINISTIC`, which turns it off after the
+first frames) left the exposure adapting: on the RTX 4090, after a camera
+cut into the bar, the picture brightened from block luma 20 to 78 over about
+ten seconds with auto exposure "off", and a capture plan's first capture
+after a cut differed from a later one by FLIP 0.25.
+
+- `extract_buffers` (`src/auto_exposure/buffers.rs`) collected the removals
+  from `RemovedComponents<AutoExposure>`, which are main-world entities,
+  and `prepare_buffers` removed them from a map kept by render entity:
+  nothing was ever removed, and the node kept finding the view's buffer.
+- `queue_view_auto_exposure_pipelines` (`src/auto_exposure/mod.rs`) only
+  inserts `ViewAutoExposurePipeline`; the render entity of a view is kept,
+  so the component stayed with it.
+
+### The change
+
+- `extract_buffers` looks up each removed camera's `RenderEntity`; a camera
+  despawned with it has none, and its render entity is gone anyway.
+- `queue_view_auto_exposure_pipelines` removes `ViewAutoExposurePipeline`
+  from views that no longer have `AutoExposure`.
+- A test in `buffers.rs` checks that a removal names the render entity
+  (`cargo test -p bevy_post_process --lib auto_exposure`).
+
+Turning auto exposure on again starts it from exposure 0, as a new camera
+does.
