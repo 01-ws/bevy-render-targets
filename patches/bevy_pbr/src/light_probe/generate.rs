@@ -19,7 +19,7 @@ use bevy_core_pipeline::mip_generation::{
 use bevy_ecs::{
     component::Component,
     entity::Entity,
-    query::Without,
+    query::{With, Without},
     resource::Resource,
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res, ResMut},
@@ -153,6 +153,7 @@ impl Plugin for EnvironmentMapGenerationPlugin {
                         .chain()
                         .after(RenderSystems::PrepareBindGroups)
                         .before(RenderSystems::Render),
+                    drop_stale_filter_cursors.after(RenderSystems::PrepareBindGroups),
                 ),
             )
             .add_systems(
@@ -447,6 +448,95 @@ pub struct FilteringConstants {
     sample_count: u32,
     roughness: f32,
     noise_size_bits: UVec2,
+    /// The first cubemap face this dispatch writes, so that a mip's six faces
+    /// can be spread over more than one frame.
+    face_offset: u32,
+}
+
+/// What one frame may spend on the convolution of one cubemap, in
+/// samples × texels: the radiance pass takes `sample_count` samples per texel
+/// (one on the mirror mip), the irradiance pass 1024. Cutting the work into
+/// items no larger than this bounds every frame's share of a filter; see
+/// [`filter_plan`]. 8 M is about a tenth of a 1024 × 1024 cubemap on the GPU
+/// class this was measured on (BC-250, RADV).
+const FILTER_BUDGET_OPS: u64 = 8_000_000;
+
+/// One frame's share of the convolution of one cubemap: the radiance pass of
+/// one mip level for `faces` faces from `face_offset`, or (with `mip: None`)
+/// the irradiance pass.
+#[derive(Clone, Copy)]
+struct FilterItemPlan {
+    mip: Option<u32>,
+    face_offset: u32,
+    faces: u32,
+}
+
+/// Samples the radiance shader takes per texel of a mip level. Mip 0 is a
+/// mirror (roughness 0) and takes the single-tap path.
+fn mip_samples(mip: u32, mip_count: u32) -> u64 {
+    let roughness = mip as f32 / (mip_count - 1) as f32;
+    if roughness < 0.01 {
+        1
+    } else {
+        32u64 << (roughness * 4.0) as u32
+    }
+}
+
+/// The convolution of a cubemap of `base_size`, cut into the items that run
+/// one per frame: each mip level in face groups no larger than
+/// [`FILTER_BUDGET_OPS`], fine mips first, then the irradiance pass. Mip 1
+/// (roughness 0.1, 32 samples) is the expensive one; the faces of a mip that
+/// does not fit the budget are split, so no frame does a whole one.
+fn filter_plan(base_size: u32) -> Vec<FilterItemPlan> {
+    let mip_count = compute_mip_count(base_size);
+    let mut plan = Vec::new();
+    for mip in 0..mip_count {
+        let side = (base_size >> mip).max(1) as u64;
+        let per_face = side * side * mip_samples(mip, mip_count);
+        let faces = (FILTER_BUDGET_OPS / per_face.max(1)).clamp(1, 6) as u32;
+        let mut face_offset = 0;
+        while face_offset < 6 {
+            let n = faces.min(6 - face_offset);
+            plan.push(FilterItemPlan {
+                mip: Some(mip),
+                face_offset,
+                faces: n,
+            });
+            face_offset += n;
+        }
+    }
+    plan.push(FilterItemPlan {
+        mip: None,
+        face_offset: 0,
+        faces: 6,
+    });
+    plan
+}
+
+/// The number of frames a filter of a `base_size` cubemap takes, one item a
+/// frame: keep a [`GeneratedEnvironmentMapLight`] in place for this many
+/// frames to get one whole, accumulated map. A component that stays longer
+/// keeps filtering (a new pass starts after the last item).
+pub fn filter_frames(base_size: u32) -> u32 {
+    filter_plan(base_size).len() as u32
+}
+
+/// One frame's share of the convolution, ready to dispatch.
+#[derive(Component)]
+pub struct FilterItem {
+    pub bind_group: BindGroup,
+    pub workgroups: u32,
+    pub faces: u32,
+    pub irradiance: bool,
+}
+
+/// Which item of the plan runs next.
+#[derive(Component, Default)]
+pub struct FilterCursor {
+    /// Items in the plan last seen; a change (a new cubemap size) restarts the
+    /// pass.
+    pub items: usize,
+    pub next: usize,
 }
 
 /// Stores bind groups for the environment map generation pipelines
@@ -454,14 +544,15 @@ pub struct FilteringConstants {
 pub struct GeneratorBindGroups {
     pub downsampling_first: BindGroup,
     pub downsampling_second: BindGroup,
-    pub radiance: Vec<BindGroup>, // One per mip level
-    pub irradiance: BindGroup,
+    /// The convolution, one dispatch per frame.
+    pub filter: Vec<FilterItem>,
     pub copy: BindGroup,
 }
 
 /// Prepares bind groups for environment map generation pipelines
 pub fn prepare_generated_environment_map_bind_groups(
     light_probes: Query<(Entity, &IntermediateTextures, &RenderEnvironmentMap)>,
+    cursors: Query<(), With<FilterCursor>>,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
     queue: Res<RenderQueue>,
@@ -606,79 +697,97 @@ pub fn prepare_generated_environment_map_bind_groups(
                 ..Default::default()
             });
 
-        // Create radiance map bind groups for each mip level
-        let num_mips = mip_count as usize;
-        let mut radiance_bind_groups = Vec::with_capacity(num_mips);
+        // One bind group per item of the plan. The face offset lives in the
+        // constants, so a mip level's faces can be split over frames.
+        let num_mips = mip_count;
+        let mut filter: Vec<FilterItem> = Vec::with_capacity(filter_plan(base_size).len());
+        for item in filter_plan(base_size) {
+            match item.mip {
+                Some(mip) => {
+                    let roughness = mip as f32 / (num_mips - 1) as f32;
+                    let sample_count = 32u32 * 2u32.pow((roughness * 4.0) as u32);
 
-        for mip in 0..num_mips {
-            // Calculate roughness from 0.0 (mip 0) to 0.889 (mip 8)
-            // We don't need roughness=1.0 as a mip level because it's handled by the separate diffuse irradiance map
-            let roughness = mip as f32 / (num_mips - 1) as f32;
-            let sample_count = 32u32 * 2u32.pow((roughness * 4.0) as u32);
+                    let radiance_constants = FilteringConstants {
+                        mip_level: mip as f32,
+                        sample_count,
+                        roughness,
+                        noise_size_bits,
+                        face_offset: item.face_offset,
+                    };
 
-            let radiance_constants = FilteringConstants {
-                mip_level: mip as f32,
-                sample_count,
-                roughness,
-                noise_size_bits,
-            };
+                    let mut radiance_constants_buffer = UniformBuffer::from(radiance_constants);
+                    radiance_constants_buffer.write_buffer(&render_device, &queue);
 
-            let mut radiance_constants_buffer = UniformBuffer::from(radiance_constants);
-            radiance_constants_buffer.write_buffer(&render_device, &queue);
+                    let mip_storage_view = create_storage_view(
+                        &env_map_light.specular_map.texture,
+                        mip,
+                        &render_device,
+                    );
+                    let bind_group = render_device.create_bind_group(
+                        Some(
+                            format!("radiance_bind_group_mip_{mip}_face_{}", item.face_offset)
+                                .as_str(),
+                        ),
+                        &pipeline_cache.get_bind_group_layout(&layouts.radiance),
+                        &BindGroupEntries::sequential((
+                            &textures.environment_map.default_view,
+                            &samplers.linear,
+                            &mip_storage_view,
+                            &radiance_constants_buffer,
+                            &stbn_texture_view,
+                        )),
+                    );
 
-            let mip_storage_view = create_storage_view(
-                &env_map_light.specular_map.texture,
-                mip as u32,
-                &render_device,
-            );
-            let bind_group = render_device.create_bind_group(
-                Some(format!("radiance_bind_group_mip_{mip}").as_str()),
-                &pipeline_cache.get_bind_group_layout(&layouts.radiance),
-                &BindGroupEntries::sequential((
-                    &textures.environment_map.default_view,
-                    &samplers.linear,
-                    &mip_storage_view,
-                    &radiance_constants_buffer,
-                    &stbn_texture_view,
-                )),
-            );
+                    let side = (base_size >> mip).max(1);
+                    filter.push(FilterItem {
+                        bind_group,
+                        workgroups: side.div_ceil(8),
+                        faces: item.faces,
+                        irradiance: false,
+                    });
+                }
+                None => {
+                    // The diffuse pass: one dispatch, 32 × 32 × 6.
+                    let irradiance_constants = FilteringConstants {
+                        mip_level: 0.0,
+                        // 32 phi, 32 theta = 1024 samples total
+                        sample_count: 1024,
+                        roughness: 1.0,
+                        noise_size_bits,
+                        face_offset: 0,
+                    };
 
-            radiance_bind_groups.push(bind_group);
+                    let mut irradiance_constants_buffer = UniformBuffer::from(irradiance_constants);
+                    irradiance_constants_buffer.write_buffer(&render_device, &queue);
+
+                    let irradiance_map = env_map_light.diffuse_map.texture.create_view(
+                        &TextureViewDescriptor {
+                            dimension: Some(TextureViewDimension::D2Array),
+                            ..Default::default()
+                        },
+                    );
+
+                    let bind_group = render_device.create_bind_group(
+                        "irradiance_bind_group",
+                        &pipeline_cache.get_bind_group_layout(&layouts.irradiance),
+                        &BindGroupEntries::sequential((
+                            &textures.environment_map.default_view,
+                            &samplers.linear,
+                            &irradiance_map,
+                            &irradiance_constants_buffer,
+                            &stbn_texture_view,
+                        )),
+                    );
+
+                    filter.push(FilterItem {
+                        bind_group,
+                        workgroups: 4,
+                        faces: 6,
+                        irradiance: true,
+                    });
+                }
+            }
         }
-
-        // Create irradiance bind group
-        let irradiance_constants = FilteringConstants {
-            mip_level: 0.0,
-            // 32 phi, 32 theta = 1024 samples total
-            sample_count: 1024,
-            roughness: 1.0,
-            noise_size_bits,
-        };
-
-        let mut irradiance_constants_buffer = UniformBuffer::from(irradiance_constants);
-        irradiance_constants_buffer.write_buffer(&render_device, &queue);
-
-        // create a 2d array view
-        let irradiance_map =
-            env_map_light
-                .diffuse_map
-                .texture
-                .create_view(&TextureViewDescriptor {
-                    dimension: Some(TextureViewDimension::D2Array),
-                    ..Default::default()
-                });
-
-        let irradiance_bind_group = render_device.create_bind_group(
-            "irradiance_bind_group",
-            &pipeline_cache.get_bind_group_layout(&layouts.irradiance),
-            &BindGroupEntries::sequential((
-                &textures.environment_map.default_view,
-                &samplers.linear,
-                &irradiance_map,
-                &irradiance_constants_buffer,
-                &stbn_texture_view,
-            )),
-        );
 
         // Create copy bind group (source env map → destination mip0)
         let src_view = env_map_light
@@ -700,10 +809,25 @@ pub fn prepare_generated_environment_map_bind_groups(
         commands.entity(entity).insert(GeneratorBindGroups {
             downsampling_first: downsampling_first_bind_group,
             downsampling_second: downsampling_second_bind_group,
-            radiance: radiance_bind_groups,
-            irradiance: irradiance_bind_group,
+            filter,
             copy: copy_bind_group,
         });
+        if cursors.get(entity).is_err() {
+            commands.entity(entity).insert(FilterCursor::default());
+        }
+    }
+}
+
+/// Drops a filter's progress once its cubemap is gone, so the next one starts
+/// a pass from the first item instead of somewhere in the middle.
+pub fn drop_stale_filter_cursors(
+    mut commands: Commands,
+    cursors: Query<(Entity, Option<&RenderEnvironmentMap>), With<FilterCursor>>,
+) {
+    for (entity, live) in &cursors {
+        if live.is_none() {
+            commands.entity(entity).remove::<FilterCursor>();
+        }
     }
 }
 
@@ -844,7 +968,7 @@ pub fn downsampling_system(
 }
 
 pub fn filtering_system(
-    query: Query<(&GeneratorBindGroups, &RenderEnvironmentMap)>,
+    mut query: Query<(&GeneratorBindGroups, &mut FilterCursor)>,
     pipeline_cache: Res<PipelineCache>,
     pipelines: Option<Res<GeneratorPipelines>>,
     mut ctx: RenderContext,
@@ -864,56 +988,46 @@ pub fn filtering_system(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
-    for (bind_groups, env_map_light) in &query {
-        // Radiance convolution pass
+    for (bind_groups, mut cursor) in &mut query {
+        // A plan of another length is a new cubemap: start the pass over.
+        if cursor.items != bind_groups.filter.len() {
+            cursor.items = bind_groups.filter.len();
+            cursor.next = 0;
+        }
+
+        let Some(item) = bind_groups.filter.get(cursor.next) else {
+            cursor.next = 0;
+            continue;
+        };
+
+        // One item a frame: a slice of one mip level's faces, or the
+        // irradiance pass. The map is whole again when the last one has run;
+        // the next frame starts a new pass, so a component that stays keeps
+        // the map current at a bounded cost per frame.
         {
             let mut compute_pass =
                 ctx.command_encoder()
                     .begin_compute_pass(&ComputePassDescriptor {
-                        label: Some("lightprobe_radiance_map"),
+                        label: Some("lightprobe_filter_item"),
                         timestamp_writes: None,
                     });
 
-            let pass_span = diagnostics.pass_span(&mut compute_pass, "lightprobe_radiance_map");
+            let pass_span = diagnostics.pass_span(&mut compute_pass, "lightprobe_filter_item");
 
-            compute_pass.set_pipeline(radiance_pipeline);
-
-            let base_size = env_map_light.specular_map.texture_descriptor.size.width;
-
-            // Process each mip at different roughness levels
-            for (mip, bind_group) in bind_groups.radiance.iter().enumerate() {
-                compute_pass.set_bind_group(0, bind_group, &[]);
-
-                // Calculate dispatch size based on mip level
-                let mip_size = base_size >> mip;
-                let workgroup_count = mip_size.div_ceil(8);
-
-                // Dispatch for all 6 faces
-                compute_pass.dispatch_workgroups(workgroup_count, workgroup_count, 6);
-            }
+            compute_pass.set_pipeline(if item.irradiance {
+                irradiance_pipeline
+            } else {
+                radiance_pipeline
+            });
+            compute_pass.set_bind_group(0, &item.bind_group, &[]);
+            compute_pass.dispatch_workgroups(item.workgroups, item.workgroups, item.faces);
 
             pass_span.end(&mut compute_pass);
         }
 
-        // Irradiance convolution pass
-        // Generate the diffuse environment map
-        {
-            let mut compute_pass =
-                ctx.command_encoder()
-                    .begin_compute_pass(&ComputePassDescriptor {
-                        label: Some("lightprobe_irradiance_map"),
-                        timestamp_writes: None,
-                    });
-
-            let irr_span = diagnostics.pass_span(&mut compute_pass, "lightprobe_irradiance_map");
-
-            compute_pass.set_pipeline(irradiance_pipeline);
-            compute_pass.set_bind_group(0, &bind_groups.irradiance, &[]);
-
-            // 32×32 texture processed with 8×8 workgroups for all 6 faces
-            compute_pass.dispatch_workgroups(4, 4, 6);
-
-            irr_span.end(&mut compute_pass);
+        cursor.next += 1;
+        if cursor.next >= bind_groups.filter.len() {
+            cursor.next = 0;
         }
     }
 }

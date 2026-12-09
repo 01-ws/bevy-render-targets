@@ -207,6 +207,29 @@ marked `CORTAO patch` in the source. Detail and tables are in
   with a warning.
 - **Upstream:** wgpu issue 8243.
 
+#### P12. Generated environment maps are filtered in one frame
+
+- **Where:** `bevy_pbr` 0.20.1 (`light_probe/generate.rs`,
+  `environment_filter.wesl`).
+- **Symptom:** a scene that re-captures its environment map while the light
+  changes stutters at each capture. The Bistro street probe on the BC-250 at
+  2560x1440 had 4-frame bursts of 33-54 ms against an 18 ms median, and
+  under the tour's moving sky the 1% low was 24.5-27 FPS against 43 without
+  the probe.
+- **Cause:** `GeneratedEnvironmentMapLight` convolves the whole cubemap
+  (radiance at every mip, and irradiance) in one frame, and does it again
+  every frame the component stays.
+- **Change:** the convolution is cut into items of at most 8 M sample-texels:
+  a mip level for a run of faces, a single face where a mip does not fit, or
+  the irradiance pass. One item is dispatched a frame, and the previous
+  filtered map stays bound until the new one is complete. `filter_frames(size)`
+  says how many frames a map takes (18 for 1024^2). The settled result
+  matches the one-frame filter within run-to-run noise. On the same tour:
+  1% low 31.2-32.6, mean 59.2-59.6 against 54-55 FPS, and the filter is gone
+  from the frame-time tail.
+- **Upstream:** a candidate for Bevy, as time-sliced filtering of generated
+  environment maps.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size

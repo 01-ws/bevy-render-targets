@@ -119,8 +119,9 @@ const SKY_LIGHT: f32 = 0.35;
 const LAMP_LIT: f32 = 0.35;
 /// Frames between two faces of a cubemap that is taken while the demo runs.
 const FACE_GAP: u32 = 7;
-/// Frames the filter keeps running after the last face.
-const FILTER_FRAMES: u32 = 4;
+/// How long the filter runs after the last face is not a constant: the
+/// convolution is time-sliced one item a frame (bevy_pbr's `filter_frames`),
+/// so the length follows the face size. See `capture`.
 
 /// Which way each face of a cubemap looks and where its top is, in the order
 /// of the texture's layers. Bevy looks cubemaps up with Z turned round.
@@ -520,6 +521,7 @@ fn capture_clouds(
 fn capture(
     time: Res<Time>,
     mut state: ResMut<Capture>,
+    captured: Res<CaptureImages>,
     meshes: Query<(), With<Mesh3d>>,
     suns: Query<(&DirectionalLight, &GlobalTransform), With<SunLight>>,
     lamps: Res<LampLevel>,
@@ -569,7 +571,11 @@ fn capture(
     // The face drawn last frame is in the cubemap now.
     if state.face.take().is_some() && state.queued == 0 {
         state.taken += 1;
-        state.filter = FILTER_FRAMES;
+        // One item of the filter a frame, so the filter needs a frame per
+        // item: the whole map is filtered once `filter` reaches 0 again. The
+        // extra frames are the ones the component takes to reach the render
+        // world, plus one so the last item (the irradiance pass) is in.
+        state.filter = bevy::pbr::generate::filter_frames(captured.side) + 2;
     } else if state.filter > 0 {
         state.filter -= 1;
     }
