@@ -87,7 +87,9 @@ DX12 path is present/CPU-bound here, so upscaling does not pay off.
 Not available by design or driver:
 
 - DLSS on AMD/Intel.
-- FSR 4 / XeSS on Vulkan (DX12-only in this integration).
+- FSR 4 / XeSS on Vulkan (DX12-only in this integration on 2026-12-04).
+  (Superseded for XeSS 2026-12-05: XeSS has a Vulkan path, `docs/xess.md`.
+  FSR 4 is still DX12 only.)
 - XeSS on Intel driver `31.0.101.3962` (`XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`).
 - FSR/DLSS on Intel DX12 driver `32.x` (the `RendererCompatibility` gate; the
   WGSL FSR path TDRs on that driver). Use XeSS/Off there, or set

@@ -229,7 +229,7 @@ fn driver_version(driver: &str, driver_info: &str) -> String {
 /// preferred_backend = "vulkan"
 ///
 /// [notes]
-/// dx12 = "Needed for XeSS and FSR 4."
+/// dx12 = "Needed for FSR 4."
 ///
 /// [[modes]]
 /// label = "Benchmark"
@@ -575,7 +575,7 @@ mod tests {
             backends = ["vulkan", "dx12"]
             preferred_backend = "vulkan"
             [notes]
-            dx12 = "Needed for XeSS and FSR 4."
+            dx12 = "Needed for FSR 4."
             [[modes]]
             label = "Benchmark"
             args = ["--benchmark"]
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(config.modes[0].args, ["--benchmark"]);
         assert_eq!(config.modes[0].hint, "");
         assert_eq!(config.backends, [Backend::Vulkan, Backend::Dx12]);
-        assert_eq!(config.notes[&Backend::Dx12], "Needed for XeSS and FSR 4.");
+        assert_eq!(config.notes[&Backend::Dx12], "Needed for FSR 4.");
         assert!(config.hide_console);
     }
 

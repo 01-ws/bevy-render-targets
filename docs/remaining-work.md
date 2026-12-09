@@ -186,7 +186,7 @@ Expected behaviour:
 | Graphics API | Vulkan only; the launcher should list Vulkan alone, as it lists Metal alone on the Mac. |
 | CORTAO, VBAO, CACAO, clouds, FSR 1 | WGSL; expected to run. |
 | FSR 3.1 | The WGSL passes used on the Mac are the path; the native FidelityFX build is Windows today. Which one the Linux build takes is unconfirmed. |
-| FSR 4, XeSS | DX12 runtimes; not on Linux. Not listed. |
+| FSR 4, XeSS | Windows-only runtimes (FSR 4: DX12; XeSS: DX12 and Vulkan); Intel and AMD ship none for Linux. Not listed. |
 | DLSS | NVIDIA only; not listed. |
 | Frame generation | Bound to the Windows swapchain work; expected unavailable, unconfirmed. |
 | Solari | Runs if RADV exposes ray queries and the binding-array features on this GPU; otherwise no Lighting row. Watch memory with 16 GB shared. |

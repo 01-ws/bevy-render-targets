@@ -22,7 +22,7 @@ upscaling = ["dep:bevy_upscalers"]
 dxc = ["bevy/statically-linked-dxc"]
 # AMD FSR Upscaling 4.x through AMD's signed DX12 runtime (FSR SDK 2.4).
 fsr4 = ["upscaling", "bevy_upscalers/fsr4"]
-# Intel XeSS through Intel's signed DX12 runtime.
+# Intel XeSS through Intel's signed runtime, on DX12 and Vulkan (Windows).
 xess = ["upscaling", "bevy_upscalers/xess"]
 # Convenience feature that also enables NVIDIA DLSS and downloads the SDK at build time.
 dlss = ["upscaling", "bevy_upscalers/dlss", "bevy_upscalers/auto-install"]

@@ -357,12 +357,15 @@ leaves the camera's selection alone (unit test
 | FSR 3.1 | RX 6850M XT, RTX 3050 Ti (build without `dlss`) | runs |
 | DLSS SR | RTX 3050 Ti | runs |
 | MetalFX | A18 Pro | runs |
-| XeSS, FSR 4 | nowhere | cannot be combined with Solari today |
+| XeSS | nowhere yet | possible on Vulkan, not run |
+| FSR 4 | nowhere | cannot be combined with Solari today |
 
-XeSS and FSR 4 are DX12 runtimes, and Solari does not run on DX12 in wgpu 30.
-On Vulkan `UpscalerReasons` says why they are missing; on DX12
-`LightingReasons` and `SolariDenoiserReasons` say why Solari is. Nothing is
-substituted in either case. No code of the filter stands in their way.
+FSR 4 is a DX12 runtime, and Solari does not run on DX12 in wgpu 30. On
+Vulkan `UpscalerReasons` says why FSR 4 is missing; on DX12 `LightingReasons`
+and `SolariDenoiserReasons` say why Solari is. Nothing is substituted in either
+case. XeSS has had a Vulkan path since 2026-12-05 ([`xess.md`](xess.md)), so
+XeSS after SVGF on Vulkan is a combination nothing forbids and nobody has run.
+No code of the filter stands in the way of either.
 
 FSR 1 is the weakest partner: it is spatial, so nothing after the filter
 averages over time, and a little grain stays in foliage.
