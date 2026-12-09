@@ -143,8 +143,9 @@ From the bench: `label` (the capture name), `demo_version`,
 `timestamp_unix`, `os`, `kernel`, `cpu`, `cpu_cores`, `memory`, `adapter`,
 `backend`, `driver`, `driver_version`, `output` (the window's physical size,
 `[w,h]`), `present`, `ao`, `lighting`, `solari_restir`, `solari_denoiser`,
-`upscaler_requested`, `quality`, `upscaler_running`, `viewport` (the render
-size), `upscaler_unavailable`, `upscaler_failed`, `xess_version`,
+`upscaler_requested`, `quality`, `upscaler_running`, `viewport` (the camera's
+viewport: the output size; the upscaler's render size is not recorded),
+`upscaler_unavailable`, `upscaler_failed`, `xess_version`,
 `fsr_provider`, `frames`, `mean_ms`, `fps`, `p50_ms`, `p95_ms`, `p99_ms`,
 `fps_1pct_low`, `max_ms`, `frame_ms` (with `BISTRO_BENCH_FRAMES=1`), `gpu_ms`
 and `gpu_total_ms` (with `BISTRO_GPU_TIMINGS=1`), `cpu_ms`, `cpu_phases`,

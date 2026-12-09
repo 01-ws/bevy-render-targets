@@ -760,7 +760,7 @@ fn capture_line(
     if let Some((frames, seconds, reflections)) = run.settled {
         extra.push((
             "settled",
-            json!({ "frames": frames, "seconds": (seconds * 1000.0).round() / 1000.0, "reflections": reflections }),
+            json!({ "frames": frames, "seconds": (f64::from(seconds) * 1000.0).round() / 1000.0, "reflections": reflections }),
         ));
     }
     if let Some(features) = features {
