@@ -25,6 +25,9 @@ fn pick(
         return current;
     }
     let old = old?;
+    // The first lookup is an early capability probe, made before Bevy's log
+    // subscriber exists, so a log line alone is lost there: the notice goes
+    // to stderr once, and to the log on every lookup (a few per run).
     static WARNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let first = WARNED
         .get_or_init(Default::default)
@@ -32,8 +35,9 @@ fn pick(
         .map(|mut warned| warned.insert(legacy))
         .unwrap_or(false);
     if first {
-        bevy::log::warn!("{legacy} is deprecated: set {name} instead");
+        eprintln!("warning: {legacy} is deprecated: set {name} instead");
     }
+    bevy::log::warn!("{legacy} is deprecated: set {name} instead");
     Some(old)
 }
 
