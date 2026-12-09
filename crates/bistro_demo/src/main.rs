@@ -2013,6 +2013,10 @@ fn interior_fit() -> Transform {
 /// Takes the dining room file's copy of the bistro's building out (see
 /// `interior_fit`): the street file's building is the one that is drawn.
 /// `BISTRO_INTERIOR_SHELL=1` keeps both.
+///
+/// The other observers of [`WorldInstanceReady`] may run before or after
+/// this one (Bevy orders them by a hash of their entities) and queue commands
+/// for the shell's entities: theirs are `try_` commands.
 fn drop_interior_shell(
     scene_ready: On<WorldInstanceReady>,
     interiors: Query<(), With<InteriorScene>>,
@@ -2423,7 +2427,9 @@ fn fix_scene_materials(
                     } else {
                         GLASS_REFLECTANCE_SKY_ONLY
                     });
-                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+                // `try_`: `drop_interior_shell` may have despawned it (see
+                // `scene_observer_tests`).
+                commands.entity(entity).try_insert(bevy::light::NotShadowCaster);
             }
 
             // Drinks. The scene's wine, beer and ice are alpha-blended, and
@@ -2481,7 +2487,7 @@ fn fix_scene_materials(
                     material.double_sided = true;
                     material.cull_mode = None;
                     material.thickness = 0.2;
-                    commands.entity(entity).insert(TransmittedShadowReceiver);
+                    commands.entity(entity).try_insert(TransmittedShadowReceiver);
                 }
                 AlphaMode::Opaque => {
                     material.double_sided = false;
@@ -2494,7 +2500,85 @@ fn fix_scene_materials(
         // The source file contains a few authoring cameras. Keep its lights:
         // the interior relies on them.
         if cameras.get(entity).is_ok() {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
+/// The observers of a scene that is ready do not depend on each other's
+/// order. Bevy runs the observers of one event in the order of a hash of
+/// their entities, and any resource or entity added at start-up can change
+/// it: when `drop_interior_shell` ran before `fix_scene_materials`, the
+/// second inserted components into the shell it had despawned, and the
+/// demo panicked as the dining room appeared (2026-12-09, a capture plan
+/// with `deterministic = true`, whose resource moved the observers).
+#[cfg(test)]
+mod scene_observer_tests {
+    use super::*;
+    use bevy::asset::uuid::Uuid;
+    use bevy::reflect::{FromReflect, tuple_struct::DynamicTupleStruct};
+    use bevy::world_serialization::InstanceId;
+
+    fn instance_id() -> InstanceId {
+        let mut id = DynamicTupleStruct::default();
+        id.insert(Uuid::nil());
+        InstanceId::from_reflect(&id).expect("InstanceId is a Uuid")
+    }
+
+    /// The dining room's shell, with glass and a cut-out leaf in it, and
+    /// glass outside it; the observers registered after `padding` entities
+    /// and in either order, so that every order they can run in is seen.
+    fn interior_ready(padding: usize, shell_first: bool) -> (World, Entity, Entity) {
+        let mut world = World::new();
+        world.insert_resource(Cli::default());
+        world.init_resource::<LampMaterials>();
+        world.init_resource::<TranslucentMaterials>();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let glass = materials.add(StandardMaterial {
+            specular_transmission: 0.9,
+            ..default()
+        });
+        let leaf = materials.add(StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..default()
+        });
+        world.insert_resource(materials);
+        for _ in 0..padding {
+            world.spawn_empty();
+        }
+        if shell_first {
+            world.add_observer(drop_interior_shell);
+            world.add_observer(fix_scene_materials);
+        } else {
+            world.add_observer(fix_scene_materials);
+            world.add_observer(drop_interior_shell);
+        }
+        let root = world.spawn(InteriorScene).id();
+        let shell = world
+            .spawn((Name::new(INTERIOR_SHELL), ChildOf(root)))
+            .id();
+        world.spawn((MeshMaterial3d(glass.clone()), ChildOf(shell)));
+        world.spawn((MeshMaterial3d(leaf), ChildOf(shell)));
+        let pane = world.spawn((MeshMaterial3d(glass), ChildOf(root))).id();
+        world.trigger(WorldInstanceReady {
+            entity: root,
+            instance_id: instance_id(),
+        });
+        world.flush();
+        (world, shell, pane)
+    }
+
+    #[test]
+    fn the_shell_goes_and_the_rest_is_fixed_in_any_observer_order() {
+        for padding in 0..16 {
+            for shell_first in [true, false] {
+                let (world, shell, pane) = interior_ready(padding, shell_first);
+                assert!(world.get_entity(shell).is_err(), "the shell stays");
+                assert!(
+                    world.get::<bevy::light::NotShadowCaster>(pane).is_some(),
+                    "the pane casts a shadow"
+                );
+            }
         }
     }
 }
