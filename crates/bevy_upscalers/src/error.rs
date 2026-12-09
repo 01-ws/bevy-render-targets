@@ -38,6 +38,16 @@ pub enum FrameGenError {
     },
     /// A native vendor path (FSR 4 or XeSS) refused or could not load.
     Native(String),
+    /// The vendor runtime of a native technique (FSR 4 or XeSS) is not deployed on this machine:
+    /// not something the GPU cannot do, but an installation that lacks a file.
+    RuntimeMissing {
+        /// The technique.
+        what: &'static str,
+        /// The runtime's file name.
+        dll: &'static str,
+        /// The environment variable that can name it.
+        variable: &'static str,
+    },
 }
 
 impl fmt::Display for FrameGenError {
@@ -59,6 +69,11 @@ impl fmt::Display for FrameGenError {
             Self::Dlss { what, code, reason } => write!(f, "{what}: {reason} ({code:#010x})"),
             Self::Fsr { what, message } => write!(f, "FSR, {what}: {message}"),
             Self::Native(message) => write!(f, "{message}"),
+            Self::RuntimeMissing { what, dll, variable } => write!(
+                f,
+                "{what} runtime not found: deploy {dll} next to the executable or set {variable} \
+                 (a build with bevy_upscalers' `auto-install` feature provisions it)"
+            ),
         }
     }
 }

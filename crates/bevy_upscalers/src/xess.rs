@@ -1,7 +1,8 @@
 //! Intel XeSS super resolution on DirectX 12 and Vulkan.
 //!
 //! XeSS 3 exposes a plain C API in `libxess.dll`. The runtime is not shipped by
-//! this crate; deploy Intel's signed DLL next to the executable.
+//! this crate; deploy Intel's signed DLL next to the executable, or build with
+//! `auto-install`, which provisions it (see `runtime_dll` for where it is looked for).
 //!
 //! On DirectX 12 XeSS records into a command list of its own (see `native`).
 //! On Vulkan it records into a command buffer of its own, and the device needs
@@ -18,13 +19,14 @@ use windows::core::Interface;
 
 use crate::FrameGenError;
 use crate::native::{self, CommandLists};
+use crate::runtime_dll::{Dll, Unavailable};
 use crate::upscaling::UpscalingQuality;
 
 const DLL: &str = "libxess.dll";
 const WHAT: &str = "XeSS";
 
 /// The runtime version when it can create a context on this device; why not otherwise.
-pub(crate) fn available(device: &wgpu::Device) -> Result<String, String> {
+pub(crate) fn available(device: &wgpu::Device) -> Result<String, Unavailable> {
     match XessUpscaler::new(device, UpscalingQuality::Quality, [64, 64]) {
         Ok(upscaler) => {
             let version = upscaler.version.clone();
@@ -33,12 +35,9 @@ pub(crate) fn available(device: &wgpu::Device) -> Result<String, String> {
             Ok(version)
         }
         Err(error) => {
-            let reason = match error {
-                FrameGenError::Native(reason) => reason,
-                other => other.to_string(),
-            };
-            info!("XeSS is off: {reason}");
-            Err(reason)
+            let unavailable = Unavailable::from(error);
+            info!("XeSS is off: {}", unavailable.reason);
+            Err(unavailable)
         }
     }
 }
@@ -569,34 +568,16 @@ fn quality_value(quality: UpscalingQuality) -> u32 {
     }
 }
 
+/// `libxess.dll`, for `runtime_dll` to find.
+const RUNTIME: Dll = Dll {
+    name: DLL,
+    what: WHAT,
+    variable: "BEVY_RENDER_TARGETS_XESS_DLL",
+    legacy: "CORTAO_XESS_DLL",
+    provisioned: &crate::runtime_pins::XESS,
+};
+
+/// The runtime to load: see `runtime_dll` for where it is looked for.
 pub(crate) fn find_dll() -> Result<PathBuf, FrameGenError> {
-    if let Some(path) = crate::runtime_dll::override_path("BEVY_RENDER_TARGETS_XESS_DLL", "CORTAO_XESS_DLL") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join(DLL));
-    }
-    candidates.push(PathBuf::from(DLL));
-    if let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR") {
-        candidates.push(
-            PathBuf::from(manifest)
-                .join("target")
-                .join("runtime")
-                .join(DLL),
-        );
-    }
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            FrameGenError::Native(format!(
-                "XeSS runtime not found: deploy {DLL} next to the executable or set BEVY_RENDER_TARGETS_XESS_DLL"
-            ))
-        })
+    crate::runtime_dll::find(&RUNTIME)
 }

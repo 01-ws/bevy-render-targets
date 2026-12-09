@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `auto-install` also provisions the FSR 4 and XeSS runtime DLLs on Windows x64 when `fsr4` / `xess`
+  is enabled: the pinned SDK archives are downloaded, the DLLs taken out and checked by SHA-256, and
+  cached in `target/**/vendor-runtimes/`. The runtime looks there last, from the executable's
+  position, and loads a cached file only when it hashes to its pin. `BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD`
+  skips the download.
+- `FrameGenError::RuntimeMissing`, and `UpscalerStatus::fsr4_runtime_missing` /
+  `xess_runtime_missing` / `runtime_missing()`: a runtime that is not deployed is told apart from a GPU
+  or platform that cannot run the technique.
+
 ## 0.1.0
 
 The first version of this crate. It is derived from `bevy_framegen` 0.1.1.

@@ -1,7 +1,11 @@
 # bevy_upscalers
 
-> FSR 4 and XeSS load their runtime DLLs from next to the executable or from
-> `BEVY_RENDER_TARGETS_FSR4_DLL` / `BEVY_RENDER_TARGETS_XESS_DLL`. The DLLs are not shipped here.
+> FSR 4 and XeSS load their runtime DLLs from `BEVY_RENDER_TARGETS_FSR4_DLL` /
+> `BEVY_RENDER_TARGETS_XESS_DLL` or from next to the executable. The DLLs are not shipped here: with
+> `auto-install` (and `fsr4` / `xess`) the build downloads the pinned ones on Windows x64, checks their
+> SHA-256 and caches them in `target/**/vendor-runtimes/`, where a game still in the target directory
+> finds them. A runtime found nowhere is reported as missing (`UpscalerStatus::runtime_missing`), not
+> as something the GPU cannot do.
 
 More frames for [Bevy](https://bevy.org): **frame generation** and **temporal upscaling** with
 AMD FSR 1, FSR 3.1 and FSR 4, NVIDIA [DLSS](https://developer.nvidia.com/rtx/dlss), Intel XeSS and
