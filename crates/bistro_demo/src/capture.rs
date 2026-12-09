@@ -255,7 +255,7 @@ enum RunPhase {
         path: PathBuf,
         saved: Arc<AtomicBool>,
 
-        luma: Arc<Mutex<Option<Vec<f32>>>>,
+        luma: LumaSlot,
         until: Instant,
     },
     Done,
@@ -836,6 +836,9 @@ fn capture_line(
     Ok(line)
 }
 
+/// Where a frame read back from the GPU leaves its block luma.
+type LumaSlot = Arc<Mutex<Option<Vec<f32>>>>;
+
 /// How often a settle that waits for a still picture samples it.
 const SAMPLE_EVERY: Duration = Duration::from_millis(250);
 /// Changes under the threshold in a row that make the picture still: a
@@ -851,7 +854,7 @@ const GRID: (usize, usize) = (32, 18);
 #[derive(Default)]
 pub(crate) struct Stability {
     /// A sample asked for and not yet read back.
-    pending: Option<Arc<Mutex<Option<Vec<f32>>>>>,
+    pending: Option<LumaSlot>,
     last: Option<Vec<f32>>,
     next_sample: Option<Instant>,
     /// Changes under the threshold in a row.
@@ -986,7 +989,7 @@ fn grid_of(captured: &ScreenshotCaptured) -> Option<Vec<f32>> {
 }
 
 /// Reads the primary window's next frame back and reduces it to block luma.
-fn sample_luma(commands: &mut Commands) -> Arc<Mutex<Option<Vec<f32>>>> {
+fn sample_luma(commands: &mut Commands) -> LumaSlot {
     let grid = Arc::new(Mutex::new(None));
     let slot = grid.clone();
     commands.spawn(Screenshot::primary_window()).observe(
@@ -1001,10 +1004,7 @@ fn sample_luma(commands: &mut Commands) -> Arc<Mutex<Option<Vec<f32>>>> {
 
 /// The capture's screenshot, as F12 and the bench save it (Bevy's
 /// `save_to_disk`), and its block luma; the flag is set once it is written.
-fn take_screenshot(
-    commands: &mut Commands,
-    path: PathBuf,
-) -> (Arc<AtomicBool>, Arc<Mutex<Option<Vec<f32>>>>) {
+fn take_screenshot(commands: &mut Commands, path: PathBuf) -> (Arc<AtomicBool>, LumaSlot) {
     let saved = Arc::new(AtomicBool::new(false));
     let grid = Arc::new(Mutex::new(None));
     let (flag, slot) = (saved.clone(), grid.clone());
