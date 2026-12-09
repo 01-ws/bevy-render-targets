@@ -77,9 +77,22 @@ impl Pacer {
     }
 }
 
+/// How much of the wait is spun rather than slept: what a sleep here misses the deadline by.
+///
+/// macOS coalesces timers: a thread that has not said its timers matter is woken tens of
+/// milliseconds after its sleep was due - 40 ms measured for an 8 ms sleep on an idle Mac, and
+/// neither the thread's QoS class nor running the process in the foreground changes that.
+/// `wake_on_time` takes it away, but a
+/// sleep is still no sharper than about 2 ms there, so the wait it is used for has to stop that
+/// far short of the deadline. Elsewhere a sleep is good to well under a millisecond.
+#[cfg(target_os = "macos")]
+const SPIN: Duration = Duration::from_millis(3);
+#[cfg(not(target_os = "macos"))]
+const SPIN: Duration = Duration::from_micros(1500);
+
 /// Sleeps until `deadline`, to within microseconds: sleeps short of it and spins the rest.
 pub(crate) fn sleep_until(deadline: Instant) {
-    const SPIN: Duration = Duration::from_micros(1500);
+    wake_on_time();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -91,6 +104,47 @@ pub(crate) fn sleep_until(deadline: Instant) {
         }
     }
 }
+
+/// Asks the system to wake this thread's sleeps when they are due.
+///
+/// A sleep is coalesced with the other timers of the machine unless its thread says the timing
+/// matters: on macOS that is 20 to 60 ms late for an ordinary thread, however short the sleep,
+/// which no spinning afterwards can undo - the frame is presented late. Setting the thread's
+/// latency QoS policy explicitly is what changes that: measured on an A18 Pro Mac, an 8 ms sleep
+/// overran by a median of ~30 ms without it and by at most ~2 ms with tier 5. It says when the
+/// timers fire, not how the thread is scheduled: the priority is left alone.
+#[cfg(target_os = "macos")]
+fn wake_on_time() {
+    use std::cell::Cell;
+    thread_local! {
+        /// The policy stays on the thread it was set on, so once each.
+        static SET: Cell<bool> = const { Cell::new(false) };
+    }
+    if SET.replace(true) {
+        return;
+    }
+    // `THREAD_LATENCY_QOS_POLICY` from `mach/thread_policy.h`; `LATENCY_QOS_TIER_5` from
+    // `mach/task_policy.h`. The headers do not say which tier keeps timers tightest, so it was
+    // measured: tier 0 wakes as late as setting no policy at all (an 8 ms sleep overran by a
+    // median of ~44 ms), tier 5 by ~2 ms.
+    const POLICY: i32 = 7;
+    const TIER_5: i32 = (0xFF << 16) | 6;
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_mach_thread_np(thread: usize) -> u32;
+        fn thread_policy_set(thread: u32, flavour: i32, policy: *mut i32, count: u32) -> i32;
+    }
+    let mut tier = TIER_5;
+    // A thread the system will not hear the request from is no worse off than before.
+    unsafe {
+        let thread = pthread_mach_thread_np(pthread_self());
+        thread_policy_set(thread, POLICY, &mut tier, 1);
+    }
+}
+
+/// Nothing to ask for: elsewhere timers are not coalesced unless asked to be.
+#[cfg(not(target_os = "macos"))]
+fn wake_on_time() {}
 
 #[cfg(test)]
 mod tests {

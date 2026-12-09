@@ -88,7 +88,8 @@ fn main() {
         .set(WindowPlugin {
             primary_window: Some(Window {
                 title: "CORTAO - Bistro".into(),
-                resolution: (cli.width(), cli.height()).into(),
+                resolution: bevy::window::WindowResolution::new(cli.width(), cli.height())
+                    .with_scale_factor_override(1.0),
                 mode: if cli.fullscreen() {
                     // `Current` can fail before the window has a monitor on the
                     // Intel display; the primary monitor is the laptop panel.
