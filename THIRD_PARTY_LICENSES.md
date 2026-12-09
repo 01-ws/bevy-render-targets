@@ -181,6 +181,8 @@ them:
   License 1.1, Hack and emoji-icon-font under MIT.
 - The Apple-only bindings `objc2`, `objc2-metal` and `objc2-metal-fx` are MIT
   or Zlib OR Apache-2.0 OR MIT.
+- BSD-3-Clause: `flip-rs`, NVIDIA FLIP ported to Rust, in `xtask` only
+  (`cargo xtask fidelity`); not in any package.
 
 # Vendor SDKs (not in the repository)
 

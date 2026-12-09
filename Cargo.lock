@@ -3072,6 +3072,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "flip-rs"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c9b6b63e1846015bbe3da269ecb374a427800ef66613d3e2241d7f51b211ce2"
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7196,6 +7202,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "flip-rs",
+ "png",
+ "serde_json",
+]
 
 [[package]]
 name = "yazi"

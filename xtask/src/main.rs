@@ -11,6 +11,9 @@
 //! cargo xtask dist --sign <identity>
 //!                                  macOS: sign with this identity and the hardened
 //!                                  runtime instead of ad hoc
+//! cargo xtask fidelity <reference> <candidate> [--out report.md] [--min-psnr dB] ...
+//!                                  compare two capture-plan runs screenshot by
+//!                                  screenshot (src/fidelity.rs, docs/capture-plan.md)
 //! ```
 //!
 //! The package is `dist/Bistro`: the launcher, the game, the vendor upscaler
@@ -26,6 +29,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+mod fidelity;
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 
@@ -88,11 +93,17 @@ fn main() -> ExitCode {
     let task = args.next();
     let result = match task.as_deref() {
         Some("dist") => dist(args.collect()),
-        _ => Err(
+        // Exits 1 when a pair is outside the thresholds given.
+        Some("fidelity") => match fidelity::run(args.collect()) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::from(1),
+            Err(error) => Err(error),
+        },
+        _ => Err(format!(
             "usage: cargo xtask dist [--no-build] [--clean] [--out <dir>] [--ffx-sdk <dir>] [--xess-sdk <dir>] \
-             [--sign <identity>]"
-                .into(),
-        ),
+             [--sign <identity>]\n       {}",
+            fidelity::USAGE
+        )),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
