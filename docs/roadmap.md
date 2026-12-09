@@ -15,8 +15,10 @@ Vulkan, DirectX 12 and Metal.
   renders as if it were off, and reports the reason. FSR 4 is not replaced by
   FSR 3.1 under the same name, and one upscaler is not replaced by another.
 - **Vendor SDKs are opt-in.** Cargo features decide what is compiled in. SDKs
-  and runtime DLLs stay out of the repository and out of a package unless the
-  developer supplies them.
+  and runtime DLLs stay out of the repository. A feature that needs a vendor
+  runtime may provision it when it is built (pinned versions, every file
+  hash-checked, cached outside the repository), so turning the feature on is
+  the developer's decision to fetch it.
 - **One selection model.** Compiled in, able to run, and offered to the player
   are three separate layers: Cargo features, `RendererCapabilities` and
   `RenderTargetPolicy`.
@@ -44,6 +46,9 @@ manifest.
 [docs/targets.md](targets.md) lists every target with its state and evidence.
 [docs/support_matrix.md](support_matrix.md) is the platform and feature matrix.
 [docs/remaining-work.md](remaining-work.md) holds what is open.
+[docs/foundation-and-benchmark.md](foundation-and-benchmark.md) is where the
+workspace goes next: the crate layers, the integration contract and the
+benchmark and fidelity suite.
 
 ## Non-goals
 
@@ -57,9 +62,9 @@ manifest.
 ## Design notes
 
 - The workspace does not fork Bevy. It depends on the published crate and uses
-  the public renderer API; four small patches in `patches/` fix upstream
-  behaviour that the validation scene depends on, and each is marked in the
-  source.
+  the public renderer API; small patches in `patches/` fix upstream behaviour
+  that the validation scene depends on. Each is marked in the source and listed
+  in CHALLENGES.md (section 1).
 - The public surface is deliberately small: two plugins, one camera component,
   one policy resource, and the capability and reason resources a settings menu
   reads.

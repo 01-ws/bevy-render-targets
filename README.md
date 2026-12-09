@@ -19,7 +19,7 @@ asset, and how each is handled.
 
 | Crate | What it does |
 | --- | --- |
-| [`bevy_cortao`](docs/cortao.md) | CORTAO ambient occlusion, the root package. Portable WGSL, no vendor code. |
+| [`bevy_cortao`](docs/cortao.md) | CORTAO ambient occlusion (`crates/bevy_cortao`). Portable WGSL, no vendor code. |
 | [`bevy_render_targets`](crates/bevy_render_targets/README.md) | AO, upscaler and lighting selection per camera, the ambient-only AO bridge, the vendor SDK wiring, and `RenderTargetPolicy`. |
 | [`bevy_upscalers`](crates/bevy_upscalers/README.md) | Frame generation and upscaling: FSR 1, FSR 3.1, FSR 4, DLSS, XeSS and MetalFX. |
 | [`bevy_render_launcher`](crates/bevy_render_launcher/README.md) | The launcher that ships with a game: picks the GPU and graphics API. Reusable for any Bevy game. |
