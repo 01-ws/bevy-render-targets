@@ -784,7 +784,7 @@ fn sync_capabilities(
     policy.apply(&mut next, &mut next_reasons);
     if let Some(mut lighting_reasons) = lighting_reasons {
         let solari = if policy.is_locked(LightingTechnique::Solari) {
-            Some(RenderTargetPolicy::REASON.to_string())
+            Some(policy.reason(LightingTechnique::Solari))
         } else if let Some(device) = &device {
             device.solari.clone()
         } else {
@@ -839,7 +839,7 @@ fn sync_capabilities(
     policy.apply(&mut next, &mut next_reasons);
     if let Some(mut lighting_reasons) = lighting_reasons {
         let solari = if policy.is_locked(LightingTechnique::Solari) {
-            Some(RenderTargetPolicy::REASON.to_string())
+            Some(policy.reason(LightingTechnique::Solari))
         } else if let Some(device) = &device {
             device.solari.clone()
         } else {

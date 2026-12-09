@@ -72,10 +72,16 @@ impl Cli {
     /// game would lock what it does not ship. `BEVY_RENDER_TARGETS_LOCK` adds
     /// to it (the render-targets crate reads that itself).
     pub fn policy(&self) -> RenderTargetPolicy {
-        self.lock
+        let policy = self
+            .lock
             .as_deref()
             .and_then(|names| RenderTargetPolicy::from_names(names).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        platform_policy(
+            policy,
+            cfg!(target_vendor = "apple"),
+            std::env::var("BISTRO_APPLE_SOLARI").as_deref() == Ok("1"),
+        )
     }
 
     /// Run the player's benchmark once the scene is loaded.
@@ -353,4 +359,39 @@ fn env_number<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name)
         .ok()
         .and_then(|value| value.parse().ok())
+}
+
+/// Why Solari is not offered on Apple GPUs (decided 2026-12-09, measured on
+/// the A18 Pro; docs/bistro.md, "Lighting").
+pub const APPLE_SOLARI_REASON: &str = "not offered on Apple GPUs: about 1.6 FPS fullscreen on the A18 Pro, and 15 FPS only at 640x360 with a denoiser (BISTRO_APPLE_SOLARI=1 turns it on for testing)";
+
+/// The policy with what this platform does not offer locked, with its reason.
+/// Solari runs on Metal, but too slowly to offer, so on Apple it is locked
+/// unless `allow_apple_solari` (`BISTRO_APPLE_SOLARI=1`) asks for it.
+pub fn platform_policy(
+    policy: RenderTargetPolicy,
+    apple: bool,
+    allow_apple_solari: bool,
+) -> RenderTargetPolicy {
+    if apple && !allow_apple_solari {
+        policy.lock_because(LightingTechnique::Solari, APPLE_SOLARI_REASON)
+    } else {
+        policy
+    }
+}
+
+#[cfg(test)]
+mod platform_policy_tests {
+    use super::*;
+
+    #[test]
+    fn solari_is_locked_on_apple_with_its_reason_unless_asked_for() {
+        let apple = platform_policy(RenderTargetPolicy::default(), true, false);
+        assert!(apple.is_locked(LightingTechnique::Solari));
+        assert_eq!(apple.reason(LightingTechnique::Solari), APPLE_SOLARI_REASON);
+        let allowed = platform_policy(RenderTargetPolicy::default(), true, true);
+        assert!(!allowed.is_locked(LightingTechnique::Solari));
+        let elsewhere = platform_policy(RenderTargetPolicy::default(), false, false);
+        assert!(!elsewhere.is_locked(LightingTechnique::Solari));
+    }
 }

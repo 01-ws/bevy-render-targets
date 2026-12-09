@@ -177,6 +177,9 @@ impl FromStr for RenderTarget {
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderTargetPolicy {
     locked: Vec<RenderTarget>,
+    /// Reasons given with [`RenderTargetPolicy::lock_because`], reported in
+    /// place of [`RenderTargetPolicy::REASON`].
+    reasons: Vec<(RenderTarget, String)>,
 }
 
 impl RenderTargetPolicy {
@@ -194,6 +197,31 @@ impl RenderTargetPolicy {
         self
     }
 
+    /// Locks a target, and says why: the reasons resources (and so a settings
+    /// menu) report `reason` for it instead of [`RenderTargetPolicy::REASON`].
+    /// For a decision the player should understand, e.g. a technique that runs
+    /// on a platform but too slowly to offer there.
+    pub fn lock_because(mut self, target: impl Into<RenderTarget>, reason: impl Into<String>) -> Self {
+        let target = target.into();
+        self.set_locked(target, true);
+        if target.is_lockable() {
+            self.reasons.retain(|(other, _)| *other != target);
+            self.reasons.push((target, reason.into()));
+        }
+        self
+    }
+
+    /// Why `target` is locked: the reason it was locked with, or
+    /// [`RenderTargetPolicy::REASON`].
+    pub fn reason(&self, target: impl Into<RenderTarget>) -> String {
+        let target = target.into();
+        self.reasons
+            .iter()
+            .find(|(other, _)| *other == target)
+            .map(|(_, reason)| reason.clone())
+            .unwrap_or_else(|| Self::REASON.to_string())
+    }
+
     /// Unlocks a target.
     pub fn unlock(mut self, target: impl Into<RenderTarget>) -> Self {
         self.set_locked(target, false);
@@ -206,6 +234,8 @@ impl RenderTargetPolicy {
         self.locked.retain(|other| *other != target);
         if locked && target.is_lockable() {
             self.locked.push(target);
+        } else {
+            self.reasons.retain(|(other, _)| *other != target);
         }
     }
 
@@ -275,6 +305,10 @@ impl RenderTargetPolicy {
         for target in &other.locked {
             merged.set_locked(*target, true);
         }
+        for (target, reason) in &other.reasons {
+            merged.reasons.retain(|(mine, _)| mine != target);
+            merged.reasons.push((*target, reason.clone()));
+        }
         merged
     }
 
@@ -285,8 +319,8 @@ impl RenderTargetPolicy {
         capabilities: &mut RendererCapabilities,
         reasons: &mut UpscalerReasons,
     ) {
-        let reason = || Some(Self::REASON.to_string());
         for target in &self.locked {
+            let reason = || Some(self.reason(*target));
             match target {
                 RenderTarget::Ao(AoTechnique::Cortao) => capabilities.ao_cortao = false,
                 RenderTarget::Ao(AoTechnique::BevyVbao) => capabilities.ao_bevy_vbao = false,
@@ -370,6 +404,24 @@ pub(crate) struct DeviceSupport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_can_say_why() {
+        let policy = RenderTargetPolicy::default()
+            .lock(UpscalerTechnique::Dlss)
+            .lock_because(LightingTechnique::Solari, "too slow on this platform");
+        assert_eq!(policy.reason(LightingTechnique::Solari), "too slow on this platform");
+        assert_eq!(policy.reason(UpscalerTechnique::Dlss), RenderTargetPolicy::REASON);
+        // a merge keeps the reasons of both sides
+        let merged = RenderTargetPolicy::default()
+            .lock(UpscalerTechnique::Xess)
+            .merged(&policy);
+        assert!(merged.is_locked(LightingTechnique::Solari));
+        assert_eq!(merged.reason(LightingTechnique::Solari), "too slow on this platform");
+        // unlocking forgets the reason; locking again without one is generic
+        let again = merged.unlock(LightingTechnique::Solari).lock(LightingTechnique::Solari);
+        assert_eq!(again.reason(LightingTechnique::Solari), RenderTargetPolicy::REASON);
+    }
 
     #[test]
     fn nothing_is_locked_by_default() {

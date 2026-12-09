@@ -329,15 +329,15 @@ pub(crate) fn sync_denoiser_reasons(
     };
     // What the application locks is unavailable, whatever could run.
     let policy = crate::effective_policy(policy.as_deref(), environment.as_deref());
-    let locked = || Some(crate::RenderTargetPolicy::REASON.to_string());
+    let locked = |denoiser: SolariDenoiser| Some(policy.reason(denoiser));
     if policy.is_locked(SolariDenoiser::DlssRayReconstruction) {
-        next.dlss_ray_reconstruction = locked();
+        next.dlss_ray_reconstruction = locked(SolariDenoiser::DlssRayReconstruction);
     }
     if policy.is_locked(SolariDenoiser::MetalFxDenoiser) {
-        next.metalfx_denoiser = locked();
+        next.metalfx_denoiser = locked(SolariDenoiser::MetalFxDenoiser);
     }
     if policy.is_locked(SolariDenoiser::Svgf) {
-        next.svgf = locked();
+        next.svgf = locked(SolariDenoiser::Svgf);
     }
     if *reasons != next {
         *reasons = next;
