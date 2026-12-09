@@ -329,6 +329,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | A11 | AMD attaches no binary to the FSR SDK release, and GitHub source archives have no fixed hash. | The script downloads the tag's archive and hash-checks the two DLLs. | Worked around | `scripts/fetch_vendor_sdks.ps1` |
 | A12 | `sp-fidelity` calls its frame generation experimental and unsupported: visual artifacts remain, and no further work on it is planned. FSR 3.1 frame generation here runs on that feature (`frame-generation`). | None. | Open | the crate's README; `crates/bevy_upscalers/Cargo.toml` |
 | A13 | The pin (A4) holds the workspace at `sp-fidelity` 0.3.3. Checked 2026-12-08: 0.3.4 adds devices without texture atomics and an SPD hand-off fix, and 0.3.5 corrects the chroma-to-luma coupling of FSR 3's RectifyHistory in linear HDR. | None. A move needs the backend copy and the string-matched workarounds checked again. | Open | `crates/bevy_upscalers/Cargo.toml`; the crate's commit log |
+| A14 | Only DLSS provisions its runtime when it is built (`auto-install`). The FSR 4 runtime (`amd_fidelityfx_upscaler_dx12.dll` and its loader) is not: a fresh clone builds and runs without it, and every FSR 4 cell then reports `FSR 4 runtime not found` as *unavailable*, which is not a failure. A whole benchmark matrix passes without FSR 4 ever running: on 2026-12-09 the fleet's Windows checkout had not run it on any GPU. | `scripts/fetch_vendor_sdks.ps1` and `scripts/stage_vendor_runtimes.ps1` by hand, or `CORTAO_FSR4_DLL`. | Open | fleet sweep-1, 2026-12-09; `scripts/stage_vendor_runtimes.ps1` |
 
 #### 5.3 Intel XeSS (SDK 3.0.2)
 
@@ -339,6 +340,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | X3  | `xessGetVersion` reports 2.0.2 for the 3.0.2 SDK's runtime. | Logs and benchmark lines carry the runtime's value. | Open | `docs/xess.md` |
 | X4  | XeSS leaves pipelines and descriptor sets bound. | Own DX12 list and own Vulkan command buffer. | Worked around | `crates/bevy_upscalers/src/xess/vulkan.rs` (`record`) |
 | X6  | Intel ships no XeSS runtime outside Windows. | None. | Open | `crates/bevy_upscalers/src/lib.rs` |
+| X7  | As A14, for `libxess.dll`: a clone without the staged runtime reports every XeSS cell, on DX12 and Vulkan, as *unavailable* (`XeSS runtime not found`). XeSS on Vulkan (added 2026-12-05) had therefore never run on the fleet. | Stage it by hand, or `CORTAO_XESS_DLL`. | Open | fleet sweep-1, 2026-12-09 |
 
 #### 5.4 Apple MetalFX and `objc2-metal-fx`
 
@@ -375,6 +377,8 @@ An upscaled view draws into the top-left corner of full-size textures
 | D9  | Git for Windows puts GNU `tar` first on `PATH`. It reads neither zips nor `C:\` paths. `powershell -File` passes a comma list as one string. | Scripts call `System32\tar.exe` by path and split lists themselves. | Worked around | `scripts/fetch_vendor_sdks.ps1` |
 | D10 | Windows editors and PowerShell 5 write a byte-order mark into `launcher.toml`. | `LauncherConfig::load` trims it. | Worked around | `crates/bevy_render_launcher/src/lib.rs` |
 | D11 | A launcher that spawns the game and quits loses the Dock entry on macOS. Nothing may be written into a signed application bundle. | The launcher uses `exec`. Screenshots go to `~/Pictures/Bistro`. | Worked around | `crates/bevy_render_launcher/src/lib.rs`; `crates/bistro_demo/src/bench.rs` |
+| D12 | macOS coalesces the timers of a thread that has not opted out: a sleep of 8 ms came back 20 to 60 ms late on the A18 Pro, whatever the thread's QoS class and in the foreground too. The present thread's sleep missed its deadline and a frame went out late (`present::pacing::tests::sleeping_hits_the_deadline` failed every run). Latency QoS tier 0 measured as late as setting no policy. | The present thread sets `THREAD_LATENCY_QOS_POLICY` to tier 5 once (an 8 ms sleep then overruns by about 2 ms) and spins the last 3 ms of each wait on macOS. | Worked around | `crates/bevy_upscalers/src/present/pacing.rs` |
+| D13 | Fedora Atomic desktops (Bazzite 45) ship no development headers. Building needs `alsa-lib-devel`, `systemd-devel` (libudev) and `wayland-devel` layered with `rpm-ostree`. `wayland-sys` caches its build-script result, so a missing `wayland-client.pc` stays hidden until that cache is rebuilt. | `rpm-ostree install --apply-live alsa-lib-devel systemd-devel wayland-devel`. | Worked around | fleet, 2026-12-09 |
 
 ### 7. Written here because nothing existing fit
 
