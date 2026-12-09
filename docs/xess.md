@@ -14,7 +14,7 @@ stops.
 
 | Item | Value |
 | --- | --- |
-| Runtime | `libxess.dll` from the XeSS 3.0.2 SDK, shipped by the developer |
+| Runtime | `libxess.dll` from the XeSS 3.0.2 SDK: provisioned by the build on Windows x64 (`auto-install`), shipped by the developer next to the game |
 | APIs | DirectX 12, and Vulkan on Windows (added 2026-12-05) |
 | Feature | `xess`, off by default; `full` and `bistro_demo` turn it on |
 | Paths | XMX on Intel Arc, DP4a on anything else with Shader Model 6.4 |
@@ -45,18 +45,50 @@ of `xess`. A build without it contains no Intel code and no reference to
 
 ## Loading the runtime
 
-`find_dll` looks in this order, and takes the first that exists:
+`find_dll` (`crates/bevy_upscalers/src/runtime_dll.rs`) looks in this order,
+and takes the first that exists:
 
 1. `BEVY_RENDER_TARGETS_XESS_DLL`, if it names a file. The older name `CORTAO_XESS_DLL` still works, with a deprecation warning.
 2. `libxess.dll` next to the executable.
 3. `libxess.dll` in the working directory.
 4. `$CARGO_MANIFEST_DIR/target/runtime/libxess.dll`, for `cargo run`.
+5. With `auto-install`, the copy the build provisioned:
+   `<target>/vendor-runtimes/XeSS_SDK_3.0.2/libxess.dll`, looked for in the
+   folders above the executable (up to
+   six, enough for cargo's test programs), and taken only when its SHA-256
+   is the pinned one; it is then kept open, unwritable, for the life of the
+   process.
 
-Nothing is downloaded or copied by the crate. `cargo xtask dist --xess-sdk
-<dir>` (or `XESS_SDK`) takes the DLL from an extracted SDK into the package,
-and `scripts/stage_vendor_runtimes.ps1` stages it into `target/debug` and
-`target/release` for development runs. A package built without it starts
-normally, without XeSS.
+### Provisioned at build time
+
+The `xess` feature of `bevy_render_targets` (and so of `bistro_demo`, where it
+is on by default) turns on `bevy_upscalers/auto-install`. On Windows x64 the
+build script of `bevy_upscalers` then downloads Intel's XeSS SDK 3.0.2
+archive (77 MB, from Intel's GitHub release), checks its SHA-256, takes only
+`bin/libxess.dll` out of it, checks that too, and caches it in
+`<target>/vendor-runtimes/XeSS_SDK_3.0.2/`; the archive is deleted. Later
+builds find the file there and download nothing; `cargo clean` removes it,
+and a deleted file comes back with the next build. The pins are in
+`crates/bevy_upscalers/src/runtime_pins.rs`, the same as in
+`scripts/fetch_vendor_sdks.ps1`. By building with the feature you accept
+Intel's licence for the file.
+
+No path of the build machine is compiled into the game: the cache is found
+from where the executable is, as cargo lays the target directory out. A game
+moved out of the target directory needs the DLL next to it, which is what
+`cargo xtask dist` does (it takes it from the cache too).
+
+Without the network, put `XeSS_SDK_3.0.2.zip` in that folder by hand and
+build again, or set `BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD` to build without
+provisioning (the game then reports the runtime missing unless it is deployed
+some other way). `cargo xtask dist --xess-sdk <dir>` (or `XESS_SDK`) still
+takes the DLL from an extracted SDK, and `scripts/stage_vendor_runtimes.ps1`
+still copies one from `vendor/` next to development builds.
+
+A missing runtime is not reported like a GPU that cannot run XeSS: the
+status carries `xess_runtime_missing`, and the benchmark writes the reason as
+`upscaler_failed` with `upscaler_missing_runtime: true` instead of
+`upscaler_unavailable` (see "Failure modes").
 
 `libloading` opens the library and the exports are resolved once. Three of
 them are required and their absence fails the whole load: `xessDestroyContext`,
@@ -357,7 +389,7 @@ for the settings panel.
 
 | What happened | Reported |
 | --- | --- |
-| `libxess.dll` not found | `XeSS runtime not found: deploy libxess.dll next to the executable or set BEVY_RENDER_TARGETS_XESS_DLL` |
+| `libxess.dll` not found | `XeSS runtime not found: deploy libxess.dll next to the executable or set BEVY_RENDER_TARGETS_XESS_DLL (a build with bevy_upscalers' auto-install feature provisions it)`. Not "unavailable": `UpscalerStatus::xess_runtime_missing` is set and the benchmark reports it as `upscaler_failed` with `upscaler_missing_runtime` |
 | -1 | `XESS_RESULT_ERROR_UNSUPPORTED_DEVICE`: this GPU cannot run XeSS (it needs Shader Model 6.4 with DP4a, or Intel XMX) |
 | -2 | `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`: the installed driver is older than this runtime accepts |
 | -11 | `XESS_RESULT_ERROR_CANT_LOAD_LIBRARY`: the runtime could not load one of its own libraries |
