@@ -109,8 +109,18 @@ impl UpscalingQuality {
     }
 
     /// The resolution to render at for `output`. FSR's; DLSS chooses its own, close to it.
+    ///
+    /// Rounded up, so the scale an upscaler is handed (`output / render`) is
+    /// never above this quality's ratio. Rounded down, 2816 / 3 gave 938 and a
+    /// scale of 3.0021, which MetalFX refuses where 3.0 is its maximum: Ultra
+    /// Performance failed at almost every resolution on the A18 Pro.
     pub fn render_size(self, output: UVec2) -> UVec2 {
-        (output.as_vec2() / self.ratio()).as_uvec2().max(UVec2::ONE)
+        // the small bias keeps an exact division (1920 / 1.5) from rounding up
+        // on a float error
+        ((output.as_vec2() / self.ratio()) - 1e-3)
+            .ceil()
+            .as_uvec2()
+            .clamp(UVec2::ONE, output.max(UVec2::ONE))
     }
 }
 
@@ -843,6 +853,23 @@ mod tests {
             UpscalingQuality::UltraPerformance.render_size(UVec2::ONE),
             UVec2::ONE
         );
+    }
+
+    #[test]
+    fn the_scale_handed_to_an_upscaler_never_exceeds_the_quality_ratio() {
+        for quality in UpscalingQuality::ALL {
+            for width in [640u32, 900, 1080, 1440, 1600, 1762, 1920, 2560, 2816, 3840] {
+                let render = quality.render_size(UVec2::new(width, width));
+                let scale = width as f32 / render.x as f32;
+                assert!(
+                    scale <= quality.ratio() + 1e-4,
+                    "{quality:?} at {width}: render {} is a scale of {scale}",
+                    render.x
+                );
+                // and not more than one pixel above the exact size
+                assert!(render.x as f32 <= width as f32 / quality.ratio() + 1.0);
+            }
+        }
     }
 
     #[test]
