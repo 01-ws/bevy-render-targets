@@ -76,7 +76,7 @@ use bevy::{
 use bevy_render_targets::bevy_upscalers::prelude::Upscaling;
 use bevy_render_targets::{
     CameraCut, LightingReasons, LightingTechnique, RenderFeatures, SolariDenoiser,
-    SolariDenoiserReasons, UpscalerReasons,
+    SolariDenoiserReasons, UpscalerReasons, UpscalerTechnique,
 };
 /// Stand-in so the query type is the same without the upscaling feature.
 #[cfg(not(feature = "upscaling"))]
@@ -1022,6 +1022,32 @@ fn percentile(sorted: &[f32], p: f32) -> f32 {
     sorted[index.min(sorted.len() - 1)]
 }
 
+/// The fields that say why the requested upscaler did not run.
+///
+/// `upscaler_unavailable`: this GPU, driver or platform cannot run it (not a
+/// failure). `upscaler_failed`: it failed, or its runtime is not deployed on
+/// this machine, which `upscaler_missing_runtime` then says: an installation
+/// error, counted as a failure so a matrix without the runtime cannot pass.
+fn upscaler_outcome(
+    reasons: &UpscalerReasons,
+    technique: UpscalerTechnique,
+) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    let missing = reasons.runtime_missing(technique);
+    if let Some(reason) = reasons.reason(technique) {
+        if missing {
+            fields.push(("upscaler_failed", json_str(reason)));
+            fields.push(("upscaler_missing_runtime", "true".to_string()));
+        } else {
+            fields.push(("upscaler_unavailable", json_str(reason)));
+        }
+    }
+    if let Some(error) = reasons.failure(technique).filter(|_| !missing) {
+        fields.push(("upscaler_failed", json_str(error)));
+    }
+    fields
+}
+
 fn json_str(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
@@ -1105,11 +1131,8 @@ fn report(
         if let Some(size) = camera.physical_viewport_size() {
             push("viewport", format!("[{},{}]", size.x, size.y));
         }
-        if let Some(reason) = reasons.reason(features.upscaler) {
-            push("upscaler_unavailable", json_str(reason));
-        }
-        if let Some(error) = reasons.failure(features.upscaler) {
-            push("upscaler_failed", json_str(error));
+        for (key, value) in upscaler_outcome(reasons, features.upscaler) {
+            push(key, value);
         }
     }
     if let Some(version) = &reasons.xess_version {
@@ -1169,4 +1192,37 @@ fn report(
     push("cpu_phases", cpu_phases.to_string());
 
     format!("{{{}}}", fields.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_runtime_is_a_failure_and_an_unsupported_gpu_is_not() {
+        let reasons = UpscalerReasons {
+            xess: Some("XeSS runtime not found: deploy libxess.dll next to the executable".into()),
+            xess_runtime_missing: true,
+            fsr4: Some("AMD's runtime only offers FSR 3.1.6 on this GPU".into()),
+            ..default()
+        };
+        assert_eq!(
+            upscaler_outcome(&reasons, UpscalerTechnique::Xess),
+            [
+                (
+                    "upscaler_failed",
+                    json_str("XeSS runtime not found: deploy libxess.dll next to the executable")
+                ),
+                ("upscaler_missing_runtime", "true".to_string()),
+            ]
+        );
+        assert_eq!(
+            upscaler_outcome(&reasons, UpscalerTechnique::Fsr4),
+            [(
+                "upscaler_unavailable",
+                json_str("AMD's runtime only offers FSR 3.1.6 on this GPU")
+            )]
+        );
+        assert!(upscaler_outcome(&reasons, UpscalerTechnique::Fsr1).is_empty());
+    }
 }

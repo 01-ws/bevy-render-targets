@@ -5,7 +5,8 @@
 #   - Upscaler sweep: AO Off, upscaler in off/fsr1/fsr31/fsr4/xess/dlss at -Quality
 # Unavailable upscalers are still run: the demo no longer falls back, so the
 # cell records `upscaler_unavailable` with the reason instead of a number for a
-# different technique.
+# different technique. A runtime that is not deployed on the machine is not
+# that: the cell records `upscaler_failed` with `upscaler_missing_runtime`.
 #
 # On a machine that does not show all its GPUs at once (a laptop with a
 # switchable dock, for instance), -GpuSwitch names a script of yours that is
@@ -91,6 +92,7 @@ $md = @("# Bistro bench matrix", "", "Quality: $Quality, $Seconds s measured aft
 foreach ($row in $rows) {
     $note = ""
     if ($row.upscaler_unavailable) { $note = "unavailable: " + $row.upscaler_unavailable }
+    elseif ($row.upscaler_missing_runtime) { $note = "failed, runtime missing: " + $row.upscaler_failed }
     elseif ($row.upscaler_failed) { $note = "failed: " + $row.upscaler_failed }
     elseif ($row.error) { $note = $row.error }
     $md += ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} | {9} | {10} |" -f `

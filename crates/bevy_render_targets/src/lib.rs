@@ -352,9 +352,25 @@ pub struct UpscalerReasons {
     pub xess_version: Option<String>,
     /// The last upscaler that failed to build or run, and the error.
     pub failure: Option<(UpscalerTechnique, String)>,
+    /// FSR 4's reason is that its runtime DLL is not deployed on this machine.
+    pub fsr4_runtime_missing: bool,
+    /// XeSS's reason is that its runtime DLL is not deployed on this machine.
+    pub xess_runtime_missing: bool,
 }
 
 impl UpscalerReasons {
+    /// Whether `technique` cannot run because its runtime is not deployed on
+    /// this machine: an installation error, which a test harness should count
+    /// as a failure, unlike a GPU or platform that cannot run it.
+    pub fn runtime_missing(&self, technique: UpscalerTechnique) -> bool {
+        let missing = match technique {
+            UpscalerTechnique::Fsr4 => self.fsr4_runtime_missing,
+            UpscalerTechnique::Xess => self.xess_runtime_missing,
+            _ => false,
+        };
+        missing && self.reason(technique).is_some()
+    }
+
     /// Why `technique` cannot run; `None` when it can.
     pub fn reason(&self, technique: UpscalerTechnique) -> Option<&str> {
         match technique {
@@ -732,6 +748,8 @@ fn sync_capabilities(
         next_reasons.metalfx = status.metalfx.clone();
         next_reasons.fsr4_provider = status.fsr4_provider.clone();
         next_reasons.xess_version = status.xess_version.clone();
+        next_reasons.fsr4_runtime_missing = status.fsr4_runtime_missing;
+        next_reasons.xess_runtime_missing = status.xess_runtime_missing;
     }
     // What runs needs no reason, whatever else was reported.
     for (available, slot) in [
