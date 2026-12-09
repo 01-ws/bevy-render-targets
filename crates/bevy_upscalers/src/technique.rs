@@ -97,6 +97,12 @@ pub struct UpscalerStatus {
     pub fsr4_provider: Option<String>,
     /// The XeSS runtime version, e.g. `3.0.2`.
     pub xess_version: Option<String>,
+    /// FSR 4 is unavailable because its runtime DLL is not deployed on this machine (the reason
+    /// is in [`fsr4`](Self::fsr4)): an installation error, not something this GPU cannot do.
+    pub fsr4_runtime_missing: bool,
+    /// XeSS is unavailable because its runtime DLL is not deployed on this machine (the reason
+    /// is in [`xess`](Self::xess)): an installation error, not something this GPU cannot do.
+    pub xess_runtime_missing: bool,
 }
 
 impl UpscalerStatus {
@@ -109,6 +115,16 @@ impl UpscalerStatus {
             ActiveTechnique::Xess => self.xess.as_deref(),
             ActiveTechnique::Fsr1 => self.fsr1.as_deref(),
             ActiveTechnique::MetalFx => self.metalfx.as_deref(),
+        }
+    }
+
+    /// Whether `technique` does not run because its runtime is missing from this machine, which a
+    /// test harness should count as a failure rather than as an unsupported configuration.
+    pub fn runtime_missing(&self, technique: ActiveTechnique) -> bool {
+        match technique {
+            ActiveTechnique::Fsr4 => self.fsr4_runtime_missing,
+            ActiveTechnique::Xess => self.xess_runtime_missing,
+            _ => false,
         }
     }
 }

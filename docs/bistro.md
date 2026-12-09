@@ -8,10 +8,12 @@ Bistro** exterior, using the qian-o glTF 2.0 + KTX2 conversion.
 `bistro_demo`'s default features are `upscaling` + `dxc` + `fsr4` + `xess` +
 `solari`, so
 an AMD or Intel checkout gets FSR 3.1/4 and XeSS on DX12, and FSR 3.1 on
-Vulkan, without downloading the NVIDIA SDK. The vendor DLLs are optional at
-runtime, are not in the repository (`vendor/README.md` says how to get
-them), and are staged with `scripts/stage_vendor_runtimes.ps1`. A single build
-contains:
+Vulkan, without downloading the NVIDIA SDK. The vendor DLLs are not in the
+repository: on Windows x64 the default build provisions the pinned FSR 4 and
+XeSS runtimes into `target/vendor-runtimes/` (`auto-install`, see
+[`fsr4.md`](fsr4.md) and [`xess.md`](xess.md)), where the demo finds them;
+`vendor/README.md` says how to get them by hand and stage them with
+`scripts/stage_vendor_runtimes.ps1`. A single build contains:
 
 - AO: CORTAO, Bevy VBAO, CACAO, HBAO, Off
 - Upscaler: Off, FSR 3.1, FSR 4 (DX12), XeSS (DX12)

@@ -20,10 +20,14 @@ upscaling = ["dep:bevy_upscalers"]
 # Statically linked DXC, so FSR's subgroup shaders compile on DX12 (FXC
 # cannot). This is vendor-neutral and does not download an NVIDIA SDK.
 dxc = ["bevy/statically-linked-dxc"]
-# AMD FSR Upscaling 4.x through AMD's signed DX12 runtime (FSR SDK 2.4).
-fsr4 = ["upscaling", "bevy_upscalers/fsr4"]
-# Intel XeSS through Intel's signed runtime, on DX12 and Vulkan (Windows).
-xess = ["upscaling", "bevy_upscalers/xess"]
+# AMD FSR Upscaling 4.x through AMD's signed DX12 runtime (FSR SDK 2.4). On
+# Windows x64 the build downloads the pinned runtime DLLs into the target
+# directory (`auto-install`; docs/fsr4.md), where the game finds them.
+fsr4 = ["upscaling", "bevy_upscalers/fsr4", "bevy_upscalers/auto-install"]
+# Intel XeSS through Intel's signed runtime, on DX12 and Vulkan (Windows). On
+# Windows x64 the build downloads the pinned runtime DLL into the target
+# directory (`auto-install`; docs/xess.md), where the game finds it.
+xess = ["upscaling", "bevy_upscalers/xess", "bevy_upscalers/auto-install"]
 # Convenience feature that also enables NVIDIA DLSS and downloads the SDK at build time.
 dlss = ["upscaling", "bevy_upscalers/dlss", "bevy_upscalers/auto-install"]
 # Solari, Bevy's raytraced lighting (`bevy_solari`). No vendor SDK; needs a

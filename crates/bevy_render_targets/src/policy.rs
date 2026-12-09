@@ -340,6 +340,8 @@ impl RenderTargetPolicy {
                 RenderTarget::Upscaler(UpscalerTechnique::Fsr4) => {
                     capabilities.upscaler_fsr4 = false;
                     reasons.fsr4 = reason();
+                    // Locked: whether its runtime is there does not matter.
+                    reasons.fsr4_runtime_missing = false;
                 }
                 RenderTarget::Upscaler(UpscalerTechnique::Dlss) => {
                     capabilities.upscaler_dlss = false;
@@ -349,6 +351,7 @@ impl RenderTargetPolicy {
                 RenderTarget::Upscaler(UpscalerTechnique::Xess) => {
                     capabilities.upscaler_xess = false;
                     reasons.xess = reason();
+                    reasons.xess_runtime_missing = false;
                 }
                 RenderTarget::Upscaler(UpscalerTechnique::MetalFx) => {
                     capabilities.upscaler_metalfx = false;
@@ -466,6 +469,27 @@ mod tests {
         assert!(capabilities.supports_upscaler(UpscalerTechnique::Fsr31));
         assert!(capabilities.frame_generation_fsr);
         assert_eq!(reasons.fsr31, None);
+    }
+
+    #[test]
+    fn a_missing_runtime_is_told_apart_until_the_target_is_locked() {
+        let missing = || UpscalerReasons {
+            xess: Some("XeSS runtime not found: deploy libxess.dll ...".into()),
+            xess_runtime_missing: true,
+            fsr4: Some("AMD's runtime only offers FSR 3.1.6 on this GPU".into()),
+            ..default()
+        };
+        let reasons = missing();
+        assert!(reasons.runtime_missing(UpscalerTechnique::Xess));
+        // A GPU that cannot run it is not a missing runtime.
+        assert!(!reasons.runtime_missing(UpscalerTechnique::Fsr4));
+
+        let mut reasons = missing();
+        RenderTargetPolicy::default()
+            .lock(UpscalerTechnique::Xess)
+            .apply(&mut RendererCapabilities::default(), &mut reasons);
+        assert_eq!(reasons.xess.as_deref(), Some(RenderTargetPolicy::REASON));
+        assert!(!reasons.runtime_missing(UpscalerTechnique::Xess));
     }
 
     #[test]

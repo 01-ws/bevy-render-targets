@@ -5,10 +5,14 @@ developer's machine. Git ignores everything in it except this file: **no SDK
 and no vendor DLL is part of this project**, and none is ours to pass on.
 Each comes from its vendor, under the vendor's licence.
 
-Nothing here is needed to build or run. Without a runtime DLL the technology
-it belongs to is reported unavailable and left out of the settings. FSR 1,
-FSR 3.1, MetalFX, Solari with the SVGF denoiser and every ambient occlusion
-technique are built in.
+Nothing here is needed to build or run. On Windows x64 the build provisions
+the FSR 4 and XeSS runtimes by itself (see "Provisioned by the build" below),
+and the `dlss` feature downloads the DLSS SDK. Without a runtime DLL the
+technology it belongs to is left out of the settings, with the reason; for
+FSR 4 and XeSS that reason is flagged as a missing runtime, which the
+benchmark reports as a failure rather than as unavailable. FSR 1, FSR 3.1,
+MetalFX, Solari with the SVGF denoiser and every ambient occlusion technique
+are built in.
 
 | Technology | Files the game loads | SDK | Path in the SDK | Licence to read |
 | --- | --- | --- | --- | --- |
@@ -47,13 +51,33 @@ An SDK kept somewhere else works too: `--ffx-sdk <dir>` and
 `--xess-sdk <dir>` on `cargo xtask dist`, or the environment variables
 `FFX_SDK` and `XESS_SDK`.
 
+## Provisioned by the build (FSR 4, XeSS)
+
+On Windows x64, `bevy_upscalers`' `auto-install` feature, which the `fsr4`
+and `xess` features of `bevy_render_targets` (and so the demo's default
+build) turn on, provisions those runtimes without this folder. The build
+script of `crates/bevy_upscalers` downloads the same pinned archives as
+`scripts\fetch_vendor_sdks.ps1` (XeSS 77 MB, checked by SHA-256; the FSR tag
+archive about 250 MB, which has no fixed hash), takes only the DLLs out,
+checks each against its pinned SHA-256 and caches them, once, in
+`target/vendor-runtimes/FidelityFX-SDK-2.4.0/` and
+`target/vendor-runtimes/XeSS_SDK_3.0.2/`; the archives are deleted. The game
+looks there after the environment variable, its own folder, the current
+folder and `target/runtime`, and loads a cached file only when it hashes to
+its pin (`docs/fsr4.md`, `docs/xess.md`). Building with the feature accepts
+the vendor's licence for the files, as running the script does.
+
+Without the network, put the archive (`FidelityFX-SDK-v2.4.0.zip`,
+`XeSS_SDK_3.0.2.zip`) in that folder and build again, or set
+`BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD` to skip provisioning.
+
 ## Building with DLSS
 
-FSR 4 and XeSS need nothing at build time. DLSS does: the `dlss` feature
-links NVIDIA's static library. A build with that feature downloads the pinned
-SDK files into `target/dlss-sdk` by itself (the build script of
-`crates/bevy_upscalers`, checked by SHA-256). To use a checkout of the SDK
-instead, set `DLSS_SDK` to it.
+DLSS needs its SDK at build time: the `dlss` feature links NVIDIA's static
+library. A build with that feature downloads the pinned SDK files into
+`target/dlss-sdk` by itself (the build script of `crates/bevy_upscalers`,
+checked by SHA-256). To use a checkout of the SDK instead, set `DLSS_SDK` to
+it.
 
 ```text
 cargo build -p bistro_demo --features dlss
@@ -62,8 +86,9 @@ cargo build -p bistro_demo --features dlss
 ## Using what is here
 
 - `cargo xtask dist` looks here for each DLL (after an SDK named on the
-  command line or in the environment) and copies what it finds into the
-  package. A package built with this folder empty carries no vendor DLL.
+  command line or in the environment), then in `target/vendor-runtimes/`, and
+  copies what it finds into the package. A package built with neither carries
+  no FSR 4 or XeSS DLL.
 - `scripts\stage_vendor_runtimes.ps1` copies the DLLs from here into
   `target\release` and `target\debug`, for running development builds.
 

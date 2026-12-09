@@ -95,7 +95,10 @@ only a 4.x provider and reports FSR 4 unavailable otherwise.
 For a release, `cargo xtask dist --ffx-sdk <dir>` (or `FFX_SDK`) takes both
 DLLs from the extracted FidelityFX SDK. `scripts/stage_vendor_runtimes.ps1`
 copies them into `target/release` and `target/debug` for development runs; a
-release does not need it.
+release does not need it. On Windows x64 a build with `auto-install` (which
+the `fsr4` feature of `bevy_render_targets` turns on, so the dist build too)
+provisions both into `target/vendor-runtimes/`, where development builds find
+them and `cargo xtask dist` takes them from.
 
 ## XeSS (DX12)
 
@@ -105,7 +108,10 @@ runtime is loaded from `libxess.dll`; deploy it next to the executable, or set
 SM 6.4-capable GPUs, including the Iris Xe and RDNA 2 hardware in this
 workspace. For a release, `cargo xtask dist --xess-sdk <dir>` (or `XESS_SDK`)
 takes it from the extracted SDK; `scripts/stage_vendor_runtimes.ps1` stages
-it for development runs. XeSS also runs on Vulkan on Windows (see
+it for development runs. On Windows x64 a build with `auto-install` (which the
+`xess` feature of `bevy_render_targets` turns on) provisions it into
+`target/vendor-runtimes/`, where development builds find it and `cargo xtask
+dist` takes it from. XeSS also runs on Vulkan on Windows (see
 [`support_matrix.md`](support_matrix.md)).
 
 ## MetalFX

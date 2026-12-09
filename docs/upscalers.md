@@ -80,8 +80,14 @@ The vendor DLLs are not part of the repository or of a package unless they are
 found at packaging time. For development, `scripts/fetch_vendor_sdks.ps1`
 fetches the AMD, Intel and NVIDIA runtimes into `vendor/`, and
 `scripts/stage_vendor_runtimes.ps1` copies them next to a development build.
-`cargo xtask dist` copies what it finds in `vendor/`. A machine without them
-lists those three as unavailable and everything else works.
+`cargo xtask dist` copies what it finds in `vendor/` and in the build's
+cache. On Windows x64 a build with `auto-install` (which `bevy_render_targets`'
+`fsr4` and `xess` features turn on) provisions the FSR 4 and XeSS runtimes
+into `target/vendor-runtimes/` itself, and the game finds them there. A machine
+without a runtime lists that upscaler as unavailable with the reason; for FSR 4
+and XeSS the status also says the runtime is missing
+(`UpscalerStatus::runtime_missing`), and the benchmark counts that cell as
+failed.
 
 DLSS is the exception at build time: the `dlss` feature links NVIDIA's static
 loader, so the SDK is downloaded into `target/` by the build script (pinned by

@@ -3,7 +3,8 @@
 //! The FSR SDK 2.4 API is the same one introduced by FSR 3.1. The signed
 //! `amd_fidelityfx_upscaler_dx12.dll` loader selects FSR 4 on RDNA 3/4 and the
 //! 3.1.6 provider elsewhere; this module accepts only a 4.x provider. The
-//! runtime DLL is not shipped by this crate.
+//! runtime DLL is not shipped by this crate; with `auto-install` the build
+//! provisions it (see `runtime_dll` for where it is looked for).
 
 use bevy::log::info;
 use fsr_sdk::runtime::MovableRuntime;
@@ -17,6 +18,7 @@ use wgpu::hal::api::Dx12;
 
 use crate::FrameGenError;
 use crate::native::{self, CommandLists};
+use crate::runtime_dll::{Dll, Unavailable};
 
 const WHAT: &str = "FSR 4";
 const DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
@@ -27,35 +29,36 @@ const DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
 /// FSR 4 (GPUs where AMD does not enable it). That is not FSR 4, so it is reported as
 /// unavailable, with the provider it would have used, instead of running a
 /// different upscaler under the FSR 4 name.
-pub(crate) fn available(device: &wgpu::Device) -> Result<String, (String, Option<String>)> {
+pub(crate) fn available(device: &wgpu::Device) -> Result<String, (Unavailable, Option<String>)> {
+    let refused = |reason: String| Unavailable::from(FrameGenError::Native(reason));
     match Fsr4Upscaler::new(device, [32, 32], [64, 64], true) {
         Ok(mut upscaler) => {
             let provider = upscaler
                 .upscaler
                 .provider()
                 .map(|provider| provider.name().to_string())
-                .map_err(|error| (format!("FSR runtime provider query failed: {error}"), None))?;
+                .map_err(|error| {
+                    let reason = format!("FSR runtime provider query failed: {error}");
+                    (refused(reason), None)
+                })?;
             drop(upscaler);
             info!("FSR provider: {provider}");
             if provider.trim_start().starts_with('4') {
                 Ok(provider)
             } else {
                 Err((
-                    format!(
+                    refused(format!(
                         "AMD's runtime only offers FSR {provider} on this GPU \
                          (FSR 4 needs an AMD RDNA GPU); not running it as FSR 4"
-                    ),
+                    )),
                     Some(provider),
                 ))
             }
         }
         Err(error) => {
-            let reason = match error {
-                FrameGenError::Native(reason) => reason,
-                other => other.to_string(),
-            };
-            info!("FSR 4 is off: {reason}");
-            Err((reason, None))
+            let unavailable = Unavailable::from(error);
+            info!("FSR 4 is off: {}", unavailable.reason);
+            Err((unavailable, None))
         }
     }
 }
@@ -253,31 +256,16 @@ fn transition<'a>(
     encoder.transition_resources(std::iter::empty(), transitions.into_iter());
 }
 
+/// `amd_fidelityfx_upscaler_dx12.dll`, for `runtime_dll` to find.
+const RUNTIME: Dll = Dll {
+    name: DLL,
+    what: WHAT,
+    variable: "BEVY_RENDER_TARGETS_FSR4_DLL",
+    legacy: "CORTAO_FSR4_DLL",
+    provisioned: &crate::runtime_pins::FSR4,
+};
+
+/// The runtime to load: see `runtime_dll` for where it is looked for.
 fn find_dll() -> Result<std::path::PathBuf, FrameGenError> {
-    if let Some(path) = crate::runtime_dll::override_path("BEVY_RENDER_TARGETS_FSR4_DLL", "CORTAO_FSR4_DLL") {
-        let path = std::path::PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join(DLL));
-    }
-    candidates.push(std::path::PathBuf::from(DLL));
-    if let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR") {
-        candidates.push(
-            std::path::PathBuf::from(manifest)
-                .join("target")
-                .join("runtime")
-                .join(DLL),
-        );
-    }
-    candidates.into_iter().find(|path| path.is_file()).ok_or_else(|| {
-        FrameGenError::Native(format!(
-            "FSR 4 runtime not found: deploy {DLL} next to the executable or set BEVY_RENDER_TARGETS_FSR4_DLL"
-        ))
-    })
+    crate::runtime_dll::find(&RUNTIME)
 }

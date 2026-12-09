@@ -31,7 +31,11 @@ license = "MIT"
 repository = "https://github.com/01-ws/bevy-render-targets"
 
 [features]
-auto-install = ["dep:sha2"]
+# Downloads at build time what a feature needs from its vendor, pinned and
+# checked by SHA-256: with `dlss`, NVIDIA's DLSS SDK (linked); with `fsr4` and
+# `xess` on Windows x64, the FSR 4 and XeSS runtime DLLs, which the game then
+# finds in the target directory (src/runtime_dll.rs, docs/fsr4.md, docs/xess.md).
+auto-install = ["dep:sha2", "dep:zip"]
 default = [
     "fsr",
     "ui",
@@ -168,6 +172,18 @@ features = [
 default-features = false
 
 [build-dependencies.sha2]
+version = "0.10"
+optional = true
+
+# Takes the FSR 4 and XeSS runtimes out of their SDK archives (`auto-install`).
+[build-dependencies.zip]
+version = "9"
+optional = true
+default-features = false
+features = ["deflate-flate2-zlib-rs"]
+
+# Checks a provisioned FSR 4 or XeSS runtime before it is loaded (`auto-install`).
+[target."cfg(windows)".dependencies.sha2]
 version = "0.10"
 optional = true
 

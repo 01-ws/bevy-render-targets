@@ -134,12 +134,16 @@ optional and every developer fetches them from the vendor.
 2. **Run the demo:**
    `powershell -ExecutionPolicy Bypass -File scripts\run_bistro.ps1` on Windows,
    or the three lines under [Run the demo](#run-the-demo) on any OS.
-3. **Optional, FSR 4, XeSS and DLSS:** their runtime DLLs come from AMD, Intel
-   and NVIDIA. `scripts\fetch_vendor_sdks.ps1` downloads them into `vendor/`,
-   or you place them there by hand. Without them those three are listed as
-   unavailable and everything else works.
+3. **FSR 4, XeSS and DLSS runtimes:** their DLLs come from AMD, Intel and
+   NVIDIA. On Windows x64 the demo's default build downloads the pinned FSR 4
+   and XeSS runtimes into `target/vendor-runtimes/` and checks their SHA-256
+   (`auto-install`; `docs/fsr4.md`, `docs/xess.md`), as the `dlss` feature
+   does for the DLSS SDK. `scripts\fetch_vendor_sdks.ps1` still downloads them
+   into `vendor/`, or you place them there by hand. A benchmark on a machine
+   where a runtime is missing reports that cell as failed, not as unavailable.
 4. **Package:** `cargo xtask dist` writes `dist/Bistro` (`dist/Bistro.app` on
-   macOS), with the vendor DLLs it finds in `vendor/` and none otherwise.
+   macOS), with the vendor DLLs it finds in `vendor/` or the build's
+   `target/vendor-runtimes/`, and none otherwise.
 
 Under git, the large asset files are Git LFS objects (`.gitattributes`): run
 `git lfs install` before the first `git add`, and `git lfs pull` in a clone
@@ -148,7 +152,8 @@ whose assets came as pointer files.
 ### Run the demo
 
 ```powershell
-# Optional: vendor runtimes into vendor/, then next to the development build.
+# Optional (the build provisions FSR 4 and XeSS on Windows x64 by itself):
+# vendor runtimes into vendor/, then next to the development build.
 powershell -ExecutionPolicy Bypass -File scripts/fetch_vendor_sdks.ps1
 powershell -ExecutionPolicy Bypass -File scripts/stage_vendor_runtimes.ps1
 

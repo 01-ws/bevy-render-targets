@@ -39,6 +39,10 @@ mod ray_reconstruction;
 mod render_creation;
 #[cfg(all(windows, any(feature = "fsr4", feature = "xess")))]
 mod runtime_dll;
+// Also read by build.rs.
+#[cfg(all(windows, any(feature = "fsr4", feature = "xess")))]
+#[allow(dead_code)]
+mod runtime_pins;
 #[cfg(all(test, feature = "fsr"))]
 #[path = "../tests/common/scene.rs"]
 mod scene;
@@ -400,8 +404,9 @@ fn detect(world: &mut World, device: &wgpu::Device) -> (FrameGenSupport, Upscale
                 status.fsr4 = None;
                 status.fsr4_provider = Some(provider);
             }
-            Err((reason, provider)) => {
-                status.fsr4 = Some(reason);
+            Err((unavailable, provider)) => {
+                status.fsr4 = Some(unavailable.reason);
+                status.fsr4_runtime_missing = unavailable.runtime_missing;
                 status.fsr4_provider = provider;
             }
         }
@@ -414,7 +419,10 @@ fn detect(world: &mut World, device: &wgpu::Device) -> (FrameGenSupport, Upscale
                 status.xess = None;
                 status.xess_version = Some(version);
             }
-            Err(reason) => status.xess = Some(reason),
+            Err(unavailable) => {
+                status.xess = Some(unavailable.reason);
+                status.xess_runtime_missing = unavailable.runtime_missing;
+            }
         }
     }
     let _ = (world, device);

@@ -28,10 +28,14 @@ is not 4.x. Nothing stands in.
 Enable it with `features = ["fsr4"]` on `bevy_upscalers`, or `--features fsr4`
 for the demo; the demo's `full` feature includes it.
 
-The DLLs are not in the repository. `scripts/fetch_vendor_sdks.ps1` puts the
-SDK under `vendor/`; `scripts/stage_vendor_runtimes.ps1` copies the two DLLs
-into `target/debug` and `target/release`. A packaged build takes them from
-`--ffx-sdk` or `FFX_SDK` (`docs/shipping.md`).
+The DLLs are not in the repository. On Windows x64 a build with
+`auto-install` (which `bevy_render_targets`' `fsr4` feature, and so the
+demo's default build, turns on) downloads and caches them, see "Finding the
+runtime". `scripts/fetch_vendor_sdks.ps1` can still put the SDK under
+`vendor/`, and `scripts/stage_vendor_runtimes.ps1` copy the two DLLs into
+`target/debug` and `target/release`. A packaged build takes them from
+`--ffx-sdk` or `FFX_SDK`, `vendor/` or the provisioned cache
+(`docs/shipping.md`).
 
 Two versions are worth keeping apart. `fsr-sdk` 0.3 documents the ABI it was
 written against as SDK v2.3.0, and this tree stages the 2.4.0 binaries. That
@@ -60,22 +64,60 @@ output resolution, as with the other temporal techniques.
 
 ## Finding the runtime
 
-`find_dll` looks for `amd_fidelityfx_upscaler_dx12.dll` in this order:
+`find_dll` (`crates/bevy_upscalers/src/runtime_dll.rs`) looks for
+`amd_fidelityfx_upscaler_dx12.dll` in this order:
 
 1. `BEVY_RENDER_TARGETS_FSR4_DLL`, if it names an existing file; The older name `CORTAO_FSR4_DLL` still works, with a deprecation warning.
 2. the executable's own directory;
 3. the current directory;
 4. `$CARGO_MANIFEST_DIR/target/runtime`, which is what `cargo run` finds after
-   the staging script has run.
+   the staging script has run;
+5. with `auto-install`, the copy the build provisioned:
+   `<target>/vendor-runtimes/FidelityFX-SDK-2.4.0/`, looked for in the folders above the
+   executable (up to six, enough for cargo's test programs), and taken only when both DLLs there
+   have their pinned SHA-256; they are then kept open, unwritable, for the
+   life of the process. The loader is loaded first, by its full path, so that
+   the upscaler finds it by name as it would next to the executable.
 
 The loader DLL is shipped beside it, and the staging script and `cargo xtask
-dist` copy both; the search itself only looks for the upscaler DLL. When
-neither lookup finds a file, the reason is reported at startup and the camera
-renders native:
+dist` copy both; steps 1 to 4 only look for the upscaler DLL. When no step
+finds a file, the reason is reported at startup and the camera renders
+native:
 
 ```text
-FSR 4 runtime not found: deploy amd_fidelityfx_upscaler_dx12.dll next to the executable or set BEVY_RENDER_TARGETS_FSR4_DLL
+FSR 4 runtime not found: deploy amd_fidelityfx_upscaler_dx12.dll next to the executable or set BEVY_RENDER_TARGETS_FSR4_DLL (a build with bevy_upscalers' auto-install feature provisions it)
 ```
+
+That is not reported like a GPU that cannot run FSR 4:
+`UpscalerStatus::fsr4_runtime_missing` is set, and the benchmark writes the
+reason as `upscaler_failed` with `upscaler_missing_runtime: true` instead of
+`upscaler_unavailable`, so a test matrix on a machine without the runtime
+fails instead of passing without FSR 4.
+
+### Provisioned at build time
+
+The `fsr4` feature of `bevy_render_targets` (and so of `bistro_demo`, where it
+is on by default) turns on `bevy_upscalers/auto-install`. On Windows x64 the
+build script of `bevy_upscalers` then downloads the FSR SDK 2.4.0 tag archive
+from AMD's GitHub repository (about 250 MB), takes only the two DLLs out of
+`Kits/FidelityFX/signedbin`, checks each against its pinned SHA-256 (GitHub
+builds tag archives on request, so the archive itself has no fixed hash), and
+caches them in `<target>/vendor-runtimes/FidelityFX-SDK-2.4.0/`; the archive
+is deleted. Later builds find the files there and download nothing; `cargo
+clean` removes them, and a deleted file comes back with the next build. The
+pins are in `crates/bevy_upscalers/src/runtime_pins.rs`, the same as in
+`scripts/fetch_vendor_sdks.ps1`. By building with the feature you accept
+AMD's licence for the files.
+
+No path of the build machine is compiled into the game: the cache is found
+from where the executable is. A game moved out of the target directory needs
+the DLLs next to it, which is what `cargo xtask dist` does (it takes them
+from the cache too).
+
+Without the network, put `FidelityFX-SDK-v2.4.0.zip` in that folder by hand
+and build again, or set `BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD` to build without
+provisioning (the game then reports the runtime missing unless it is deployed
+some other way).
 
 Nothing else about FSR 4 is configurable through `FrameGenSettings`: there is
 no settings struct, no path list and no project identifier, unlike DLSS.
@@ -229,7 +271,7 @@ generates nothing.
 
 ## Reporting
 
-Two resources carry the state, in three fields, all filled when the renderer
+Two resources carry the state, in four fields, all filled when the renderer
 comes up:
 
 | Where | What |
@@ -237,6 +279,7 @@ comes up:
 | `FrameGenSupport::fsr4` | whether FSR 4 can run, for menus |
 | `UpscalerStatus::fsr4` | the reason it cannot, or `None` |
 | `UpscalerStatus::fsr4_provider` | the provider AMD selected, e.g. `4.1.2`, also when FSR 4 is refused |
+| `UpscalerStatus::fsr4_runtime_missing` | the reason is that the runtime is not deployed (an installation error, not the GPU) |
 
 The demo turns that into the line under the anti-aliasing row: "FSR 4 version
 4.1.2" in the normal colour, or "FSR 4: not available. <reason>" in the warning
@@ -356,7 +399,7 @@ substitution.
 
 | Message | Cause | What to do |
 | --- | --- | --- |
-| `FSR 4 runtime not found: deploy ...` | no DLL in any search path | ship both DLLs beside the executable, or set `BEVY_RENDER_TARGETS_FSR4_DLL` |
+| `FSR 4 runtime not found: deploy ...` | no DLL in any search path; reported as a failure (`fsr4_runtime_missing`), not as unavailable | build with `auto-install` (the demo's default), ship both DLLs beside the executable, or set `BEVY_RENDER_TARGETS_FSR4_DLL` |
 | `FSR 4 needs a DirectX 12 device` | Vulkan or Metal device | run DX12 |
 | `AMD's runtime only offers FSR 3.1.6 ...` | non-AMD GPU, or AMD GPU the runtime will not run 4.x on | expected; use FSR 3.1, XeSS or DLSS |
 | ``not compiled in (enable the `fsr4` feature)`` | build without the feature | enable `fsr4` (Windows only) |
