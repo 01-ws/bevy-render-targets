@@ -2134,6 +2134,7 @@ dependencies = [
  "bevy_cortao",
  "bevy_render_targets",
  "profiling",
+ "wgpu",
 ]
 
 [[package]]

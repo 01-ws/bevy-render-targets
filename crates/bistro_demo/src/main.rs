@@ -59,6 +59,13 @@ use settings::{LightingState, SettingsPlugin, SettingsRoot, sun_transform};
 fn main() {
     let cli = Cli::parse();
     configure_environment(&cli);
+    if let Some(refusal) = backend_refusal(
+        wgpu::Backends::from_env(),
+        wgpu::Instance::enabled_backend_features(),
+    ) {
+        eprintln!("{refusal}");
+        std::process::exit(2);
+    }
 
     let mut app = App::new();
     app.add_plugins(RenderExtrasPrePlugin);
@@ -2689,5 +2696,34 @@ mod sky_tests {
         // The sun still lights the sky from just under the horizon.
         assert_eq!(sun_strength(-0.1), 1.0);
         assert_eq!(sun_strength(-0.4), 0.0);
+    }
+}
+
+/// -> why the backends `WGPU_BACKEND` asks for cannot run, if this build has
+/// none of them. Without this Bevy finds no adapter and panics with "Unable
+/// to find a GPU", which reads like a driver problem (CHALLENGES.md, B12).
+fn backend_refusal(wanted: Option<wgpu::Backends>, built: wgpu::Backends) -> Option<String> {
+    let wanted = wanted?;
+    if wanted.is_empty() || wanted.intersects(built) {
+        return None;
+    }
+    Some(format!(
+        "WGPU_BACKEND asks for {wanted:?}, which this build does not include          (it has {built:?}). OpenGL is not a supported backend: see CHALLENGES.md, B12."
+    ))
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::backend_refusal;
+    use wgpu::Backends;
+
+    #[test]
+    fn a_backend_the_build_lacks_is_refused_with_a_reason() {
+        let built = Backends::VULKAN | Backends::DX12;
+        let refusal = backend_refusal(Some(Backends::GL), built).expect("refused");
+        assert!(refusal.contains("GL") && refusal.contains("B12"), "{refusal}");
+        assert_eq!(backend_refusal(Some(Backends::VULKAN), built), None);
+        assert_eq!(backend_refusal(Some(Backends::GL | Backends::VULKAN), built), None);
+        assert_eq!(backend_refusal(None, built), None);
     }
 }

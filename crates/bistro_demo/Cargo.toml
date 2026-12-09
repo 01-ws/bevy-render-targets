@@ -9,6 +9,9 @@ repository = "https://github.com/01-ws/bevy-render-targets"
 readme = "README.md"
 
 [dependencies]
+# Only to ask which graphics backends this build includes (see `backend_refusal`);
+# no features: it must not change what Bevy's wgpu is built with.
+wgpu = { version = "30", default-features = false }
 bevy = { version = "0.20.1", features = [
     "bevy_camera_controller",
     "free_camera",
