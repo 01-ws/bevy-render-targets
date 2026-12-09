@@ -2701,15 +2701,19 @@ mod sky_tests {
 
 /// -> why the backends `WGPU_BACKEND` asks for cannot run, if this build has
 /// none of them. Without this Bevy finds no adapter and panics with "Unable
-/// to find a GPU", which reads like a driver problem (CHALLENGES.md, B12).
+/// to find a GPU", which reads like a driver problem (CHALLENGES.md, B49).
 fn backend_refusal(wanted: Option<wgpu::Backends>, built: wgpu::Backends) -> Option<String> {
     let wanted = wanted?;
     if wanted.is_empty() || wanted.intersects(built) {
         return None;
     }
-    Some(format!(
-        "WGPU_BACKEND asks for {wanted:?}, which this build does not include          (it has {built:?}). OpenGL is not a supported backend: see CHALLENGES.md, B12."
-    ))
+    let mut refusal = format!(
+        "WGPU_BACKEND asks for {wanted:?}, which this build does not include (it has {built:?})."
+    );
+    if wanted.contains(wgpu::Backends::GL) {
+        refusal.push_str(" OpenGL is not a supported backend: see CHALLENGES.md, B49.");
+    }
+    Some(refusal)
 }
 
 #[cfg(test)]
@@ -2721,7 +2725,11 @@ mod backend_tests {
     fn a_backend_the_build_lacks_is_refused_with_a_reason() {
         let built = Backends::VULKAN | Backends::DX12;
         let refusal = backend_refusal(Some(Backends::GL), built).expect("refused");
-        assert!(refusal.contains("GL") && refusal.contains("B12"), "{refusal}");
+        assert!(refusal.contains("GL") && refusal.contains("B49"), "{refusal}");
+        assert!(!refusal.contains("  "), "no runs of spaces: {refusal}");
+        // another missing backend is refused without the OpenGL note
+        let metal = backend_refusal(Some(Backends::METAL), built).expect("refused");
+        assert!(metal.contains("METAL") && !metal.contains("OpenGL"), "{metal}");
         assert_eq!(backend_refusal(Some(Backends::VULKAN), built), None);
         assert_eq!(backend_refusal(Some(Backends::GL | Backends::VULKAN), built), None);
         assert_eq!(backend_refusal(None, built), None);

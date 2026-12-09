@@ -222,7 +222,7 @@ what Bistro does not:
 | FSR 4 and XeSS runtimes not provisioned by the build, so a matrix passed without them | CHALLENGES A14, X7 | in progress |
 | macOS timer coalescing made frame pacing late | CHALLENGES D12 | fixed |
 | Fedora Atomic needs development headers layered | CHALLENGES D13 | documented |
-| `WGPU_BACKEND=gl` panicked "Unable to find a GPU" | CHALLENGES B12 | refused cleanly; GL not supported |
+| `WGPU_BACKEND=gl` panicked "Unable to find a GPU" | CHALLENGES B49 | refused cleanly; GL not supported |
 | MetalFX Ultra Performance refused at almost every resolution (render size truncated, scale 3.0021) | `crates/bevy_upscalers/src/upscaling.rs` (`render_size`) | fixed |
 | Solari with DLSS Ray Reconstruction runs out of memory on a 4 GB GPU | remaining-work.md | open |
 | An unavailable Solari denoiser still changes the ReSTIR default | `crates/bevy_render_targets/src/denoiser.rs` (`default_restir`) | open |
