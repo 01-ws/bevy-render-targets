@@ -15,7 +15,7 @@ warmup_seconds = 10
 set = { camera = 0, lighting = "raster", ao = "cortao", upscaler = "off" }
 
 [[step]]
-settle = { frames = 60, seconds = 1.0 }
+settle = { frames = 60, seconds = 1.0, until_stable = true, max_seconds = 20 }
 
 [[step]]
 capture = { name = "smoke-cam0-native", frames = 120 }

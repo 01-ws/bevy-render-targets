@@ -36,7 +36,7 @@ TOML. Top-level keys, all optional:
 | `warmup_seconds` | `10` | Seconds after the scene is in (both glTF scenes and their lights) before the first step: pipelines compile, the street's reflections are taken |
 | `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
 | `screenshots` | `<out without .jsonl>/` | The folder for `<capture name>.png` (relative to the plan) |
-| `[defaults]` | | What `settle`, `capture` and `matrix` steps leave out: `settle_frames` (60), `settle_seconds` (1.0), `settle_max_seconds` (30), `capture_frames` (240) |
+| `[defaults]` | | What `settle`, `capture` and `matrix` steps leave out: `settle_frames` (60), `settle_seconds` (1.0), `settle_max_seconds` (30), `settle_until_stable` (false), `settle_stable_threshold` (0.05), `capture_frames` (240) |
 | `[[step]]` | | The steps, in order. At least one capture |
 
 The output file is **emptied when the plan starts**: one run, one file.
@@ -71,16 +71,32 @@ in the upscaler's place: any `upscaler` other than `off` means "scaled, at
 
 ```toml
 [[step]]
-settle = { frames = 90, seconds = 1.5, max_seconds = 30 }
+settle = { frames = 90, seconds = 1.5, until_stable = true, max_seconds = 20 }
 ```
 
 Waits until at least `frames` frames **and** `seconds` seconds have passed,
 and the street's reflection cubemap is finished (it is retaken when the light
-changes; not waited for under Solari, which has no use for it), but not
-longer than `max_seconds` for the cubemap. Every key falls back to
-`[defaults]`. Let TAA, upscalers and denoisers converge after a change or a
-camera cut. The line of the next capture records what was waited
-(`settled`). A `capture` right after a `set` is allowed but warned about.
+changes; not waited for under Solari, which has no use for it). Let TAA,
+upscalers and denoisers converge after a change or a camera cut.
+
+With `until_stable = true` it also waits for the picture to stop changing,
+instead of guessing seconds: every 0.25 s the frame is read back from the GPU
+(as a screenshot, not saved) and averaged into 32 x 18 blocks of luma; when
+the mean change of the blocks from one sample to the next stays under
+`stable_threshold` (default 0.05 8-bit levels) four times in a row, a
+second, the picture is still. Noise that the temporal techniques leave
+(CORTAO's rotation, TAA jitter) averages out in a block; a change of light
+or exposure does not. Reading the frames back costs a little GPU time while
+settling, never while measuring.
+
+Nothing is waited for longer than `max_seconds`. A settle cut short by it is
+recorded: the capture's `converged` is `false` and the log warns. Every key
+falls back to `[defaults]` (`settle_frames`, `settle_seconds`,
+`settle_max_seconds`, `settle_until_stable`, `settle_stable_threshold`).
+The line of the next capture records what was waited (`settled`). A
+`capture` right after a `set` is allowed but warned about.
+
+The example plans settle `until_stable` after every camera change.
 
 ### `capture`
 
@@ -158,9 +174,15 @@ plan, from 1), `capture_index`, `plan`, `run_started_unix_ms`, `requested`
 to be: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
 32 bit`, `windowed 1920x1080`...), `camera` and `camera_name`, `settled`
 (`frames`, `seconds`, `reflections`: whether the street's cubemap was
-finished), `lighting_unavailable`, `ao_running` or `ao_unavailable`,
-`auto_exposure`, `time_hours`, `day_cycle`, `clouds_frozen`, and
-`screenshot` (absolute path, or `null` if it was not written within 10 s).
+finished, `converged`, and with `until_stable` an `until_stable` object:
+`still`, `samples`, the last `changes` between samples and `luma_first`,
+`luma_last`, block-luma means in 8-bit levels), `converged` (also at the top
+level: `false` when `max_seconds` cut the settle short; compare such a
+capture with care), `lighting_unavailable`, `ao_running` or
+`ao_unavailable`, `auto_exposure`, `time_hours`, `day_cycle`,
+`clouds_frozen`, `screenshot` (absolute path, or `null` if it was not
+written within 10 s) and `luma_mean` (the screenshot's mean luma, 8-bit
+levels).
 
 Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
 
@@ -191,7 +213,11 @@ with or without a plan) is applied once, as the scene's switches exist:
 - the clouds stop drifting and evolving, at their starting place, so every
   run shows the same sky (`Clouds::freeze`);
 - auto exposure is off (it follows what the camera saw in the frames
-  before), unless `BISTRO_AUTO_EXPOSURE=1` or a step's `auto_exposure`;
+  before), unless `BISTRO_AUTO_EXPOSURE=1` or a step's `auto_exposure`.
+  It is on for the first frames and taken off then; until the
+  `bevy_post_process` patch (2026-12-09, `patches/README.md`) Bevy 0.20.1
+  went on adapting after that, and a cut into the bar brightened for ten
+  seconds;
 - the camera is static: free movement off, as on a static camera.
 
 The rest is up to the plan: `[defaults]` and matrices put the same settle
