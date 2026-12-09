@@ -189,11 +189,16 @@ fn dist(args: Vec<String>) -> Result<(), String> {
 
     // Vendor runtimes: the SDK the user named, then `vendor/` (where
     // scripts/fetch_vendor_sdks.ps1 puts the SDKs and a developer puts SDKs
-    // or DLLs by hand; never committed), then the dist build, then the
-    // release build (where scripts/stage_vendor_runtimes.ps1 copies them),
-    // then the DLSS SDK that bevy_upscalers' build downloads.
+    // or DLLs by hand; never committed), then the FSR 4 and XeSS runtimes
+    // that bevy_upscalers' build provisions (`auto-install`, which the dist
+    // build's `full` feature turns on; checked against their pinned hashes),
+    // then the dist build, then the release build (where
+    // scripts/stage_vendor_runtimes.ps1 copies them), then the DLSS SDK that
+    // bevy_upscalers' build downloads.
     let vendor = root.join("vendor");
     let search = [
+        target.join("vendor-runtimes/FidelityFX-SDK-2.4.0"),
+        target.join("vendor-runtimes/XeSS_SDK_3.0.2"),
         built.clone(),
         target.join("release"),
         target.join("dlss-sdk/v310.9.16/lib/Windows_x86_64/rel"),
@@ -215,7 +220,9 @@ fn dist(args: Vec<String>) -> Result<(), String> {
             (Some(from), _) => copy(&from, &programs.join(library))?,
             (None, Some(sdk)) => eprintln!(
                 "warning: {library} not found; {what} will be unavailable in the package \
-                 (put the SDK in vendor/, pass {} <dir> or set {} to the extracted SDK)",
+                 (build without --no-build on Windows x64, which provisions it into \
+                 target/vendor-runtimes; or put the SDK in vendor/, pass {} <dir> or set {} \
+                 to the extracted SDK)",
                 sdk.option(),
                 sdk.variable()
             ),
