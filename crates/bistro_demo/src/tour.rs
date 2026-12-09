@@ -91,7 +91,7 @@ struct Leg {
 }
 
 impl Tour {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let presets = camera_presets();
         // Each capture point (an index into `camera_presets`) and the
         // street-level waypoints (x, z) to the next one: Bookshop, up the main
@@ -428,10 +428,7 @@ fn drive_tour(
         *transform = tour.camera(now);
     }
     // The tour sets the hour itself, on the default arc.
-    day_night.enabled = true;
-    day_night.running = false;
-    day_night.reset_arc();
-    day_night.time_hours = tour.hour(now);
+    day_night.hold_at(tour.hour(now));
 }
 
 #[cfg(test)]

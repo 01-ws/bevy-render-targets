@@ -73,7 +73,7 @@ use bevy::{
     window::{PresentMode, PrimaryWindow},
 };
 #[cfg(feature = "upscaling")]
-use bevy_render_targets::bevy_upscalers::prelude::Upscaling;
+pub(crate) use bevy_render_targets::bevy_upscalers::prelude::Upscaling;
 use bevy_render_targets::{
     CameraCut, LightingReasons, LightingTechnique, RenderFeatures, SolariDenoiser,
     SolariDenoiserReasons, UpscalerReasons,
@@ -81,7 +81,7 @@ use bevy_render_targets::{
 /// Stand-in so the query type is the same without the upscaling feature.
 #[cfg(not(feature = "upscaling"))]
 #[derive(Component, Debug)]
-struct Upscaling {
+pub(crate) struct Upscaling {
     technique: (),
 }
 
@@ -287,9 +287,24 @@ fn switch_lighting(
 
 /// Whether both glTF scenes are instanced and their practical lights placed.
 #[derive(Resource, Default)]
-struct SceneReady {
+pub(crate) struct SceneReady {
     scenes_seen: usize,
     ready: bool,
+}
+
+impl SceneReady {
+    pub(crate) fn ready(&self) -> bool {
+        self.ready
+    }
+
+    /// The scene as if loaded, for tests that have none.
+    #[cfg(test)]
+    pub(crate) fn loaded() -> Self {
+        Self {
+            scenes_seen: 1,
+            ready: true,
+        }
+    }
 }
 
 fn track_scene(
@@ -479,7 +494,7 @@ enum Phase {
 
 /// Spawn a screenshot of the primary window that is saved to `path`; the flag
 /// is set once the file is written.
-fn take_screenshot(commands: &mut Commands, path: PathBuf) -> Arc<AtomicBool> {
+pub(crate) fn take_screenshot(commands: &mut Commands, path: PathBuf) -> Arc<AtomicBool> {
     let saved = Arc::new(AtomicBool::new(false));
     let flag = saved.clone();
     let mut save = save_to_disk(path);
@@ -589,7 +604,7 @@ fn write_line(out: &str, line: &str) {
 }
 
 /// `line` with one more field.
-fn with_field(line: &str, key: &str, value: String) -> String {
+pub(crate) fn with_field(line: &str, key: &str, value: String) -> String {
     let body = line.strip_suffix('}').unwrap_or(line);
     format!("{body},{}:{value}}}", json_str(key))
 }
@@ -604,7 +619,33 @@ fn with_field(line: &str, key: &str, value: String) -> String {
 ///   split into `record` (render graph systems), `queue_submit` (the graph's
 ///   submission) and `present` (final submit, present, cleanup).
 #[derive(Resource, Clone, Default)]
-struct FramePhases(Arc<Mutex<PhaseLog>>);
+pub(crate) struct FramePhases(Arc<Mutex<PhaseLog>>);
+
+impl FramePhases {
+    /// Starts collecting the phases of each frame, from none.
+    pub(crate) fn start_recording(&self) {
+        *self.0.lock().unwrap() = PhaseLog {
+            recording: true,
+            ..default()
+        };
+    }
+
+    /// Stops collecting; the mean of each phase, as the `cpu_phases` object.
+    pub(crate) fn stop_recording(&self) -> String {
+        let mut log = self.0.lock().unwrap();
+        log.recording = false;
+        format!(
+            "{{\"main_ms\":{:.3},\"render_ms\":{:.3},\"acquire_ms\":{:.3},\"submit_present_ms\":{:.3},\"record_ms\":{:.3},\"queue_submit_ms\":{:.3},\"present_ms\":{:.3}}}",
+            mean(&log.main),
+            mean(&log.render),
+            mean(&log.acquire),
+            mean(&log.submit),
+            mean(&log.record),
+            mean(&log.queue_submit),
+            mean(&log.present)
+        )
+    }
+}
 
 #[derive(Default)]
 struct PhaseLog {
@@ -758,10 +799,7 @@ fn run_bench(
         Phase::Warming { until } => {
             if now >= *until {
                 info!("bench: measuring for {:.0}s", measure.as_secs_f32());
-                *phases.0.lock().unwrap() = PhaseLog {
-                    recording: true,
-                    ..default()
-                };
+                phases.start_recording();
                 bench.presented_at_start = presented(frame_gen.as_deref());
                 if bench.motion == Motion::Tour {
                     tour.tour.time = Some(0.0);
@@ -793,21 +831,9 @@ fn run_bench(
                 bench.shots_taken += 1;
             }
             if now >= until {
-                let cpu_phases = {
-                    let mut log = phases.0.lock().unwrap();
-                    log.recording = false;
-                    format!(
-                        "{{\"main_ms\":{:.3},\"render_ms\":{:.3},\"acquire_ms\":{:.3},\"submit_present_ms\":{:.3},\"record_ms\":{:.3},\"queue_submit_ms\":{:.3},\"present_ms\":{:.3}}}",
-                        mean(&log.main),
-                        mean(&log.render),
-                        mean(&log.acquire),
-                        mean(&log.submit),
-                        mean(&log.record),
-                        mean(&log.queue_submit),
-                        mean(&log.present)
-                    )
-                };
+                let cpu_phases = phases.stop_recording();
                 let line = report(
+                    &std::env::var("BISTRO_BENCH_LABEL").unwrap_or_default(),
                     &cpu_phases,
                     &bench.frames,
                     &diagnostics,
@@ -816,29 +842,12 @@ fn run_bench(
                     &reasons,
                     windows.iter().next(),
                 );
-                // What lit the frames: Solari only where it can run.
-                let raytraced = cameras.single().is_ok_and(|(features, ..)| {
-                    features.lighting == LightingTechnique::Solari
-                        && lighting_reasons.solari.is_none()
-                });
-                let lighting = if raytraced { "Solari" } else { "Raster" };
-                let line = with_field(&line, "lighting_running", json_str(lighting));
-                // What denoised them: the selected denoiser only where it can run.
-                let denoiser = cameras
-                    .single()
-                    .map_or(SolariDenoiser::None, |(features, ..)| {
-                        features.solari_denoiser
-                    });
-                let running = if raytraced && denoiser_reasons.supports(denoiser) {
-                    denoiser
-                } else {
-                    SolariDenoiser::None
-                };
-                let mut line =
-                    with_field(&line, "solari_denoiser_running", json_str(running.name()));
-                if let Some(reason) = denoiser_reasons.reason(denoiser) {
-                    line = with_field(&line, "solari_denoiser_unavailable", json_str(reason));
-                }
+                let line = with_lighting_running(
+                    &line,
+                    cameras.single().ok().map(|(features, ..)| features),
+                    &lighting_reasons,
+                    &denoiser_reasons,
+                );
                 let mut line = with_field(&line, "motion", json_str(bench.motion.name()));
                 let (rendered, generated) = presented(frame_gen.as_deref());
                 let (rendered_0, generated_0) = bench.presented_at_start;
@@ -953,6 +962,33 @@ fn capture(bench: &Bench, line: String, now: Instant, commands: &mut Commands) -
     }
 }
 
+/// `line` with what lit the measured frames (`lighting_running`: Solari only
+/// where it can run) and what denoised them (`solari_denoiser_running`: the
+/// selected denoiser only where it can run, and why not).
+pub(crate) fn with_lighting_running(
+    line: &str,
+    features: Option<&RenderFeatures>,
+    lighting_reasons: &LightingReasons,
+    denoiser_reasons: &SolariDenoiserReasons,
+) -> String {
+    let raytraced = features.is_some_and(|features| {
+        features.lighting == LightingTechnique::Solari && lighting_reasons.solari.is_none()
+    });
+    let lighting = if raytraced { "Solari" } else { "Raster" };
+    let line = with_field(line, "lighting_running", json_str(lighting));
+    let denoiser = features.map_or(SolariDenoiser::None, |features| features.solari_denoiser);
+    let running = if raytraced && denoiser_reasons.supports(denoiser) {
+        denoiser
+    } else {
+        SolariDenoiser::None
+    };
+    let mut line = with_field(&line, "solari_denoiser_running", json_str(running.name()));
+    if let Some(reason) = denoiser_reasons.reason(denoiser) {
+        line = with_field(&line, "solari_denoiser_unavailable", json_str(reason));
+    }
+    line
+}
+
 /// Frames per second over the slowest 1% of `sorted` frame times (ms).
 fn low_fps(sorted: &[f32]) -> f32 {
     let count = (sorted.len() / 100).max(1).min(sorted.len());
@@ -1022,7 +1058,7 @@ fn percentile(sorted: &[f32], p: f32) -> f32 {
     sorted[index.min(sorted.len() - 1)]
 }
 
-fn json_str(value: &str) -> String {
+pub(crate) fn json_str(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
@@ -1038,7 +1074,9 @@ fn json_str(value: &str) -> String {
     out
 }
 
-fn report(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn report(
+    label: &str,
     cpu_phases: &str,
     frames: &[f32],
     diagnostics: &DiagnosticsStore,
@@ -1053,10 +1091,7 @@ fn report(
     let mut fields: Vec<String> = Vec::new();
     let mut push = |key: &str, value: String| fields.push(format!("{}:{value}", json_str(key)));
 
-    push(
-        "label",
-        json_str(&std::env::var("BISTRO_BENCH_LABEL").unwrap_or_default()),
-    );
+    push("label", json_str(label));
     push("demo_version", json_str(env!("CARGO_PKG_VERSION")));
     push("timestamp_unix", (unix_millis() / 1000).to_string());
     // The machine, for comparing submitted results. Read once, after measuring.

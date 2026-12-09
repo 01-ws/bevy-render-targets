@@ -526,6 +526,8 @@ interface):
 | `BISTRO_DIRECT_DRAWING=0` / `1` | Draw meshes directly instead of with indirect, GPU-culled draws. On by default on Intel GPUs with DX12 only (see below) |
 | `BISTRO_OCCLUSION_CULLING=1` | Bevy two-phase GPU occlusion culling for the camera and sun cascades (no gain measured on Iris Xe) |
 | `BISTRO_PRESENT=immediate` / `mailbox` / `relaxed` | Present mode (default strict vsync; see above) |
+| `BISTRO_PLAN=plan.toml` | Run a capture plan in this launch: set cameras, upscalers, qualities, AO, lighting and denoisers live, let each settle, measure frames, save a screenshot and a JSON line per capture, exit. `BISTRO_PLAN_OUT=file.jsonl` moves the output (default next to the plan). See [`capture-plan.md`](capture-plan.md) |
+| `BISTRO_DETERMINISTIC=1` | Determinism mode, for screenshots that compare between runs and machines: day clock and tour stopped, clouds frozen, auto exposure off unless `BISTRO_AUTO_EXPOSURE=1`, camera static (a plan's `deterministic = true` does the same; see [`capture-plan.md`](capture-plan.md)) |
 | `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` | Place the start camera exactly (scripted captures). The performance HUD shows both for the current view (`POS`, `LOOK`), with its yaw and pitch and the sun's azimuth and elevation (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`), so a screenshot with the HUD is enough to stand in the same place under the same sun |
 
 ### The player's benchmark

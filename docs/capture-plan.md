@@ -1,0 +1,305 @@
+# Capture plans
+
+A capture plan runs many states of the Bistro demo in **one launch**:
+camera x upscaler x quality x AO technique x lighting x denoiser. The demo
+changes each setting live, the way the keyboard and the menus do, lets
+temporal history settle, measures frame times, saves a screenshot and writes
+one JSON line per capture, then exits. Relaunch only to change the GPU or the
+graphics API.
+
+`cargo xtask fidelity` then compares two runs (two GPUs, two APIs, two
+builds) screenshot by screenshot.
+
+```powershell
+$env:BISTRO_PLAN = "scripts/plans/smoke.toml"
+$env:BISTRO_PLAN_OUT = "captures/rtx4090-vulkan/smoke.jsonl"   # optional
+$env:WGPU_BACKEND = "vulkan"                                      # optional
+cargo run -p bistro_demo --release
+cargo xtask fidelity captures/rtx4090-vulkan/smoke.jsonl captures/rx6850m-dx12/smoke.jsonl --out smoke-report.md
+```
+
+The code: `crates/bistro_demo/src/capture_plan.rs` (the file format, checked
+before the window opens), `crates/bistro_demo/src/capture.rs` (the run and
+determinism mode), `xtask/src/fidelity.rs` (the comparison).
+
+## The plan file
+
+TOML. Top-level keys, all optional:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `deterministic` | `false` | Determinism mode (below). `BISTRO_DETERMINISTIC=1` turns it on too |
+| `output` | none | `[width, height]` in physical pixels: the window's size, and so the screenshots'. See "Output size" |
+| `fullscreen` | `true` | Fullscreen (borderless, or exclusive for an `output` the monitor is not). `false`: a window, of `output` if given |
+| `hide_ui` | `true` | Hide the menu bar (`H`) and the performance overlay (`F1`), which would be in the screenshots |
+| `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
+| `warmup_seconds` | `10` | Seconds after the scene is in (both glTF scenes and their lights) before the first step: pipelines compile, the street's reflections are taken |
+| `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
+| `screenshots` | `<out without .jsonl>/` | The folder for `<capture name>.png` (relative to the plan) |
+| `[defaults]` | | What `settle`, `capture` and `matrix` steps leave out: `settle_frames` (60), `settle_seconds` (1.0), `settle_max_seconds` (30), `capture_frames` (240) |
+| `[[step]]` | | The steps, in order. At least one capture |
+
+The output file is **emptied when the plan starts**: one run, one file.
+
+Each `[[step]]` is exactly one of `set`, `settle`, `capture` or `matrix`.
+Unknown keys are errors, and every mistake in the file is reported at once,
+with its step number, before the window opens (exit code 2).
+
+### `set`
+
+Changes settings; what it leaves out stays as it is. Every key is optional:
+
+| Key | Values | Same path as |
+| --- | --- | --- |
+| `camera` | `0` to `6`: Bookshop, Courtyard, Le Paris Club, Terrace, Archway, Bar, Dining room (5 and 6 are inside and missing with `BISTRO_NO_INTERIOR`: the step fails) | The Static camera row: the camera jumps there, a `CameraCut` resets TAA and upscaler history, free movement stops |
+| `ao` | `cortao`, `vbao` (`gtao`), `cacao`, `hbao`, `off` | `O` / the Ambient occlusion row (`BISTRO_AO` names) |
+| `upscaler` | `off`, `fsr1`, `fsr31` (`fsr`), `fsr4`, `xess`, `dlss`, `metalfx` | `U` / the Anti-aliasing row (`BISTRO_UPSCALER` names) |
+| `quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | `Y` / the Upscaler quality row (`BISTRO_QUALITY` names) |
+| `lighting` | `raster`, `solari` | `L` / the Lighting row |
+| `solari_denoiser` (`denoiser`) | `none`, `svgf`, `dlss-rr`, `metalfx-denoiser` | The Denoiser row: it also sets ReSTIR to the denoiser's measured default, unless the same `set` gives `solari_restir` |
+| `solari_restir` (`restir`) | `true`, `false` | The ReSTIR row |
+| `present` | `vsync`, `relaxed`, `mailbox`, `immediate` | The VSync row (`BISTRO_PRESENT` names); the window follows it live |
+| `auto_exposure` | `true`, `false` | The Auto exposure row |
+| `time_hours` | `0` to `24` | The day/night clock held at that hour on the default arc, clock stopped: how the tour holds the sky |
+
+Under DLSS Ray Reconstruction or the MetalFX denoiser the denoiser upscales
+in the upscaler's place: any `upscaler` other than `off` means "scaled, at
+`quality`", `off` means full resolution (`bevy_render_targets`'
+`effective_upscaler`).
+
+### `settle`
+
+```toml
+[[step]]
+settle = { frames = 90, seconds = 1.5, max_seconds = 30 }
+```
+
+Waits until at least `frames` frames **and** `seconds` seconds have passed,
+and the street's reflection cubemap is finished (it is retaken when the light
+changes; not waited for under Solari, which has no use for it), but not
+longer than `max_seconds` for the cubemap. Every key falls back to
+`[defaults]`. Let TAA, upscalers and denoisers converge after a change or a
+camera cut. The line of the next capture records what was waited
+(`settled`). A `capture` right after a `set` is allowed but warned about.
+
+### `capture`
+
+```toml
+[[step]]
+capture = { name = "cam2-fsr31-quality", frames = 240 }
+```
+
+Measures `frames` frames (the frame times, as the bench does), then saves a
+screenshot of the demo's own frame (read back from the GPU, the same code
+as F12 and the bench screenshot) to `<screenshots>/<name>.png` and appends a
+line. `name` is a file name (letters, digits, `-`, `_`, `.`), unique in the
+plan (case-insensitively): screenshots are paired between runs by it.
+
+### `matrix`
+
+Every combination of lists of settings, each expanded into a `set` (all the
+lists' values), a `settle` and a `capture`:
+
+```toml
+[[step]]
+[step.matrix]
+camera = [0, 1, 2, 3, 4, 5, 6]
+upscaler = ["fsr31", "xess", "dlss"]
+quality = ["quality", "performance"]
+ao = ["cortao"]                         # a list of one is a fixed value
+name = "{upscaler}-{quality}-cam{camera}"
+settle = { frames = 90 }                # optional, from [defaults]
+capture_frames = 240                    # optional, from [defaults]
+```
+
+- Lists: `camera`, `lighting`, `solari_denoiser` (`denoiser`),
+  `solari_restir` (`restir`), `ao`, `upscaler`, `quality`, `auto_exposure`,
+  `present`, `time_hours`, with the values of `set`. Always lists.
+- Order: the first list in that order changes slowest, the last fastest.
+  With `camera` in the matrix every capture starts with a camera cut, so every
+  capture has the same history behind it: exactly what its settle gives.
+- `name`: `{camera}`, `{ao}`, `{upscaler}`, `{quality}`, `{lighting}`,
+  `{denoiser}`, `{restir}`, `{auto_exposure}`, `{present}`, `{time_hours}`
+  stand for the values (booleans as `on`/`off`). Without a `name`, the values
+  of the lists with more than one value are joined: `cam3-fsr31-quality`.
+- At most 10,000 combinations per matrix.
+
+The quality makes no difference with `upscaler = "off"`, so put the native
+reference in a matrix of its own rather than crossing `off` with qualities
+(see `scripts/plans/raster-fidelity.toml`).
+
+## What runs, and what is recorded
+
+A setting the machine cannot run (DLSS on AMD, Solari without ray queries,
+FSR 4 without its runtime) is **set anyway** and recorded as not running,
+as when the demo starts with it from a `BISTRO_*` variable: the menus show
+the same. The line then says what ran instead and why. `strict = true`
+stops the plan instead.
+
+Each capture appends one JSON line: the bench's line (`bench.rs`, the same
+function) and the plan's fields.
+
+From the bench: `label` (the capture name), `demo_version`,
+`timestamp_unix`, `os`, `kernel`, `cpu`, `cpu_cores`, `memory`, `adapter`,
+`backend`, `driver`, `driver_version`, `output` (the window's physical size,
+`[w,h]`), `present`, `ao`, `lighting`, `solari_restir`, `solari_denoiser`,
+`upscaler_requested`, `quality`, `upscaler_running`, `viewport` (the render
+size), `upscaler_unavailable`, `upscaler_failed`, `xess_version`,
+`fsr_provider`, `frames`, `mean_ms`, `fps`, `p50_ms`, `p95_ms`, `p99_ms`,
+`fps_1pct_low`, `max_ms`, `frame_ms` (with `BISTRO_BENCH_FRAMES=1`), `gpu_ms`
+and `gpu_total_ms` (with `BISTRO_GPU_TIMINGS=1`), `cpu_ms`, `cpu_phases`,
+`lighting_running`, `solari_denoiser_running`, `solari_denoiser_unavailable`.
+
+From the plan: `step` (the capture name), `step_index` (in the expanded
+plan, from 1), `capture_index`, `plan`, `run_started_unix_ms`, `requested`
+(every setting the plan asked for so far, in the plan's names),
+`deterministic`, `output_requested`, `window_mode` (what the window was asked
+to be: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
+32 bit`, `windowed 1920x1080`...), `camera` and `camera_name`, `settled`
+(`frames`, `seconds`, `reflections`: whether the street's cubemap was
+finished), `lighting_unavailable`, `ao_running` or `ao_unavailable`,
+`auto_exposure`, `time_hours`, `day_cycle`, `clouds_frozen`, and
+`screenshot` (absolute path, or `null` if it was not written within 10 s).
+
+Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
+
+### Exit codes
+
+- `0`: every step ran.
+- `2`: the plan does not read or is invalid (before the window opens), or a
+  bench variable (`BISTRO_BENCH_SECONDS`, `BISTRO_BENCH_MOTION=tour`,
+  `--benchmark`) is set alongside.
+- `3`: a step could not be carried out: a camera that is not in the scene,
+  a strict plan's setting that cannot run, the window not at `output` after
+  10 s, no monitor known, a line that could not be written.
+
+Frames are presented without vsync and without the FPS limit while a plan
+runs (the VSync and FPS limit rows are set as the plan starts), as a
+benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
+
+## Determinism
+
+`deterministic = true` (or `BISTRO_DETERMINISTIC=1`, which works for any run,
+with or without a plan) is applied once, as the scene's switches exist:
+
+- the day clock stops (`DayNight::running`): the time of day stays where it
+  starts, `BISTRO_TIME_HOURS` with `BISTRO_DAY_NIGHT=1`, else the sun's
+  sliders (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`). A step's
+  `time_hours` holds the sky at another hour;
+- the camera tour stops (`BISTRO_TOUR`, `T`);
+- the clouds stop drifting and evolving, at their starting place, so every
+  run shows the same sky (`Clouds::freeze`);
+- auto exposure is off (it follows what the camera saw in the frames
+  before), unless `BISTRO_AUTO_EXPOSURE=1` or a step's `auto_exposure`;
+- the camera is static: free movement off, as on a static camera.
+
+The rest is up to the plan: `[defaults]` and matrices put the same settle
+behind every capture, and camera cuts reset history.
+
+What it does not make identical, and why a comparison needs thresholds:
+
+- Temporal noise is seeded by the frame counter: CORTAO's rotation, TAA and
+  upscaler jitter, the clouds' ray offset under a temporal resolve. Runs
+  reach a capture at different frame counts, so the converged noise differs
+  a little. It is what those techniques need to converge.
+- GPUs, drivers and APIs round differently; vendor upscalers differ by
+  design.
+- Frame times vary with everything else on the machine.
+
+## Output size
+
+Screenshots from different GPUs compare pixel for pixel only at the same
+size. `output = [w, h]` asks for it, and every line records `output` (what
+the window really had) next to `output_requested`.
+
+- **The monitor has that size**: borderless fullscreen on the primary
+  monitor (as `BISTRO_FULLSCREEN` and Alt+Enter). Nothing changes on the
+  display. The most reliable case: run at the monitor's native size.
+- **It does not**: exclusive fullscreen on the primary monitor in a video
+  mode of exactly that size (Bevy 0.20.1's
+  `WindowMode::Fullscreen(MonitorSelection::Primary,
+  VideoModeSelection::Specific(..))`), at the monitor's current refresh
+  rate if it offers one at that size, else the highest, and the deepest
+  colour. The display switches mode for the run.
+- **No mode of that size**: the plan stops (exit 3) and names the sizes the
+  monitor has.
+- `fullscreen = false`: a window of that many pixels (the demo's scale
+  factor is overridden to 1).
+
+After asking, the plan waits up to 10 s for the window to have the size and
+stops (exit 3) if it does not.
+
+Limits:
+
+- Exclusive fullscreen is a mode switch: some displays and drivers scale
+  the picture or take seconds to settle. Wayland has no exclusive
+  fullscreen: Bevy falls back to borderless and the size check then fails.
+  Exclusive mode has not been tried on macOS. Prefer a monitor whose native
+  size is the output.
+- The refresh rate changes with the mode, which matters for vsync timings
+  (plans present without vsync by default).
+- Rendering into a fixed-size offscreen target and showing it scaled in a
+  borderless window would make the output independent of the monitor, but
+  the upscalers, TAA and the screenshot all work on the window's surface in
+  this demo; that is not done.
+- The window must stay on the primary monitor.
+
+## Comparing runs: `cargo xtask fidelity`
+
+```text
+cargo xtask fidelity <reference dir|jsonl> <candidate dir|jsonl>
+    [--out report.md] [--csv report.csv] [--heatmaps <dir>] [--ppd <pixels per degree>]
+    [--min-psnr <dB>] [--min-ssim <0..1>] [--max-mean-delta-e <dE>]
+    [--max-p99-delta-e <dE>] [--max-delta-e <dE>] [--max-flip <0..1>] [--jobs <n>]
+```
+
+- Inputs: a run's `.jsonl`, or a folder: its `*.jsonl` files are read, or,
+  without any, its `*.png` files (named after the step). Screenshots are
+  found where the line says, else next to the lines (`<jsonl stem>/<name>.png`,
+  `<name>.png`): a run copied from another machine works.
+- Pairs by step name (`step`, else `label`, so bench lines work too). Names
+  in only one run are listed.
+- Per pair, on 8-bit sRGB:
+  - **PSNR** over RGB, in dB (`inf` when identical);
+  - **SSIM** of the luma (Rec. 601), Gaussian window 11, sigma 1.5,
+    K1 = 0.01, K2 = 0.03 (1 when identical);
+  - **CIEDE2000** after sRGB -> CIELAB (D65): mean, 99th percentile, max,
+    and the share of pixels over 2.3 (a just noticeable difference);
+  - **FLIP** (NVIDIA's perceptual difference, LDR, mean, 0 to 1) through
+    `flip-rs`, a pure-Rust port, at 67 pixels per degree by default (a 0.7 m
+    wide 4K monitor seen from 0.7 m; `--ppd` for another viewing distance).
+    `--heatmaps <dir>` saves each pair's FLIP error map as
+    `<name>.flip.png`.
+- Writes a CSV of every pair (`--csv`, default the report's name with `.csv`)
+  with both runs' FPS and running upscaler, and a Markdown report (`--out`,
+  default `fidelity-report.md`): both machines, the thresholds, the flagged
+  pairs, all pairs, the unpaired names.
+- Flags a pair outside any threshold given, or whose pictures differ in size
+  or do not read. Exit code 1 when a pair is flagged, 0 otherwise.
+
+## Example plans
+
+In `scripts/plans/`; each is checked by a unit test.
+
+- `smoke.toml`: one capture, camera 0, native: does the run work here?
+- `raster-fidelity.toml`: all seven cameras at native resolution (the
+  reference); every upscaler at every quality; every other AO technique. 245
+  captures.
+- `solari.toml`: raster against Solari, each denoiser, ReSTIR on and off,
+  with and without an upscaler, on three cameras.
+
+A minimal plan:
+
+```toml
+deterministic = true
+output = [1920, 1080]
+
+[[step]]
+set = { camera = 2, lighting = "raster", ao = "cortao", upscaler = "dlss", quality = "performance" }
+
+[[step]]
+settle = { frames = 90, seconds = 1.5 }
+
+[[step]]
+capture = { name = "paris-dlss-perf", frames = 300 }
+```

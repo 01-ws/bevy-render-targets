@@ -42,6 +42,8 @@ use bevy_render_targets::{
 #[cfg(feature = "solari")]
 mod ao_reference;
 mod bench;
+mod capture;
+mod capture_plan;
 mod cli;
 mod clouds;
 mod display;
@@ -137,6 +139,9 @@ fn main() {
             player: cli.benchmark(),
         })
         .add_plugins(tour::TourPlugin)
+        // `BISTRO_PLAN` and `BISTRO_DETERMINISTIC` (capture.rs). Read before
+        // the window opens: a plan that does not read exits here.
+        .add_plugins(capture::CapturePlugin)
         .add_plugins(clouds::CloudsPlugin);
     // `BISTRO_AO_REFERENCE=1`: the ambient occlusion is ray-traced, to measure
     // the screen-space techniques against (see `ao_reference.rs`).
@@ -1403,6 +1408,15 @@ impl DayNight {
         self.azimuth_offset = azimuth - self.sun_at(self.time_hours).0;
     }
 
+    /// The sky held at `hours` on the default arc, the clock stopped: what
+    /// the tour does, and a capture plan's `time_hours`.
+    pub(crate) fn hold_at(&mut self, hours: f32) {
+        self.enabled = true;
+        self.running = false;
+        self.reset_arc();
+        self.time_hours = hours;
+    }
+
     /// Back to the default arc, which the tour and the bench measure on.
     pub(crate) fn reset_arc(&mut self) {
         self.peak_elevation = PEAK_ELEVATION;
@@ -1625,7 +1639,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn controls(
+pub(crate) fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     capabilities: Res<RendererCapabilities>,
     mut mode: ResMut<CameraMode>,

@@ -10,3 +10,10 @@ readme = "README.md"
 publish = false
 
 [dependencies]
+# `cargo xtask fidelity` (src/fidelity.rs): PNG reading and writing, the
+# capture plans' JSON lines, and NVIDIA FLIP. flip-rs is a pure-Rust port of
+# FLIP v1.7 (no unsafe code, BSD-3-Clause); without its `parallel` feature it
+# has no dependencies, and pairs are measured on threads of our own.
+png = "0.18"
+serde_json = "1"
+flip-rs = { version = "0.1.2", default-features = false }

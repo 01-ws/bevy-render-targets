@@ -45,17 +45,26 @@ pub(crate) struct Presentation {
 
 impl Presentation {
     pub(crate) fn from_env() -> Self {
-        let (vsync, synced) = match std::env::var("BISTRO_PRESENT").as_deref() {
-            Ok("immediate") => (false, PresentMode::Fifo),
-            Ok("mailbox") => (true, PresentMode::Mailbox),
-            Ok("relaxed") => (true, PresentMode::FifoRelaxed),
-            _ => (true, PresentMode::Fifo),
-        };
+        let (vsync, synced) = std::env::var("BISTRO_PRESENT")
+            .ok()
+            .and_then(|name| present_from_name(&name))
+            .unwrap_or((true, PresentMode::Fifo));
         Self {
             vsync,
             synced,
             fps_limit: env_parse::<u32>("BISTRO_FPS_LIMIT").filter(|fps| *fps > 0),
         }
+    }
+
+    /// Presents as `BISTRO_PRESENT=name` would have started it (the VSync row
+    /// then shows the result); `false` for a name it does not know.
+    pub(crate) fn set_present(&mut self, name: &str) -> bool {
+        let Some((vsync, synced)) = present_from_name(name) else {
+            return false;
+        };
+        self.vsync = vsync;
+        self.synced = synced;
+        true
     }
 
     /// The window's present mode.
@@ -66,6 +75,18 @@ impl Presentation {
             PresentMode::AutoNoVsync
         }
     }
+}
+
+/// Vsync and its kind for a `BISTRO_PRESENT` name: `vsync` (strict),
+/// `relaxed`, `mailbox` or `immediate` (vsync off).
+pub(crate) fn present_from_name(name: &str) -> Option<(bool, PresentMode)> {
+    Some(match name {
+        "vsync" | "fifo" => (true, PresentMode::Fifo),
+        "immediate" => (false, PresentMode::Fifo),
+        "mailbox" => (true, PresentMode::Mailbox),
+        "relaxed" => (true, PresentMode::FifoRelaxed),
+        _ => return None,
+    })
 }
 
 impl Default for Presentation {

@@ -220,7 +220,7 @@ const SUN_GONE: f32 = -0.3;
 const REST: f32 = 2.0;
 
 #[derive(Resource, Default)]
-struct Capture {
+pub(crate) struct Capture {
     /// Seconds the scene has been complete.
     ready: f32,
     meshes: usize,
@@ -241,6 +241,15 @@ struct Capture {
     light: Option<Light>,
     /// The exposure the cubemap in the making is taken with.
     ev100: f32,
+}
+
+impl Capture {
+    /// No cubemap is being taken or filtered, and the first two are in (the
+    /// second has the first one's light in it): what the street reflects
+    /// stays as it is until the light changes.
+    pub(crate) fn settled(&self) -> bool {
+        self.taken >= 2 && self.queued == 0 && self.face.is_none() && self.filter == 0
+    }
 }
 
 pub(crate) struct StreetProbePlugin;

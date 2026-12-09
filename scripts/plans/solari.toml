@@ -1,0 +1,77 @@
+# Solari sweep: raster against Solari, each Solari denoiser, ReSTIR on and
+# off, with and without an upscaler. Three cameras: the Bookshop (0), Le
+# Paris Club (2) and the Bar inside (5); add more to `camera` for a full run.
+#
+#   $env:BISTRO_PLAN = "scripts/plans/solari.toml"
+#   $env:BISTRO_PLAN_OUT = "captures/<gpu>-<api>/solari.jsonl"
+#   cargo run -p bistro_demo --release
+#
+# Solari needs ray queries; DLSS Ray Reconstruction needs the `full` (or
+# `dlss`) build on NVIDIA, the MetalFX denoiser an Apple GPU. What cannot run
+# is recorded as not running (`lighting_unavailable`,
+# `solari_denoiser_unavailable`). See docs/capture-plan.md.
+
+deterministic = true
+output = [1920, 1080]
+warmup_seconds = 15
+
+# Solari's denoisers converge over more frames than TAA does.
+[defaults]
+settle_frames = 180
+settle_seconds = 3.0
+capture_frames = 120
+
+[[step]]
+set = { lighting = "raster", ao = "cortao", upscaler = "off", quality = "quality", auto_exposure = false }
+
+# Raster, native: what Solari is compared with.
+[[step]]
+[step.matrix]
+camera = [0, 2, 5]
+lighting = ["raster"]
+upscaler = ["off"]
+name = "raster-native-cam{camera}"
+
+# Solari at native resolution: each denoiser, ReSTIR on and off. Ray
+# Reconstruction and the MetalFX denoiser run at full resolution when no
+# upscaler is selected.
+[[step]]
+[step.matrix]
+camera = [0, 2, 5]
+lighting = ["solari"]
+denoiser = ["none", "svgf", "dlss-rr", "metalfx-denoiser"]
+restir = [true, false]
+upscaler = ["off"]
+name = "solari-{denoiser}-restir-{restir}-native-cam{camera}"
+
+# Solari under an upscaler, with the denoisers that do not upscale.
+[[step]]
+[step.matrix]
+camera = [0, 2, 5]
+lighting = ["solari"]
+denoiser = ["none", "svgf"]
+restir = [true, false]
+upscaler = ["fsr31", "fsr4", "xess", "dlss"]
+quality = ["quality"]
+name = "solari-{denoiser}-restir-{restir}-{upscaler}-{quality}-cam{camera}"
+
+# The denoisers that upscale: they take the upscaler's place at its quality.
+[[step]]
+[step.matrix]
+camera = [0, 2, 5]
+lighting = ["solari"]
+denoiser = ["dlss-rr"]
+restir = [true, false]
+upscaler = ["dlss"]
+quality = ["quality", "performance"]
+name = "solari-{denoiser}-restir-{restir}-{quality}-cam{camera}"
+
+[[step]]
+[step.matrix]
+camera = [0, 2, 5]
+lighting = ["solari"]
+denoiser = ["metalfx-denoiser"]
+restir = [true, false]
+upscaler = ["metalfx"]
+quality = ["quality", "performance"]
+name = "solari-{denoiser}-restir-{restir}-{quality}-cam{camera}"

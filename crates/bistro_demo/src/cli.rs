@@ -95,19 +95,11 @@ impl Cli {
     // the normal way to change them; these exist for scripted launches.
 
     pub fn ao(&self) -> AoTechnique {
-        let env = std::env::var("BISTRO_AO").ok();
-        match env.as_deref() {
-            Some("cortao") => AoTechnique::Cortao,
-            Some("cacao") => AoTechnique::Cacao,
-            Some("hbao") => AoTechnique::Hbao,
-            Some("off") => AoTechnique::Off,
-            Some("vbao") | Some("bevy-vbao") | Some("ssao") | Some("gtao") | Some("bevy-gtao") => {
-                AoTechnique::BevyVbao
-            }
-            Some(other) => {
-                eprintln!("warning: unknown AO `{other}`, using CORTAO");
+        match std::env::var("BISTRO_AO").ok() {
+            Some(name) => ao_from_name(&name).unwrap_or_else(|| {
+                eprintln!("warning: unknown AO `{name}`, using CORTAO");
                 AoTechnique::Cortao
-            }
+            }),
             // The cheapest technique and, of the three measured against it,
             // the closest to ray-traced occlusion (README, "Measured against
             // ray-traced occlusion").
@@ -116,45 +108,31 @@ impl Cli {
     }
 
     pub fn upscaler(&self) -> UpscalerTechnique {
-        let env = std::env::var("BISTRO_UPSCALER").ok();
-        match env.as_deref() {
-            Some("fsr1") | Some("fsr1.0") => UpscalerTechnique::Fsr1,
-            Some("fsr") | Some("fsr31") | Some("fsr3.1") => UpscalerTechnique::Fsr31,
-            Some("fsr4") | Some("fsr4.1") | Some("fsr4.1.2") => UpscalerTechnique::Fsr4,
-            Some("dlss") => UpscalerTechnique::Dlss,
-            Some("xess") | Some("xess3") => UpscalerTechnique::Xess,
-            Some("metalfx") | Some("mfx") => UpscalerTechnique::MetalFx,
-            Some("off") => UpscalerTechnique::Off,
-            Some(other) => {
-                eprintln!("warning: unknown upscaler `{other}`, using Off");
+        match std::env::var("BISTRO_UPSCALER").ok() {
+            Some(name) => upscaler_from_name(&name).unwrap_or_else(|| {
+                eprintln!("warning: unknown upscaler `{name}`, using Off");
                 UpscalerTechnique::Off
-            }
+            }),
             None => UpscalerTechnique::Off,
         }
     }
 
     pub fn quality(&self) -> UpscalerQuality {
-        let env = std::env::var("BISTRO_QUALITY").ok();
-        match env.as_deref() {
-            Some("native") | Some("native-aa") | Some("dlaa") => UpscalerQuality::NativeAa,
-            Some("balanced") => UpscalerQuality::Balanced,
-            Some("performance") | Some("perf") => UpscalerQuality::Performance,
-            Some("ultra") | Some("ultra-performance") => UpscalerQuality::UltraPerformance,
-            Some("quality") => UpscalerQuality::Quality,
-            Some(other) => {
-                eprintln!("warning: unknown quality `{other}`, using Quality");
+        match std::env::var("BISTRO_QUALITY").ok() {
+            Some(name) => quality_from_name(&name).unwrap_or_else(|| {
+                eprintln!("warning: unknown quality `{name}`, using Quality");
                 UpscalerQuality::Quality
-            }
+            }),
             None => UpscalerQuality::Quality,
         }
     }
 
     /// `BISTRO_LIGHTING=solari` starts with the raytraced lighting.
     pub fn lighting(&self) -> LightingTechnique {
-        match std::env::var("BISTRO_LIGHTING").as_deref() {
-            Ok("solari") | Ok("raytraced") => LightingTechnique::Solari,
-            _ => LightingTechnique::Raster,
-        }
+        std::env::var("BISTRO_LIGHTING")
+            .ok()
+            .and_then(|name| lighting_from_name(&name))
+            .unwrap_or(LightingTechnique::Raster)
     }
 
     /// `BISTRO_SOLARI_DENOISER=dlss-rr` starts Solari with DLSS Ray
@@ -247,6 +225,57 @@ impl Cli {
              variables only for scripted startup overrides.\n"
         );
     }
+}
+
+/// The AO technique `name` stands for, as `BISTRO_AO` and capture plans write
+/// it (`gtao` is the legacy VBAO alias).
+pub fn ao_from_name(name: &str) -> Option<AoTechnique> {
+    Some(match name {
+        "cortao" => AoTechnique::Cortao,
+        "cacao" => AoTechnique::Cacao,
+        "hbao" => AoTechnique::Hbao,
+        "off" => AoTechnique::Off,
+        "vbao" | "bevy-vbao" | "ssao" | "gtao" | "bevy-gtao" => AoTechnique::BevyVbao,
+        _ => return None,
+    })
+}
+
+/// The upscaler `name` stands for, as `BISTRO_UPSCALER` and capture plans
+/// write it (`fsr` is FSR 3.1).
+pub fn upscaler_from_name(name: &str) -> Option<UpscalerTechnique> {
+    Some(match name {
+        "fsr1" | "fsr1.0" => UpscalerTechnique::Fsr1,
+        "fsr" | "fsr31" | "fsr3.1" => UpscalerTechnique::Fsr31,
+        "fsr4" | "fsr4.1" | "fsr4.1.2" => UpscalerTechnique::Fsr4,
+        "dlss" => UpscalerTechnique::Dlss,
+        "xess" | "xess3" => UpscalerTechnique::Xess,
+        "metalfx" | "mfx" => UpscalerTechnique::MetalFx,
+        "off" => UpscalerTechnique::Off,
+        _ => return None,
+    })
+}
+
+/// The upscaler quality `name` stands for, as `BISTRO_QUALITY` and capture
+/// plans write it.
+pub fn quality_from_name(name: &str) -> Option<UpscalerQuality> {
+    Some(match name {
+        "native" | "native-aa" | "dlaa" => UpscalerQuality::NativeAa,
+        "quality" => UpscalerQuality::Quality,
+        "balanced" => UpscalerQuality::Balanced,
+        "performance" | "perf" => UpscalerQuality::Performance,
+        "ultra" | "ultra-performance" => UpscalerQuality::UltraPerformance,
+        _ => return None,
+    })
+}
+
+/// The lighting `name` stands for, as `BISTRO_LIGHTING` and capture plans
+/// write it. `BISTRO_LIGHTING` takes anything else as Raster.
+pub fn lighting_from_name(name: &str) -> Option<LightingTechnique> {
+    Some(match name {
+        "solari" | "raytraced" => LightingTechnique::Solari,
+        "raster" => LightingTechnique::Raster,
+        _ => return None,
+    })
 }
 
 /// Resolve the workspace asset/DLSS paths for `cargo run` and local binaries.
