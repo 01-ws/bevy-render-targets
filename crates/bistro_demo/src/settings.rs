@@ -232,7 +232,7 @@ enum Choice {
 
 /// The names of the static cameras, in the order of `camera_presets`.
 /// The last two are inside the bistro and are left out with the dining room.
-const CAMERA_NAMES: [&str; 7] = [
+pub(crate) const CAMERA_NAMES: [&str; 7] = [
     "Bookshop",
     "Courtyard",
     "Le Paris Club",
@@ -653,9 +653,46 @@ struct SelectorArrow {
 #[derive(Component, Clone, Copy)]
 struct SelectorValue(SelectorKind);
 
+/// Selects Solari's denoiser, as the panel's Denoiser row does: each
+/// denoiser comes with the ReSTIR setting it was measured best with, and the
+/// ReSTIR row changes it from there.
+pub(crate) fn select_denoiser(features: &mut RenderFeatures, denoiser: SolariDenoiser) {
+    features.solari_denoiser = denoiser;
+    features.solari_restir = denoiser.default_restir();
+}
+
 /// The static camera the panel shows: the last one the view was put on.
 #[derive(Resource, Clone, Copy)]
-struct ShownCamera(usize);
+pub(crate) struct ShownCamera(pub(crate) usize);
+
+/// Puts the view on static camera `index`, as the panel's Static camera row
+/// does (a capture plan's `camera` too): the camera jumps there, temporal
+/// history is cut, and free movement stops. `false` when there is no such
+/// camera (the last two are not there without the dining room).
+pub(crate) fn go_to_camera(
+    index: usize,
+    camera: Entity,
+    transform: &mut Transform,
+    free_camera: &mut FreeCameraState,
+    mode: &mut CameraMode,
+    shown_camera: &mut ShownCamera,
+    commands: &mut Commands,
+) -> bool {
+    let presets = camera_presets();
+    if index >= presets.len() {
+        return false;
+    }
+    *transform = presets[index];
+    shown_camera.0 = index;
+    // A jump: the upscaler or TAA must not blend the old view in.
+    commands
+        .entity(camera)
+        .insert(bevy_render_targets::CameraCut);
+    *mode = CameraMode::Static;
+    free_camera.enabled = false;
+    free_camera.velocity = Vec3::ZERO;
+    true
+}
 
 impl Default for ShownCamera {
     fn default() -> Self {
@@ -1685,12 +1722,7 @@ fn on_selector_arrow(
         }
         (SelectorKind::CortaoResolution, Choice::Flag(value)) => cortao.half_resolution = value,
         (SelectorKind::Lighting, Choice::Lighting(value)) => features.lighting = value,
-        (SelectorKind::Denoiser, Choice::Denoiser(value)) => {
-            features.solari_denoiser = value;
-            // Each denoiser has the ReSTIR setting it was measured best with;
-            // the ReSTIR row changes it from there.
-            features.solari_restir = value.default_restir();
-        }
+        (SelectorKind::Denoiser, Choice::Denoiser(value)) => select_denoiser(&mut features, value),
         (SelectorKind::Restir, Choice::Flag(value)) => features.solari_restir = value,
         (SelectorKind::ShadowQuality, Choice::Flag(value)) => {
             if let Some(detail) = menu.detail.as_mut() {
@@ -1758,18 +1790,15 @@ fn on_selector_arrow(
             free_camera.velocity = Vec3::ZERO;
         }
         (SelectorKind::StaticCamera, Choice::Camera(index)) => {
-            let presets = camera_presets();
-            if index < presets.len() {
-                *transform = presets[index];
-                shown_camera.0 = index;
-                // A jump: the upscaler or TAA must not blend the old view in.
-                commands
-                    .entity(camera)
-                    .insert(bevy_render_targets::CameraCut);
-                *mode = CameraMode::Static;
-                free_camera.enabled = false;
-                free_camera.velocity = Vec3::ZERO;
-            }
+            go_to_camera(
+                index,
+                camera,
+                &mut transform,
+                &mut free_camera,
+                &mut mode,
+                &mut shown_camera,
+                &mut commands,
+            );
         }
         _ => {}
     }

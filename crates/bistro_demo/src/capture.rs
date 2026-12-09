@@ -1,0 +1,1203 @@
+//! Capture plans and determinism mode.
+//!
+//! `BISTRO_PLAN=<plan.toml>` runs a list of steps in one launch: change
+//! settings live, let temporal history settle, measure frames, save a
+//! screenshot and write a JSON line per capture, then exit (code 0; 2 for a
+//! plan that does not read, before the window opens; 3 for a step that
+//! cannot be carried out). The format is in `docs/capture-plan.md` and
+//! `capture_plan.rs`.
+//!
+//! A plan's settings take the same paths as the keyboard and the menus: the
+//! camera's [`RenderFeatures`] for AO, upscaler, quality, lighting, denoiser
+//! and ReSTIR (as `O`, `U`, `Y`, `L` and the Graphics menu write them);
+//! [`go_to_camera`] for the static cameras (the Static camera row);
+//! [`PerfKnobs::auto_exposure`] (the Auto exposure row);
+//! [`Presentation`] for the present mode (the VSync row; the window follows
+//! it in `bench::bench_present_mode`); [`DayNight::hold_at`] for the hour (as
+//! the tour holds it). The line is `bench.rs`'s, made by the same function.
+//!
+//! Determinism mode (`deterministic = true` in a plan, or
+//! `BISTRO_DETERMINISTIC=1` for any run) keeps every run's picture the same:
+//! the day clock and the tour stopped, the clouds still (at the same place in
+//! every run), auto exposure off unless asked for, the camera static.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bevy::{
+    camera_controller::free_camera::FreeCameraState,
+    diagnostic::DiagnosticsStore,
+    ecs::system::SystemParam,
+    prelude::*,
+    render::renderer::RenderAdapterInfo,
+    window::{
+        Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection,
+        WindowMode,
+    },
+};
+use bevy_render_targets::{
+    LightingReasons, LightingTechnique, RenderFeatures, RendererCapabilities,
+    SolariDenoiserReasons, UpscalerReasons,
+};
+use serde_json::{Value, json};
+
+use crate::bench::{self, FramePhases, SceneReady, Upscaling};
+use crate::capture_plan::{self, Action, Capture, Plan, Set, Settle};
+use crate::clouds::Clouds;
+use crate::display::{DebugView, Presentation};
+use crate::settings::{CAMERA_NAMES, SettingsRoot, ShownCamera, go_to_camera, select_denoiser};
+use crate::tour::Tour;
+use crate::{CameraMode, DayNight, DisplayState, MainView, PerfKnobs, street_probe};
+
+pub(crate) struct CapturePlugin;
+
+impl Plugin for CapturePlugin {
+    fn build(&self, app: &mut App) {
+        let plan = std::env::var_os("BISTRO_PLAN").map(|path| {
+            let path = PathBuf::from(path);
+            let out = std::env::var_os("BISTRO_PLAN_OUT").map(PathBuf::from);
+            match capture_plan::load(&path, out).and_then(prepare) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    eprintln!("error: BISTRO_PLAN={}:\n{error}", path.display());
+                    std::process::exit(2);
+                }
+            }
+        });
+        let deterministic = env_flag("BISTRO_DETERMINISTIC")
+            || plan.as_ref().is_some_and(|plan| plan.deterministic);
+        if deterministic {
+            app.insert_resource(Determinism::default());
+        }
+        app.add_systems(
+            Update,
+            (
+                hold_still.run_if(resource_exists::<Determinism>),
+                run_plan.run_if(resource_exists::<PlanRun>),
+            )
+                .chain()
+                .before(crate::controls),
+        );
+        if let Some(plan) = plan {
+            info!(
+                "plan: {} ({} steps, {} captures), lines to {}, screenshots to {}",
+                plan.path.display(),
+                plan.actions.len(),
+                plan.captures(),
+                plan.out.display(),
+                plan.screenshots.display()
+            );
+            for warning in &plan.warnings {
+                warn!("plan: {warning}");
+            }
+            app.insert_resource(PlanRun::new(plan, deterministic));
+        }
+    }
+}
+
+/// Refuses what cannot run alongside a plan, and makes its output: the
+/// screenshot folder, and the lines' file, emptied (a run is one file).
+fn prepare(plan: Plan) -> Result<Plan, String> {
+    if std::env::var_os("BISTRO_BENCH_SECONDS").is_some()
+        || std::env::var("BISTRO_BENCH_MOTION").is_ok_and(|motion| motion == "tour")
+        || std::env::args().any(|arg| arg == "--benchmark")
+    {
+        return Err("a plan measures its own frames: unset BISTRO_BENCH_SECONDS, BISTRO_BENCH_MOTION=tour and --benchmark".into());
+    }
+    std::fs::create_dir_all(&plan.screenshots)
+        .map_err(|error| format!("cannot make {}: {error}", plan.screenshots.display()))?;
+    if let Some(folder) = plan
+        .out
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
+    }
+    std::fs::File::create(&plan.out)
+        .map_err(|error| format!("cannot write {}: {error}", plan.out.display()))?;
+    Ok(plan)
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+    })
+}
+
+/// Determinism mode is on; `applied` once the scene's switches exist.
+#[derive(Resource, Default)]
+pub(crate) struct Determinism {
+    applied: bool,
+}
+
+/// Stops everything that moves by itself, once, as the demo starts.
+#[allow(clippy::too_many_arguments)]
+fn hold_still(
+    mut determinism: ResMut<Determinism>,
+    knobs: Option<ResMut<PerfKnobs>>,
+    mut day_night: ResMut<DayNight>,
+    mut tour: ResMut<Tour>,
+    mut clouds: ResMut<Clouds>,
+    mut mode: ResMut<CameraMode>,
+    mut free_cameras: Query<&mut FreeCameraState, MainView>,
+) {
+    // `PerfKnobs` is inserted by the scene's setup.
+    let Some(mut knobs) = knobs else {
+        return;
+    };
+    let Ok(mut free_camera) = free_cameras.single_mut() else {
+        return;
+    };
+    if determinism.applied {
+        return;
+    }
+    determinism.applied = true;
+    // The time of day where it starts (`BISTRO_TIME_HOURS` with
+    // `BISTRO_DAY_NIGHT=1`, else the sun's sliders), the clock stopped.
+    day_night.running = false;
+    tour.time = None;
+    tour.playing = false;
+    clouds.freeze();
+    // Auto exposure follows what the camera saw in the frames before: off,
+    // unless `BISTRO_AUTO_EXPOSURE=1` or a plan's `auto_exposure` asks for it.
+    if !env_flag("BISTRO_AUTO_EXPOSURE") {
+        knobs.auto_exposure = false;
+    }
+    *mode = CameraMode::Static;
+    free_camera.enabled = false;
+    free_camera.velocity = Vec3::ZERO;
+    info!(
+        "determinism: day clock stopped at {:.2}h (cycle {}), tour off, clouds frozen, auto exposure {}, camera static",
+        day_night.time_hours,
+        if day_night.enabled { "on" } else { "off" },
+        if knobs.auto_exposure { "on" } else { "off" }
+    );
+}
+
+/// The plan being run.
+#[derive(Resource)]
+pub(crate) struct PlanRun {
+    plan: Plan,
+    deterministic: bool,
+    /// The next action.
+    next: usize,
+    phase: RunPhase,
+    /// Every setting the plan has asked for so far.
+    requested: Set,
+    captures_done: usize,
+    started_unix_ms: u128,
+    /// How the window was asked to show, for the lines.
+    window_mode: String,
+    /// The last settle: frames and seconds waited, and whether the street's
+    /// reflections were finished.
+    settled: Option<(u32, f32, bool)>,
+    /// How long a screenshot may take to be written.
+    screenshot_timeout: Duration,
+}
+
+impl PlanRun {
+    fn new(plan: Plan, deterministic: bool) -> Self {
+        Self {
+            plan,
+            deterministic,
+            next: 0,
+            phase: RunPhase::Loading {
+                since: None,
+                window: false,
+            },
+            requested: Set::default(),
+            captures_done: 0,
+            started_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |time| time.as_millis()),
+            window_mode: String::new(),
+            settled: None,
+            screenshot_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+enum RunPhase {
+    /// Waiting for the monitors (to set the window) and the scene.
+    Loading {
+        since: Option<Instant>,
+        window: bool,
+    },
+    /// Waiting for the window to have the plan's size.
+    Sizing {
+        until: Instant,
+    },
+    Warming {
+        until: Instant,
+    },
+    /// Carry out the next action.
+    Next,
+    Settling {
+        settle: Settle,
+        frames: u32,
+        started: Instant,
+    },
+    Measuring {
+        capture: Capture,
+        frames: Vec<f32>,
+        /// The first frame's time is the one before measuring started.
+        started: bool,
+    },
+    Saving {
+        line: String,
+        path: PathBuf,
+        saved: Arc<AtomicBool>,
+        until: Instant,
+    },
+    Done,
+}
+
+/// What a step changes, through the same resources and components as the
+/// keyboard and the menus.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+struct Controls<'w, 's> {
+    cameras: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut RenderFeatures,
+            &'static mut Transform,
+            &'static mut FreeCameraState,
+            Option<&'static Upscaling>,
+            &'static Camera,
+        ),
+        MainView,
+    >,
+    capabilities: Res<'w, RendererCapabilities>,
+    denoisers: Res<'w, SolariDenoiserReasons>,
+    lighting_reasons: Res<'w, LightingReasons>,
+    upscaler_reasons: Res<'w, UpscalerReasons>,
+    mode: ResMut<'w, CameraMode>,
+    shown_camera: ResMut<'w, ShownCamera>,
+    knobs: Option<ResMut<'w, PerfKnobs>>,
+    presentation: ResMut<'w, Presentation>,
+    day_night: ResMut<'w, DayNight>,
+    debug: ResMut<'w, DebugView>,
+    settings_ui: Query<'w, 's, &'static mut Visibility, With<SettingsRoot>>,
+    commands: Commands<'w, 's>,
+}
+
+/// The window and the monitor it is shown on.
+#[derive(SystemParam)]
+struct WindowControl<'w, 's> {
+    windows: Query<'w, 's, &'static mut Window, With<PrimaryWindow>>,
+    monitors: Query<'w, 's, &'static Monitor, With<PrimaryMonitor>>,
+    display: ResMut<'w, DisplayState>,
+}
+
+/// What a line reports besides the settings.
+#[derive(SystemParam)]
+struct Readings<'w> {
+    time: Res<'w, Time<Real>>,
+    phases: Res<'w, FramePhases>,
+    scene: Res<'w, SceneReady>,
+    diagnostics: Res<'w, DiagnosticsStore>,
+    adapter: Option<Res<'w, RenderAdapterInfo>>,
+    probe: Option<Res<'w, street_probe::Capture>>,
+    clouds: Res<'w, Clouds>,
+}
+
+fn run_plan(
+    mut run: ResMut<PlanRun>,
+    mut controls: Controls,
+    mut window: WindowControl,
+    readings: Readings,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let now = Instant::now();
+    let phase = std::mem::replace(&mut run.phase, RunPhase::Done);
+    let result = step(&mut run, phase, now, &mut controls, &mut window, &readings);
+    match result {
+        Ok(Some(phase)) => run.phase = phase,
+        Ok(None) => {
+            info!(
+                "plan: done, {} captures in {}",
+                run.captures_done,
+                run.plan.out.display()
+            );
+            println!(
+                "PLAN done {} captures {}",
+                run.captures_done,
+                run.plan.out.display()
+            );
+            run.phase = RunPhase::Done;
+            exit.write(AppExit::Success);
+        }
+        Err(error) => {
+            error!("plan: {error}");
+            eprintln!("error: BISTRO_PLAN step {}: {error}", run.next + 1);
+            run.phase = RunPhase::Done;
+            exit.write(AppExit::from_code(3));
+        }
+    }
+}
+
+/// One frame of the plan: the phase to be in next frame, `None` when the
+/// plan is done.
+fn step(
+    run: &mut PlanRun,
+    phase: RunPhase,
+    now: Instant,
+    controls: &mut Controls,
+    window: &mut WindowControl,
+    readings: &Readings,
+) -> Result<Option<RunPhase>, String> {
+    Ok(Some(match phase {
+        RunPhase::Loading {
+            since,
+            window: mut window_set,
+        } => {
+            if since.is_none() {
+                start(run, controls);
+            }
+            let since = since.unwrap_or(now);
+            if !window_set {
+                match choose_window(
+                    run.plan.output,
+                    run.plan.fullscreen,
+                    window.monitors.iter().next(),
+                )? {
+                    Some(choice) => {
+                        run.window_mode = apply_window(&choice, window);
+                        info!("plan: window {}", run.window_mode);
+                        window_set = true;
+                    }
+                    None if now - since > Duration::from_secs(20) => {
+                        return Err(
+                            "no primary monitor is known; cannot set the output size".into()
+                        );
+                    }
+                    None => {}
+                }
+            }
+            if window_set && readings.scene.ready() {
+                info!("plan: scene ready");
+                RunPhase::Sizing {
+                    until: now + Duration::from_secs(10),
+                }
+            } else {
+                RunPhase::Loading {
+                    since: Some(since),
+                    window: window_set,
+                }
+            }
+        }
+        RunPhase::Sizing { until } => {
+            let size = window_size(window);
+            match run.plan.output {
+                Some(output) if size != Some(output) && now < until => RunPhase::Sizing { until },
+                Some(output) if size != Some(output) => {
+                    return Err(format!(
+                        "the window is {} after 10 s, not the plan's output {}x{} ({})",
+                        size.map_or("missing".to_string(), |[w, h]| format!("{w}x{h}")),
+                        output[0],
+                        output[1],
+                        run.window_mode
+                    ));
+                }
+                _ => {
+                    info!("plan: warming up for {:.0} s", run.plan.warmup_seconds);
+                    RunPhase::Warming {
+                        until: now + Duration::from_secs_f32(run.plan.warmup_seconds),
+                    }
+                }
+            }
+        }
+        RunPhase::Warming { until } if now < until => RunPhase::Warming { until },
+        RunPhase::Warming { .. } | RunPhase::Next => {
+            // Sets take effect at once; run on to the next wait.
+            loop {
+                let Some(action) = run.plan.actions.get(run.next).cloned() else {
+                    return Ok(None);
+                };
+                match action {
+                    Action::Set(set) => {
+                        apply(&set, run.plan.strict, controls)?;
+                        info!("plan: step {}: set {}", run.next + 1, set.to_json());
+                        run.requested.merge(&set);
+                        run.settled = None;
+                        run.next += 1;
+                    }
+                    Action::Settle(settle) => {
+                        break RunPhase::Settling {
+                            settle,
+                            frames: 0,
+                            started: now,
+                        };
+                    }
+                    Action::Capture(capture) => {
+                        info!(
+                            "plan: step {}: capture `{}` over {} frames",
+                            run.next + 1,
+                            capture.name,
+                            capture.frames
+                        );
+                        readings.phases.start_recording();
+                        break RunPhase::Measuring {
+                            capture,
+                            frames: Vec::with_capacity(4096),
+                            started: false,
+                        };
+                    }
+                }
+            }
+        }
+        RunPhase::Settling {
+            settle,
+            frames,
+            started,
+        } => {
+            let frames = frames + 1;
+            let waited = (now - started).as_secs_f32();
+            let reflections = reflections_settled(controls, readings);
+            let enough = frames >= settle.frames && waited >= settle.seconds;
+            if enough && (reflections || waited >= settle.max_seconds) {
+                if !reflections {
+                    warn!(
+                        "plan: the street's reflections were still being taken after {:.0} s",
+                        settle.max_seconds
+                    );
+                }
+                run.settled = Some((frames, waited, reflections));
+                run.next += 1;
+                RunPhase::Next
+            } else {
+                RunPhase::Settling {
+                    settle,
+                    frames,
+                    started,
+                }
+            }
+        }
+        RunPhase::Measuring {
+            capture,
+            mut frames,
+            started,
+        } => {
+            if started {
+                frames.push(readings.time.delta_secs() * 1000.0);
+            }
+            if (frames.len() as u32) < capture.frames {
+                RunPhase::Measuring {
+                    capture,
+                    frames,
+                    started: true,
+                }
+            } else {
+                let cpu_phases = readings.phases.stop_recording();
+                let line = capture_line(
+                    run,
+                    &capture,
+                    &cpu_phases,
+                    &frames,
+                    controls,
+                    window,
+                    readings,
+                )?;
+                let path = run.plan.screenshots.join(format!("{}.png", capture.name));
+                let path = std::path::absolute(&path).unwrap_or(path);
+                let _ = std::fs::remove_file(&path);
+                let saved = bench::take_screenshot(&mut controls.commands, path.clone());
+                RunPhase::Saving {
+                    line,
+                    path,
+                    saved,
+                    until: now + run.screenshot_timeout,
+                }
+            }
+        }
+        RunPhase::Saving {
+            line,
+            path,
+            saved,
+            until,
+        } => {
+            let written = saved.load(Ordering::Acquire) && path.is_file();
+            if !written && now < until {
+                return Ok(Some(RunPhase::Saving {
+                    line,
+                    path,
+                    saved,
+                    until,
+                }));
+            }
+            let line = if written {
+                bench::with_field(
+                    &line,
+                    "screenshot",
+                    bench::json_str(&path.to_string_lossy()),
+                )
+            } else {
+                warn!(
+                    "plan: screenshot {} not saved within {:?}",
+                    path.display(),
+                    run.screenshot_timeout
+                );
+                bench::with_field(&line, "screenshot", "null".into())
+            };
+            println!("CAPTURE {line}");
+            append(&run.plan.out, &line)?;
+            run.captures_done += 1;
+            run.next += 1;
+            RunPhase::Next
+        }
+        RunPhase::Done => RunPhase::Done,
+    }))
+}
+
+/// As the plan starts: no UI in the screenshots, frames presented without
+/// vsync and without a limit unless asked for (as a benchmark presents).
+fn start(run: &PlanRun, controls: &mut Controls) {
+    if run.plan.hide_ui {
+        // F1 and H.
+        controls.debug.stats = false;
+        for mut visibility in &mut controls.settings_ui {
+            *visibility = Visibility::Hidden;
+        }
+    }
+    if std::env::var_os("BISTRO_PRESENT").is_none() {
+        // The VSync row.
+        controls.presentation.vsync = false;
+    }
+    // The FPS limit row.
+    controls.presentation.fps_limit = None;
+}
+
+/// Carries out a `set`. A setting this machine cannot run is set all the
+/// same (the line says what runs instead, and why), unless the plan is
+/// strict.
+fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String> {
+    let Ok((camera, mut features, mut transform, mut free_camera, ..)) =
+        controls.cameras.single_mut()
+    else {
+        return Err("there is no camera to set".into());
+    };
+    let mut unavailable = Vec::new();
+    if let Some(index) = set.camera
+        && !go_to_camera(
+            index,
+            camera,
+            &mut transform,
+            &mut free_camera,
+            &mut controls.mode,
+            &mut controls.shown_camera,
+            &mut controls.commands,
+        )
+    {
+        return Err(format!(
+            "camera {index} is not in this scene (5 and 6 are inside the bistro, which BISTRO_NO_INTERIOR leaves out)"
+        ));
+    }
+
+    let capabilities = *controls.capabilities;
+    let mut wanted = features.clone();
+    if let Some(ao) = set.ao {
+        if !capabilities.supports_ao(ao) {
+            unavailable.push(format!("AO {} cannot run here", ao.label()));
+        }
+        wanted.ao = ao;
+    }
+    if let Some(upscaler) = set.upscaler {
+        if !capabilities.supports_upscaler(upscaler) {
+            unavailable.push(format!(
+                "upscaler {}: {}",
+                upscaler.label(),
+                controls
+                    .upscaler_reasons
+                    .reason(upscaler)
+                    .unwrap_or("not built in or not supported here")
+            ));
+        }
+        wanted.upscaler = upscaler;
+    }
+    if let Some(quality) = set.quality {
+        wanted.upscaler_quality = quality;
+    }
+    if let Some(lighting) = set.lighting {
+        if !capabilities.supports_lighting(lighting) {
+            unavailable.push(format!(
+                "lighting {}: {}",
+                lighting.label(),
+                controls
+                    .lighting_reasons
+                    .reason(lighting)
+                    .unwrap_or("not supported here")
+            ));
+        }
+        wanted.lighting = lighting;
+    }
+    if let Some(denoiser) = set.solari_denoiser {
+        if let Some(reason) = controls.denoisers.reason(denoiser) {
+            unavailable.push(format!("denoiser {}: {reason}", denoiser.label()));
+        }
+        // The Denoiser row: ReSTIR follows, unless the plan sets it too.
+        select_denoiser(&mut wanted, denoiser);
+    }
+    if let Some(restir) = set.solari_restir {
+        wanted.solari_restir = restir;
+    }
+    if strict && !unavailable.is_empty() {
+        return Err(format!("strict plan: {}", unavailable.join("; ")));
+    }
+    for reason in &unavailable {
+        warn!("plan: {reason}; set anyway, the line records what runs");
+    }
+    features.set_if_neq(wanted);
+
+    if let Some(present) = &set.present
+        && !controls.presentation.set_present(present)
+    {
+        return Err(format!("unknown present mode `{present}`"));
+    }
+    if let Some(on) = set.auto_exposure {
+        let Some(knobs) = controls.knobs.as_mut() else {
+            return Err("the scene's switches are not there yet".into());
+        };
+        knobs.auto_exposure = on;
+    }
+    if let Some(hours) = set.time_hours {
+        controls.day_night.hold_at(hours);
+    }
+    Ok(())
+}
+
+/// The street's reflection cubemap is finished, or there is none to wait for.
+fn reflections_settled(controls: &Controls, readings: &Readings) -> bool {
+    let solari = controls.cameras.single().is_ok_and(|(_, features, ..)| {
+        features.lighting == LightingTechnique::Solari
+            && controls
+                .capabilities
+                .supports_lighting(LightingTechnique::Solari)
+    });
+    // Solari traces its reflections and has no use for the cubemap.
+    solari || readings.probe.as_ref().is_none_or(|probe| probe.settled())
+}
+
+fn window_size(window: &WindowControl) -> Option<[u32; 2]> {
+    window.windows.single().ok().map(|window| {
+        [
+            window.resolution.physical_width(),
+            window.resolution.physical_height(),
+        ]
+    })
+}
+
+/// The line of a capture: `bench.rs`'s, and what the plan asked for.
+#[allow(clippy::too_many_arguments)]
+fn capture_line(
+    run: &PlanRun,
+    capture: &Capture,
+    cpu_phases: &str,
+    frames: &[f32],
+    controls: &Controls,
+    window: &WindowControl,
+    readings: &Readings,
+) -> Result<String, String> {
+    let view = controls
+        .cameras
+        .single()
+        .ok()
+        .map(|(_, features, _, _, upscaling, camera)| (features, upscaling, camera));
+    let features = view.map(|(features, ..)| features);
+    if run.plan.strict
+        && let Some(features) = features
+        && let Some(error) = controls.upscaler_reasons.failure(features.upscaler)
+    {
+        return Err(format!(
+            "strict plan: upscaler {} failed: {error}",
+            features.upscaler.label()
+        ));
+    }
+    let line = bench::report(
+        &capture.name,
+        cpu_phases,
+        frames,
+        &readings.diagnostics,
+        readings.adapter.as_deref(),
+        view,
+        &controls.upscaler_reasons,
+        window.windows.single().ok(),
+    );
+    let mut line = bench::with_lighting_running(
+        &line,
+        features,
+        &controls.lighting_reasons,
+        &controls.denoisers,
+    );
+
+    let mut extra: Vec<(&str, Value)> = vec![
+        ("step", capture.name.clone().into()),
+        ("step_index", (run.next + 1).into()),
+        ("capture_index", (run.captures_done + 1).into()),
+        ("plan", run.plan.path.to_string_lossy().into_owned().into()),
+        ("run_started_unix_ms", (run.started_unix_ms as u64).into()),
+        ("requested", run.requested.to_json()),
+        ("deterministic", run.deterministic.into()),
+        (
+            "output_requested",
+            run.plan.output.map_or(Value::Null, |[w, h]| json!([w, h])),
+        ),
+        ("window_mode", run.window_mode.clone().into()),
+    ];
+    if let Some(index) = run.requested.camera {
+        extra.push(("camera", index.into()));
+        extra.push((
+            "camera_name",
+            CAMERA_NAMES.get(index).copied().unwrap_or("").into(),
+        ));
+    }
+    if let Some((frames, seconds, reflections)) = run.settled {
+        extra.push((
+            "settled",
+            json!({ "frames": frames, "seconds": (seconds * 1000.0).round() / 1000.0, "reflections": reflections }),
+        ));
+    }
+    if let Some(features) = features {
+        if let Some(reason) = controls.lighting_reasons.reason(features.lighting) {
+            extra.push(("lighting_unavailable", reason.into()));
+        }
+        let solari = features.lighting == LightingTechnique::Solari
+            && controls.lighting_reasons.solari.is_none();
+        if solari {
+            extra.push((
+                "ao_running",
+                "none (Solari traces its own occlusion)".into(),
+            ));
+        } else if !controls.capabilities.supports_ao(features.ao) {
+            extra.push(("ao_unavailable", "cannot run here".into()));
+        } else {
+            extra.push(("ao_running", capture_plan::ao_name(features.ao).into()));
+        }
+    }
+    if let Some(knobs) = controls.knobs.as_deref() {
+        extra.push(("auto_exposure", knobs.auto_exposure.into()));
+    }
+    extra.push(("time_hours", controls.day_night.time_hours.into()));
+    extra.push(("day_cycle", controls.day_night.enabled.into()));
+    extra.push(("clouds_frozen", readings.clouds.frozen().into()));
+    for (key, value) in extra {
+        line = bench::with_field(&line, key, value.to_string());
+    }
+    Ok(line)
+}
+
+/// Adds a line to the plan's output; a plan that cannot write fails.
+fn append(out: &Path, line: &str) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(|error| format!("cannot write {}: {error}", out.display()))
+}
+
+/// How the window is to be shown for the plan's output size.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum WindowChoice {
+    /// Leave it as it starts.
+    AsItIs,
+    /// A window of this many physical pixels.
+    Windowed([u32; 2]),
+    /// Borderless fullscreen on the primary monitor: its own size.
+    Borderless,
+    /// Exclusive fullscreen: the monitor switches to this video mode.
+    Exclusive(VideoMode),
+}
+
+/// The window for `output` (none: the monitor's size), fullscreen or not.
+/// `Ok(None)` while the primary monitor is not known yet.
+///
+/// Borderless fullscreen when the monitor already has the size: nothing
+/// changes on the display. Otherwise exclusive fullscreen in a video mode of
+/// exactly that size, the monitor's own refresh rate if it has one at that
+/// size, else the highest: Bevy 0.20 has no other way to show a fullscreen
+/// picture of a size the monitor is not.
+pub(crate) fn choose_window(
+    output: Option<[u32; 2]>,
+    fullscreen: bool,
+    monitor: Option<&Monitor>,
+) -> Result<Option<WindowChoice>, String> {
+    let Some(output) = output else {
+        return Ok(Some(if fullscreen {
+            WindowChoice::Borderless
+        } else {
+            WindowChoice::AsItIs
+        }));
+    };
+    if !fullscreen {
+        return Ok(Some(WindowChoice::Windowed(output)));
+    }
+    let Some(monitor) = monitor else {
+        return Ok(None);
+    };
+    let size = UVec2::from_array(output);
+    if monitor.physical_size() == size {
+        return Ok(Some(WindowChoice::Borderless));
+    }
+    let current = monitor.refresh_rate_millihertz;
+    monitor
+        .video_modes
+        .iter()
+        .filter(|mode| mode.physical_size == size)
+        .max_by_key(|mode| {
+            (
+                Some(mode.refresh_rate_millihertz) == current,
+                mode.refresh_rate_millihertz,
+                mode.bit_depth,
+            )
+        })
+        .map(|mode| Some(WindowChoice::Exclusive(*mode)))
+        .ok_or_else(|| {
+            let mut sizes: Vec<UVec2> = monitor
+                .video_modes
+                .iter()
+                .map(|mode| mode.physical_size)
+                .collect();
+            sizes.sort_by_key(|size| (size.x, size.y));
+            sizes.dedup();
+            let sizes: Vec<String> = sizes
+                .iter()
+                .map(|size| format!("{}x{}", size.x, size.y))
+                .collect();
+            format!(
+                "the primary monitor ({}, {}x{}) has no {}x{} video mode for exclusive fullscreen; it has {}",
+                monitor.name.as_deref().unwrap_or("unnamed"),
+                monitor.physical_width,
+                monitor.physical_height,
+                output[0],
+                output[1],
+                if sizes.is_empty() {
+                    "none listed".to_string()
+                } else {
+                    sizes.join(", ")
+                }
+            )
+        })
+}
+
+/// Shows the window as chosen; what was done, for the lines.
+fn apply_window(choice: &WindowChoice, window: &mut WindowControl) -> String {
+    let Ok(mut primary) = window.windows.single_mut() else {
+        return "no window".into();
+    };
+    match choice {
+        WindowChoice::AsItIs => format!("as started ({:?})", primary.mode),
+        WindowChoice::Windowed([width, height]) => {
+            crate::set_fullscreen(&mut primary, &mut window.display, false);
+            // The window's scale factor is overridden to 1: these are pixels.
+            primary.resolution.set(*width as f32, *height as f32);
+            format!("windowed {width}x{height}")
+        }
+        WindowChoice::Borderless => {
+            // Alt+Enter, on the primary monitor (whose size was compared).
+            crate::set_fullscreen(&mut primary, &mut window.display, true);
+            primary.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+            "borderless fullscreen".into()
+        }
+        WindowChoice::Exclusive(mode) => {
+            primary.mode = WindowMode::Fullscreen(
+                MonitorSelection::Primary,
+                VideoModeSelection::Specific(*mode),
+            );
+            format!(
+                "exclusive fullscreen {}x{} at {:.3} Hz, {} bit",
+                mode.physical_size.x,
+                mode.physical_size.y,
+                mode.refresh_rate_millihertz as f32 / 1000.0,
+                mode.bit_depth
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(size: [u32; 2], refresh: u32, modes: &[([u32; 2], u32, u16)]) -> Monitor {
+        Monitor {
+            name: Some("test".into()),
+            physical_width: size[0],
+            physical_height: size[1],
+            physical_position: IVec2::ZERO,
+            refresh_rate_millihertz: Some(refresh),
+            scale_factor: 1.0,
+            video_modes: modes
+                .iter()
+                .map(|(size, refresh, bits)| VideoMode {
+                    physical_size: UVec2::from_array(*size),
+                    refresh_rate_millihertz: *refresh,
+                    bit_depth: *bits,
+                })
+                .collect(),
+        }
+    }
+
+    /// A world with what the plan reads and writes, and no GPU or window:
+    /// nothing is drawn, so screenshots never arrive.
+    fn plan_app(text: &str, folder: &Path) -> App {
+        let _ = std::fs::remove_dir_all(folder);
+        let plan = capture_plan::parse(text, &folder.join("plan.toml"), None).unwrap();
+        let plan = prepare(plan).unwrap();
+        let mut run = PlanRun::new(plan, true);
+        run.screenshot_timeout = Duration::ZERO;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<DiagnosticsStore>()
+            .init_resource::<FramePhases>()
+            .insert_resource(SceneReady::loaded())
+            .insert_resource(RendererCapabilities::default())
+            .init_resource::<SolariDenoiserReasons>()
+            .init_resource::<LightingReasons>()
+            .init_resource::<UpscalerReasons>()
+            .init_resource::<CameraMode>()
+            .init_resource::<ShownCamera>()
+            .insert_resource(PerfKnobs {
+                sun_shadows: true,
+                practical_lights: true,
+                translucency: false,
+                auto_exposure: true,
+            })
+            .init_resource::<Presentation>()
+            .init_resource::<DayNight>()
+            .init_resource::<DebugView>()
+            .init_resource::<DisplayState>()
+            .init_resource::<Clouds>()
+            .insert_resource(Tour::new())
+            .insert_resource(Determinism::default())
+            .insert_resource(run)
+            .add_systems(
+                Update,
+                (
+                    hold_still.run_if(resource_exists::<Determinism>),
+                    run_plan.run_if(resource_exists::<PlanRun>),
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn((
+            Camera3d::default(),
+            RenderFeatures::default(),
+            Transform::default(),
+            FreeCameraState::default(),
+        ));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app
+    }
+
+    fn run_to_exit(app: &mut App) -> AppExit {
+        for _ in 0..2000 {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                return exit;
+            }
+        }
+        panic!("the plan did not finish");
+    }
+
+    fn test_folder(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("bistro-plan-test-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn a_plan_runs_its_steps_through_the_menus_paths_and_exits() {
+        let folder = test_folder("run");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            deterministic = true
+            [defaults]
+            settle_frames = 3
+            settle_seconds = 0
+            capture_frames = 5
+
+            [[step]]
+            set = { camera = 2, ao = "hbao", upscaler = "fsr31", quality = "performance", lighting = "solari", denoiser = "svgf", present = "mailbox", auto_exposure = true, time_hours = 17 }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "first" }
+            [[step]]
+            matrix = { quality = ["quality", "ultra"], name = "q-{quality}" }
+            "#,
+            &folder,
+        );
+        assert_eq!(run_to_exit(&mut app), AppExit::Success);
+
+        let world = app.world_mut();
+        let (features, transform, free_camera) = world
+            .query::<(&RenderFeatures, &Transform, &FreeCameraState)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(features.ao, bevy_render_targets::AoTechnique::Hbao);
+        assert_eq!(
+            features.upscaler,
+            bevy_render_targets::UpscalerTechnique::Fsr31
+        );
+        assert_eq!(
+            features.upscaler_quality,
+            bevy_render_targets::UpscalerQuality::UltraPerformance
+        );
+        assert_eq!(features.lighting, LightingTechnique::Solari);
+        assert_eq!(
+            features.solari_denoiser,
+            bevy_render_targets::SolariDenoiser::Svgf
+        );
+        // The Denoiser row's ReSTIR for SVGF.
+        assert!(!features.solari_restir);
+        assert_eq!(*transform, crate::camera_presets()[2]);
+        assert!(!free_camera.enabled);
+        assert_eq!(*world.resource::<CameraMode>(), CameraMode::Static);
+        assert_eq!(world.resource::<ShownCamera>().0, 2);
+        let presentation = world.resource::<Presentation>();
+        assert!(presentation.vsync);
+        assert_eq!(presentation.fps_limit, None);
+        assert_eq!(presentation.mode(), bevy::window::PresentMode::Mailbox);
+        // Determinism turned auto exposure off; the plan turned it on.
+        assert!(world.resource::<PerfKnobs>().auto_exposure);
+        let day = world.resource::<DayNight>();
+        assert!(day.enabled && !day.running);
+        assert_eq!(day.time_hours, 17.0);
+        assert!(world.resource::<Clouds>().frozen());
+        assert!(!world.resource::<DebugView>().stats);
+
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        let first = &lines[0];
+        assert_eq!(first["step"], "first");
+        assert_eq!(first["label"], "first");
+        assert_eq!(first["capture_index"], 1);
+        assert_eq!(first["frames"], 5);
+        assert_eq!(first["deterministic"], true);
+        assert_eq!(first["camera"], 2);
+        assert_eq!(first["camera_name"], "Le Paris Club");
+        assert_eq!(first["requested"]["upscaler"], "fsr31");
+        assert_eq!(first["requested"]["lighting"], "solari");
+        assert_eq!(first["upscaler_requested"], "Fsr31");
+        assert_eq!(first["upscaler_running"], "none");
+        // No GPU here: Solari cannot run, and the line says so.
+        assert_eq!(first["lighting_running"], "Raster");
+        assert!(first["lighting_unavailable"].is_string());
+        assert_eq!(first["solari_denoiser_running"], "none");
+        assert!(first["solari_denoiser_unavailable"].is_string());
+        assert_eq!(first["ao_running"], "hbao");
+        assert!(first["settled"]["frames"].as_u64().unwrap() >= 3);
+        assert!(first["screenshot"].is_null());
+        for key in [
+            "fps",
+            "fps_1pct_low",
+            "p50_ms",
+            "p95_ms",
+            "p99_ms",
+            "mean_ms",
+            "cpu_phases",
+        ] {
+            assert!(!first[key].is_null(), "{key}");
+        }
+        // The matrix's sets keep what earlier steps asked for.
+        assert_eq!(lines[1]["step"], "q-quality");
+        assert_eq!(lines[1]["requested"]["quality"], "quality");
+        assert_eq!(lines[1]["requested"]["camera"], 2);
+        assert_eq!(lines[2]["step"], "q-ultra");
+        assert_eq!(lines[2]["quality"], "UltraPerformance");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_strict_plan_fails_on_what_cannot_run() {
+        let folder = test_folder("strict");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            strict = true
+            [[step]]
+            set = { lighting = "solari" }
+            [[step]]
+            capture = { name = "a", frames = 1 }
+            "#,
+            &folder,
+        );
+        assert_eq!(run_to_exit(&mut app), AppExit::from_code(3));
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        assert!(text.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_window_is_borderless_where_the_monitor_has_the_size() {
+        let panel = monitor([1920, 1080], 144_000, &[([1920, 1080], 144_000, 32)]);
+        assert_eq!(
+            choose_window(Some([1920, 1080]), true, Some(&panel)),
+            Ok(Some(WindowChoice::Borderless))
+        );
+        assert_eq!(
+            choose_window(None, true, None),
+            Ok(Some(WindowChoice::Borderless))
+        );
+        assert_eq!(
+            choose_window(None, false, None),
+            Ok(Some(WindowChoice::AsItIs))
+        );
+        assert_eq!(
+            choose_window(Some([1280, 720]), false, None),
+            Ok(Some(WindowChoice::Windowed([1280, 720])))
+        );
+        // Fullscreen at a size needs the monitor.
+        assert_eq!(choose_window(Some([1920, 1080]), true, None), Ok(None));
+    }
+
+    #[test]
+    fn another_size_is_an_exclusive_mode_at_the_monitors_refresh() {
+        let panel = monitor(
+            [3840, 2160],
+            120_000,
+            &[
+                ([3840, 2160], 120_000, 32),
+                ([1920, 1080], 60_000, 32),
+                ([1920, 1080], 120_000, 24),
+                ([1920, 1080], 120_000, 32),
+                ([1920, 1080], 144_000, 32),
+                ([2560, 1440], 120_000, 32),
+            ],
+        );
+        let Ok(Some(WindowChoice::Exclusive(mode))) =
+            choose_window(Some([1920, 1080]), true, Some(&panel))
+        else {
+            panic!("no exclusive mode");
+        };
+        assert_eq!(mode.physical_size, UVec2::new(1920, 1080));
+        assert_eq!(mode.refresh_rate_millihertz, 120_000);
+        assert_eq!(mode.bit_depth, 32);
+
+        // Without the monitor's rate at that size, the fastest.
+        let other = monitor(
+            [2560, 1600],
+            165_000,
+            &[([1920, 1080], 60_000, 32), ([1920, 1080], 100_000, 32)],
+        );
+        let Ok(Some(WindowChoice::Exclusive(mode))) =
+            choose_window(Some([1920, 1080]), true, Some(&other))
+        else {
+            panic!("no exclusive mode");
+        };
+        assert_eq!(mode.refresh_rate_millihertz, 100_000);
+
+        let error = choose_window(Some([1000, 1000]), true, Some(&panel)).unwrap_err();
+        assert!(error.contains("no 1000x1000 video mode"), "{error}");
+        assert!(error.contains("2560x1440"), "{error}");
+    }
+}

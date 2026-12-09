@@ -2134,6 +2134,9 @@ dependencies = [
  "bevy_cortao",
  "bevy_render_targets",
  "profiling",
+ "serde",
+ "serde_json",
+ "toml",
  "wgpu",
 ]
 

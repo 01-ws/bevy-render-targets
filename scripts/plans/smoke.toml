@@ -1,0 +1,21 @@
+# Quick check that capture plans work on this machine: one camera, native
+# resolution, one capture. About a minute after the scene has loaded.
+#
+#   $env:BISTRO_PLAN = "scripts/plans/smoke.toml"
+#   cargo run -p bistro_demo --release
+#
+# Writes scripts/plans/smoke.jsonl and scripts/plans/smoke/smoke-cam0-native.png
+# (BISTRO_PLAN_OUT=<file.jsonl> puts both somewhere else). See docs/capture-plan.md.
+
+deterministic = true
+output = [1920, 1080]
+warmup_seconds = 10
+
+[[step]]
+set = { camera = 0, lighting = "raster", ao = "cortao", upscaler = "off" }
+
+[[step]]
+settle = { frames = 60, seconds = 1.0 }
+
+[[step]]
+capture = { name = "smoke-cam0-native", frames = 120 }

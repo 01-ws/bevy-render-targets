@@ -56,6 +56,9 @@ pub(crate) struct Clouds {
     drift: Vec3,
     /// Slow change of the cloud field, in noise tiles.
     evolution: f32,
+    /// The wind stops: the clouds hold still where [`Clouds::freeze`] put
+    /// them (determinism mode, see `capture.rs`).
+    frozen: bool,
 }
 
 pub(crate) const DEFAULT_COVER: f32 = 0.45;
@@ -71,11 +74,24 @@ impl Default for Clouds {
             shade: env_parse::<u32>("BISTRO_CLOUD_SHADE").is_some_and(|on| on != 0),
             drift: Vec3::ZERO,
             evolution: 0.0,
+            frozen: false,
         }
     }
 }
 
 impl Clouds {
+    /// Stops the wind with the clouds where they are at the start, so that
+    /// every run shows the same sky.
+    pub(crate) fn freeze(&mut self) {
+        self.drift = Vec3::ZERO;
+        self.evolution = 0.0;
+        self.frozen = true;
+    }
+
+    pub(crate) fn frozen(&self) -> bool {
+        self.frozen
+    }
+
     /// The clouds are drawn and shade the scene.
     pub(crate) fn shading(&self) -> bool {
         self.enabled && self.cover > 0.0 && self.shade
@@ -279,8 +295,10 @@ fn update_clouds(
 ) {
     let delta = time.delta_secs();
     let clouds = clouds.bypass_change_detection();
-    clouds.drift += WIND * delta;
-    clouds.evolution = (clouds.evolution + EVOLUTION_PER_SECOND * delta).fract();
+    if !clouds.frozen {
+        clouds.drift += WIND * delta;
+        clouds.evolution = (clouds.evolution + EVOLUTION_PER_SECOND * delta).fract();
+    }
 
     let Ok((material, mut visibility)) = domes.single_mut() else {
         return;
@@ -794,6 +812,7 @@ mod tests {
                 shade: true,
                 drift: Vec3::new(drift, 0.0, 0.6 * drift),
                 evolution: 0.0,
+                frozen: false,
             };
             sunlight_through(&field, &clouds, to_sun)
         };
@@ -832,6 +851,7 @@ mod tests {
             shade: false,
             drift: Vec3::ZERO,
             evolution: 0.0,
+            frozen: false,
         };
         assert!(clouds.steps_for(ScaleProfile::Igpu).0 < clouds.steps_for(ScaleProfile::Full).0);
         clouds.steps = Some(40);
@@ -850,6 +870,7 @@ mod tests {
             shade: false,
             drift: Vec3::ZERO,
             evolution: 0.0,
+            frozen: false,
         };
         assert!(!clouds.shading());
         clouds.shade = true;

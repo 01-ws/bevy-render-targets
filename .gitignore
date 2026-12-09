@@ -15,3 +15,9 @@ screenshot*.png
 # never committed (vendor/README.md).
 /vendor/*
 !/vendor/README.md
+
+# What capture plans write next to themselves (docs/capture-plan.md), and the
+# usual place to collect runs.
+/scripts/plans/*.jsonl
+/scripts/plans/*/
+/captures/

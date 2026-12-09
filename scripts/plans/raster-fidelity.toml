@@ -1,0 +1,51 @@
+# Raster fidelity sweep: every static camera at native resolution (the
+# reference), every upscaler at every quality, and every AO technique.
+#
+#   $env:BISTRO_PLAN = "scripts/plans/raster-fidelity.toml"
+#   $env:BISTRO_PLAN_OUT = "captures/<gpu>-<api>/raster-fidelity.jsonl"
+#   cargo run -p bistro_demo --release
+#
+# 245 captures; each is a camera cut, 90 frames and 1.5 s to settle and 240
+# measured frames. An upscaler this machine cannot run is set all the same
+# and recorded as not running (`upscaler_unavailable`); add `strict = true`
+# to stop at the first one instead. Compare two runs with
+#   cargo xtask fidelity captures/<a>/raster-fidelity.jsonl captures/<b>/raster-fidelity.jsonl
+# See docs/capture-plan.md.
+
+deterministic = true
+output = [1920, 1080]
+warmup_seconds = 15
+
+[defaults]
+settle_frames = 90
+settle_seconds = 1.5
+capture_frames = 240
+
+# Everything the matrices below do not set, as the demo starts.
+[[step]]
+set = { lighting = "raster", ao = "cortao", upscaler = "off", quality = "quality", auto_exposure = false }
+
+# The reference: native resolution with TAA, CORTAO.
+[[step]]
+[step.matrix]
+camera = [0, 1, 2, 3, 4, 5, 6]
+upscaler = ["off"]
+ao = ["cortao"]
+name = "native-cam{camera}"
+
+# Every upscaler at every quality, CORTAO.
+[[step]]
+[step.matrix]
+camera = [0, 1, 2, 3, 4, 5, 6]
+ao = ["cortao"]
+upscaler = ["fsr1", "fsr31", "fsr4", "xess", "dlss", "metalfx"]
+quality = ["native", "quality", "balanced", "performance", "ultra"]
+name = "{upscaler}-{quality}-cam{camera}"
+
+# Every other AO technique at native resolution (CORTAO is the reference).
+[[step]]
+[step.matrix]
+camera = [0, 1, 2, 3, 4, 5, 6]
+upscaler = ["off"]
+ao = ["vbao", "cacao", "hbao", "off"]
+name = "ao-{ao}-cam{camera}"
