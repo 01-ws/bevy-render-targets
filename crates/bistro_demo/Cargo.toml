@@ -20,7 +20,7 @@ bevy = { version = "0.20.1", features = [
     "basis-universal",
     "pbr_transmission_textures",
 ] }
-bevy_cortao = { path = "../.." }
+bevy_cortao = { path = "../bevy_cortao" }
 bevy_render_targets = { path = "../bevy_render_targets", default-features = false }
 # Only for the `trace` feature: puts wgpu's own profiling scopes into the trace.
 profiling = { version = "1", optional = true, features = ["profile-with-tracing"] }

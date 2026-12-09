@@ -166,7 +166,7 @@ $env:CARGO_MANIFEST_DIR = $env:BEVY_ASSET_ROOT
 ```
 
 Set `$env:WGPU_BACKEND = "dx12"` before launching to use DX12. For the smaller
-AO-only example, `cargo run --example test_scene`: it orbits a set of objects
+AO-only example, `cargo run -p bevy_cortao --example test_scene`: it orbits a set of objects
 and offers pass views (`Final`, `AO`, `Bent`, `Scene`), sliders and orbit
 controls.
 

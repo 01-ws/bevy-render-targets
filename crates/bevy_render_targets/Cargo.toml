@@ -10,7 +10,7 @@ readme = "README.md"
 
 [dependencies]
 bevy = "0.20.1"
-bevy_cortao = { path = "../.." }
+bevy_cortao = { path = "../bevy_cortao" }
 bevy_upscalers = { path = "../bevy_upscalers", optional = true, default-features = false, features = ["fsr", "ui"] }
 
 [features]

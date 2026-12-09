@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/bevy_cortao",
     "crates/bevy_upscalers",
     "crates/bevy_render_targets",
     "crates/bistro_demo",
@@ -8,25 +9,6 @@ members = [
     "xtask",
 ]
 resolver = "2"
-
-[package]
-name = "bevy_cortao"
-version = "0.1.0"
-edition = "2021"
-authors = ["ZERO ONE WORKS <ops@01.ws>"]
-description = "CORTAO (Circular Occluder Ray-Traced Ambient Occlusion) for Bevy, implemented with portable WGSL compute shaders."
-license = "MIT"
-repository = "https://github.com/01-ws/bevy-render-targets"
-keywords = ["bevy", "ssao", "ambient-occlusion", "wgsl", "wgpu"]
-categories = ["game-development", "rendering"]
-
-[dependencies]
-bevy = "0.20.1"
-bytemuck = { version = "1", features = ["derive"] }
-
-[[example]]
-name = "test_scene"
-path = "examples/test_scene.rs"
 
 [profile.dev]
 opt-level = 1
