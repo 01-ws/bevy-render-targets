@@ -62,7 +62,7 @@ output resolution, as with the other temporal techniques.
 
 `find_dll` looks for `amd_fidelityfx_upscaler_dx12.dll` in this order:
 
-1. `CORTAO_FSR4_DLL`, if it names an existing file;
+1. `BEVY_RENDER_TARGETS_FSR4_DLL`, if it names an existing file; The older name `CORTAO_FSR4_DLL` still works, with a deprecation warning.
 2. the executable's own directory;
 3. the current directory;
 4. `$CARGO_MANIFEST_DIR/target/runtime`, which is what `cargo run` finds after
@@ -74,7 +74,7 @@ neither lookup finds a file, the reason is reported at startup and the camera
 renders native:
 
 ```text
-FSR 4 runtime not found: deploy amd_fidelityfx_upscaler_dx12.dll next to the executable or set CORTAO_FSR4_DLL
+FSR 4 runtime not found: deploy amd_fidelityfx_upscaler_dx12.dll next to the executable or set BEVY_RENDER_TARGETS_FSR4_DLL
 ```
 
 Nothing else about FSR 4 is configurable through `FrameGenSettings`: there is
@@ -356,7 +356,7 @@ substitution.
 
 | Message | Cause | What to do |
 | --- | --- | --- |
-| `FSR 4 runtime not found: deploy ...` | no DLL in any search path | ship both DLLs beside the executable, or set `CORTAO_FSR4_DLL` |
+| `FSR 4 runtime not found: deploy ...` | no DLL in any search path | ship both DLLs beside the executable, or set `BEVY_RENDER_TARGETS_FSR4_DLL` |
 | `FSR 4 needs a DirectX 12 device` | Vulkan or Metal device | run DX12 |
 | `AMD's runtime only offers FSR 3.1.6 ...` | non-AMD GPU, or AMD GPU the runtime will not run 4.x on | expected; use FSR 3.1, XeSS or DLSS |
 | ``not compiled in (enable the `fsr4` feature)`` | build without the feature | enable `fsr4` (Windows only) |

@@ -47,7 +47,7 @@ of `xess`. A build without it contains no Intel code and no reference to
 
 `find_dll` looks in this order, and takes the first that exists:
 
-1. `CORTAO_XESS_DLL`, if it names a file.
+1. `BEVY_RENDER_TARGETS_XESS_DLL`, if it names a file. The older name `CORTAO_XESS_DLL` still works, with a deprecation warning.
 2. `libxess.dll` next to the executable.
 3. `libxess.dll` in the working directory.
 4. `$CARGO_MANIFEST_DIR/target/runtime/libxess.dll`, for `cargo run`.
@@ -357,7 +357,7 @@ for the settings panel.
 
 | What happened | Reported |
 | --- | --- |
-| `libxess.dll` not found | `XeSS runtime not found: deploy libxess.dll next to the executable or set CORTAO_XESS_DLL` |
+| `libxess.dll` not found | `XeSS runtime not found: deploy libxess.dll next to the executable or set BEVY_RENDER_TARGETS_XESS_DLL` |
 | -1 | `XESS_RESULT_ERROR_UNSUPPORTED_DEVICE`: this GPU cannot run XeSS (it needs Shader Model 6.4 with DP4a, or Intel XMX) |
 | -2 | `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`: the installed driver is older than this runtime accepts |
 | -11 | `XESS_RESULT_ERROR_CANT_LOAD_LIBRARY`: the runtime could not load one of its own libraries |

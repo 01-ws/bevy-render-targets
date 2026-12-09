@@ -40,7 +40,7 @@ if (-not (Test-Path $Exe)) {
     throw "Missing $Exe. Build with: cargo build -p bistro_demo --release --features full"
 }
 if (-not $Out) {
-    $Out = Join-Path (Join-Path $env:TEMP "cortao-runs") "bench.jsonl"
+    $Out = Join-Path (Join-Path $env:TEMP "bevy-render-targets-runs") "bench.jsonl"
 }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Out) | Out-Null
 if (-not $Label) { $Label = "$Adapter-$Backend-ao_$Ao-$Upscaler-$Quality" }

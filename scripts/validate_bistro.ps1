@@ -33,7 +33,7 @@ if (-not (Test-Path $Exe)) {
 }
 
 if (-not $Out) {
-    $runs = Join-Path $env:TEMP "cortao-runs"
+    $runs = Join-Path $env:TEMP "bevy-render-targets-runs"
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $Out = Join-Path $runs "$Adapter-$Backend-$Ao-$Upscaler-$stamp.png"
 }

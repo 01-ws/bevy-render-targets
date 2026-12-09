@@ -88,7 +88,7 @@ of it in a build without the feature. The plan is in `remaining-work.md`,
 `fsr4` enables the native FSR SDK path through `crates/bevy_upscalers`. The
 runtime is loaded explicitly from `amd_fidelityfx_upscaler_dx12.dll`; deploy it
 (and `amd_fidelityfx_loader_dx12.dll`) next to the executable, or set
-`CORTAO_FSR4_DLL`. The loader selects FSR 4.1.2 on supported Radeon hardware, including the
+`BEVY_RENDER_TARGETS_FSR4_DLL`. The loader selects FSR 4.1.2 on supported Radeon hardware, including the
 RX 6850M XT, and selects its 3.1.6 provider elsewhere. The integration accepts
 only a 4.x provider and reports FSR 4 unavailable otherwise.
 
@@ -101,7 +101,7 @@ release does not need it.
 
 `xess` enables the native Intel XeSS path through `crates/bevy_upscalers`. The
 runtime is loaded from `libxess.dll`; deploy it next to the executable, or set
-`CORTAO_XESS_DLL`. XMX is selected automatically on Arc; DP4a is used on other
+`BEVY_RENDER_TARGETS_XESS_DLL`. XMX is selected automatically on Arc; DP4a is used on other
 SM 6.4-capable GPUs, including the Iris Xe and RDNA 2 hardware in this
 workspace. For a release, `cargo xtask dist --xess-sdk <dir>` (or `XESS_SDK`)
 takes it from the extracted SDK; `scripts/stage_vendor_runtimes.ps1` stages

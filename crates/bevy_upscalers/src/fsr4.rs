@@ -254,7 +254,7 @@ fn transition<'a>(
 }
 
 fn find_dll() -> Result<std::path::PathBuf, FrameGenError> {
-    if let Some(path) = std::env::var_os("CORTAO_FSR4_DLL") {
+    if let Some(path) = crate::runtime_dll::override_path("BEVY_RENDER_TARGETS_FSR4_DLL", "CORTAO_FSR4_DLL") {
         let path = std::path::PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
@@ -277,7 +277,7 @@ fn find_dll() -> Result<std::path::PathBuf, FrameGenError> {
     }
     candidates.into_iter().find(|path| path.is_file()).ok_or_else(|| {
         FrameGenError::Native(format!(
-            "FSR 4 runtime not found: deploy {DLL} next to the executable or set CORTAO_FSR4_DLL"
+            "FSR 4 runtime not found: deploy {DLL} next to the executable or set BEVY_RENDER_TARGETS_FSR4_DLL"
         ))
     })
 }

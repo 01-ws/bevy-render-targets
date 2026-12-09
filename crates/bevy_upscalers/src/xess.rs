@@ -570,7 +570,7 @@ fn quality_value(quality: UpscalingQuality) -> u32 {
 }
 
 pub(crate) fn find_dll() -> Result<PathBuf, FrameGenError> {
-    if let Some(path) = std::env::var_os("CORTAO_XESS_DLL") {
+    if let Some(path) = crate::runtime_dll::override_path("BEVY_RENDER_TARGETS_XESS_DLL", "CORTAO_XESS_DLL") {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
@@ -596,7 +596,7 @@ pub(crate) fn find_dll() -> Result<PathBuf, FrameGenError> {
         .find(|path| path.is_file())
         .ok_or_else(|| {
             FrameGenError::Native(format!(
-                "XeSS runtime not found: deploy {DLL} next to the executable or set CORTAO_XESS_DLL"
+                "XeSS runtime not found: deploy {DLL} next to the executable or set BEVY_RENDER_TARGETS_XESS_DLL"
             ))
         })
 }

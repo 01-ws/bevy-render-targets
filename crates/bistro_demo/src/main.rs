@@ -1,4 +1,5 @@
-//! Bistro exterior demo for the CORTAO + upscaler renderer features.
+//! Bistro exterior demo for bevy-render-targets: its ambient-occlusion
+//! techniques (CORTAO among them), upscalers, Solari lighting and presentation.
 //!
 //! Run with the full bundle:
 //! `cargo run -p bistro_demo --release`
@@ -87,7 +88,7 @@ fn main() {
         })
         .set(WindowPlugin {
             primary_window: Some(Window {
-                title: "CORTAO - Bistro".into(),
+                title: "Bistro".into(),
                 resolution: bevy::window::WindowResolution::new(cli.width(), cli.height())
                     .with_scale_factor_override(1.0),
                 mode: if cli.fullscreen() {

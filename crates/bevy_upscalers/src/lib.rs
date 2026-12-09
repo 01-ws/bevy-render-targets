@@ -37,6 +37,8 @@ mod present;
 mod ray_reconstruction;
 #[cfg(any(feature = "dlss", feature = "xess"))]
 mod render_creation;
+#[cfg(all(windows, any(feature = "fsr4", feature = "xess")))]
+mod runtime_dll;
 #[cfg(all(test, feature = "fsr"))]
 #[path = "../tests/common/scene.rs"]
 mod scene;

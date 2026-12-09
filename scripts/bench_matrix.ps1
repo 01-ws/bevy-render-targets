@@ -41,7 +41,7 @@ $AoTechniques = & $split $AoTechniques
 $Upscalers = & $split $Upscalers
 if (-not $OutDir) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $OutDir = Join-Path (Join-Path $env:TEMP "cortao-runs") "bench-$stamp"
+    $OutDir = Join-Path (Join-Path $env:TEMP "bevy-render-targets-runs") "bench-$stamp"
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $Out = Join-Path $OutDir "bench.jsonl"

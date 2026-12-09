@@ -12,7 +12,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\validate_matrix.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\validate_matrix.ps1 -AdapterFilter NVIDIA
 #
-# Results land in %TEMP%\cortao-runs\matrix-<timestamp>: one PNG and one log per
+# Results land in %TEMP%\bevy-render-targets-runs\matrix-<timestamp>: one PNG and one log per
 # cell, plus matrix.csv.
 
 param(
@@ -27,7 +27,7 @@ $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $OutDir = Join-Path (Join-Path $env:TEMP "cortao-runs") "matrix-$stamp"
+    $OutDir = Join-Path (Join-Path $env:TEMP "bevy-render-targets-runs") "matrix-$stamp"
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 

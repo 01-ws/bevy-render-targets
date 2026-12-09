@@ -24,7 +24,7 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class CortaoWindowCapture
+public static class BistroWindowCapture
 {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
@@ -63,12 +63,12 @@ $handle = $process.MainWindowHandle
 
 # An occluded Vulkan swapchain may stop presenting; bring the window forward
 # before PrintWindow reads it.
-[CortaoWindowCapture]::ShowWindow($handle, 9) | Out-Null
-[CortaoWindowCapture]::SetForegroundWindow($handle) | Out-Null
+[BistroWindowCapture]::ShowWindow($handle, 9) | Out-Null
+[BistroWindowCapture]::SetForegroundWindow($handle) | Out-Null
 Start-Sleep -Milliseconds 750
 
-$rect = New-Object CortaoWindowCapture+RECT
-if (-not [CortaoWindowCapture]::GetWindowRect($handle, [ref]$rect)) {
+$rect = New-Object BistroWindowCapture+RECT
+if (-not [BistroWindowCapture]::GetWindowRect($handle, [ref]$rect)) {
     throw "GetWindowRect failed for '$ProcessName'."
 }
 
@@ -85,7 +85,7 @@ $hdc = $graphics.GetHdc()
 try {
     # PW_RENDERFULLCONTENT = 2. This asks DWM for the composed window content,
     # which is what a GPU-accelerated swapchain needs.
-    if (-not [CortaoWindowCapture]::PrintWindow($handle, $hdc, 2)) {
+    if (-not [BistroWindowCapture]::PrintWindow($handle, $hdc, 2)) {
         throw "PrintWindow failed for '$ProcessName'."
     }
 } finally {

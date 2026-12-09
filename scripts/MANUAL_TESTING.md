@@ -66,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File scripts\bench_bistro.ps1 -Adapter Intel
 # Full matrix (Intel, NVIDIA, AMD x Vulkan, DX12 x AO sweep + upscaler sweep).
 # -GpuSwitch <script> is called per adapter where GPUs have to be switched;
 # writes bench.jsonl + matrix.md under
-# %TEMP%\cortao-runs\bench-<timestamp>.
+# %TEMP%\bevy-render-targets-runs\bench-<timestamp>.
 powershell -ExecutionPolicy Bypass -File scripts\bench_matrix.ps1 -GpuTimings
 ```
 

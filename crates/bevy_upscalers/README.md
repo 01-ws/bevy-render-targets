@@ -1,7 +1,7 @@
 # bevy_upscalers
 
 > FSR 4 and XeSS load their runtime DLLs from next to the executable or from
-> `CORTAO_FSR4_DLL` / `CORTAO_XESS_DLL`. The DLLs are not shipped here.
+> `BEVY_RENDER_TARGETS_FSR4_DLL` / `BEVY_RENDER_TARGETS_XESS_DLL`. The DLLs are not shipped here.
 
 More frames for [Bevy](https://bevy.org): **frame generation** and **temporal upscaling** with
 AMD FSR 1, FSR 3.1 and FSR 4, NVIDIA [DLSS](https://developer.nvidia.com/rtx/dlss), Intel XeSS and
