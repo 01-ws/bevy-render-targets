@@ -421,7 +421,7 @@ shaders.
 | RTX 3050 Ti | Vulkan | Runs |
 | RTX 3050 Ti | DX12 | Not run; the same wgpu limit applies |
 | Iris Xe | Vulkan, DX12 | No: no ray queries |
-| Apple A18 Pro | Metal | Runs, but not offered: about 1.6 FPS fullscreen, 15+ FPS only at 640x360 with a denoiser. Locked with that reason; `BISTRO_APPLE_SOLARI=1` turns it on for testing |
+| Apple A18 Pro | Metal | Runs, but not offered: about 1.6 FPS fullscreen, 15+ FPS only in a small window (640x360 to 720x406) with a denoiser (SVGF or the MetalFX denoiser, about 19-20 FPS). Locked with that reason; `BISTRO_APPLE_SOLARI=1` turns it on for testing |
 
 On the A18 Pro it runs with a defect that is open: only the sun lights the
 scene. The lamps glow and light nothing, and a street in the shade is nearly

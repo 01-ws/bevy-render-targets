@@ -363,7 +363,7 @@ fn env_number<T: std::str::FromStr>(name: &str) -> Option<T> {
 
 /// Why Solari is not offered on Apple GPUs (decided 2026-12-09, measured on
 /// the A18 Pro; docs/bistro.md, "Lighting").
-pub const APPLE_SOLARI_REASON: &str = "not offered on Apple GPUs: about 1.6 FPS fullscreen on the A18 Pro, and 15 FPS only at 640x360 with a denoiser (BISTRO_APPLE_SOLARI=1 turns it on for testing)";
+pub const APPLE_SOLARI_REASON: &str = "not offered on Apple GPUs: about 1.6 FPS fullscreen on the A18 Pro, and 15 FPS or more only in a small window (640x360 to 720x406) with a denoiser (BISTRO_APPLE_SOLARI=1 turns it on for testing)";
 
 /// The policy with what this platform does not offer locked, with its reason.
 /// Solari runs on Metal, but too slowly to offer, so on Apple it is locked

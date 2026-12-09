@@ -160,7 +160,7 @@ Measured 2026-12-09, Bistro, Solari:
 | RX 6850M XT, Vulkan | 7 FPS without a denoiser, about 16 with one | borderline |
 | RTX 3050 Ti, Vulkan | about 13-15 FPS; Ray Reconstruction runs out of memory at 1920x1200 on its 4 GB | borderline |
 | BC-250, Vulkan | 1.3-3.6 FPS | tech demo |
-| A18 Pro, Metal | about 1-3.7 FPS | tech demo, and no longer a target |
+| A18 Pro, Metal | 1.6 FPS fullscreen; 19-20 FPS only at 640x360-720x406 with a denoiser | tech demo, not offered (locked with that reason) |
 | Iris Xe | no ray queries | unsupported |
 | any GPU on DX12 | wgpu's DX12 backend lacks arrays of buffers | unsupported |
 
