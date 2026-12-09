@@ -97,6 +97,24 @@ first game in autumn 2026 through Streamline; RTX 50 was the launch hardware
 and RTX 40 support was announced. No public DLSS 5 SDK was found on 2026-12-06.
 Whether the 4090's driver exposes it is unknown.
 
+Checked again on 2026-12-09, from public sources only:
+
+- DLSS 5 is not a newer DLSS Super Resolution. NVIDIA describes it as a
+  neural rendering pass at the end of the frame ("3D-guided neural rendering",
+  shown in games as "DLSS Neural Rendering") that adds lighting and material
+  detail from colour, motion vectors and engine data (albedo, normals,
+  lighting, masks), and that combines with SR, Frame Generation and Ray
+  Reconstruction rather than replacing them. Launch hardware: RTX 50;
+  launch title NBA 2K27 (driver 616.64 or newer, Streamline 2.14 or newer).
+- The public DLSS SDK (<https://github.com/NVIDIA/DLSS>) is still at
+  v310.9.16, the tag pinned here; it has no DLSS 5 feature.
+- The public Streamline SDK is at 2.14.16. A developer-forum report says the
+  2.14.1 package declares `kFeatureDLSS_NR = 1004` (`sl.dlss_nr`) but ships no
+  plugin, header or integration guide for it; NVIDIA's developer pages offer a
+  sign-up, not a download. Access appears to go through NVIDIA directly.
+- So nothing in this repository can be upgraded to DLSS 5 today: the vendored
+  SDK is the latest public one, and the feature is not in it.
+
 Scope, once an SDK exists:
 
 - A separate technique, `UpscalerTechnique::Dlss5` or its own switch if it
