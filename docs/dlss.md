@@ -604,11 +604,11 @@ The crate's `examples/showcase.rs` is the quickest test bed, and
   Ti laptop, with day and night pictures and frame times in
   `docs/solari-denoising.md`, which is where its cost was measured. Quality and
   cost on an RTX 4090 are still open.
-- **`nvngx_dlssd.dll` is not fetched by the build.** `auto-install` does not
-  download it and `build.rs` does not ask for it, so a machine without NVIDIA's
-  driver copy has no Ray Reconstruction unless the file is placed next to the
-  executable or in `library_paths`. Linux is not covered by the fetch script at
-  all.
+- **Ray Reconstruction's runtime on Linux is fetched but not run.** Since
+  2026-12-09 `auto-install` fetches `nvngx_dlssd.dll` and
+  `libnvidia-ngx-dlssd.so.310.9.16` with the rest of the SDK, pinned by
+  SHA-256 (the Windows DLL is NVIDIA-signed, 310.9.16). No Linux NVIDIA
+  machine has run it yet.
 - **Ray Reconstruction with Frame Generation was not tried.**
 - **Primary surface replacement for mirrors** is missing from the guide pass:
   Ray Reconstruction is told about the mirror, not about what the mirror shows.

@@ -116,6 +116,11 @@ mod auto_install {
             "lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.310.9.16",
             "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7",
         ),
+        // Ray Reconstruction: NGX loads it from next to the other libraries.
+        (
+            "lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.310.9.16",
+            "a5d59de18841f15779039dda567a15dd723ba737915f489271fdb5f109fbfb96",
+        ),
     ];
     const WINDOWS: &[(&str, &str)] = &[
         (
@@ -133,6 +138,11 @@ mod auto_install {
         (
             "lib/Windows_x86_64/rel/nvngx_dlssg.dll",
             "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+        ),
+        // Ray Reconstruction (Solari's DLSS denoiser); NVIDIA-signed, 310.9.16.
+        (
+            "lib/Windows_x86_64/rel/nvngx_dlssd.dll",
+            "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
         ),
     ];
     const LICENSE: (&str, &str) = (
