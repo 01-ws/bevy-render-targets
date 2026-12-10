@@ -783,7 +783,81 @@ impl Plugin for SettingsPlugin {
             .add_observer(on_widget_button)
             .add_observer(on_selector_arrow)
             .add_observer(on_param_change);
+        if let Some(fuzz) = MenuFuzz::from_env() {
+            app.insert_resource(fuzz).add_systems(Update, menu_fuzz);
+        }
     }
+}
+
+/// Development aid: `BISTRO_MENU_FUZZ=<frames>[,<seed>]` presses a random arrow
+/// of the settings menu every `<frames>` frames once the scene is ready to
+/// render, through the same `Activate` event a click sends, and logs each
+/// press. It is how a player browsing the settings is reproduced: every row
+/// the menu has, in any order, as fast as wanted.
+#[derive(Resource)]
+struct MenuFuzz {
+    every: u32,
+    frame: u32,
+    rng: u64,
+    presses: u64,
+}
+
+impl MenuFuzz {
+    fn from_env() -> Option<Self> {
+        let value = std::env::var("BISTRO_MENU_FUZZ").ok()?;
+        let mut parts = value.split(',');
+        let every = parts.next()?.trim().parse::<u32>().ok()?.max(1);
+        let seed = parts
+            .next()
+            .and_then(|seed| seed.trim().parse::<u64>().ok())
+            .unwrap_or(1);
+        info!("menu fuzz: a random settings arrow every {every} frames, seed {seed}");
+        Some(Self {
+            every,
+            frame: 0,
+            rng: seed.max(1),
+            presses: 0,
+        })
+    }
+
+    /// xorshift64: enough to pick arrows, and the same sequence for a seed.
+    fn next(&mut self) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng
+    }
+}
+
+fn menu_fuzz(
+    mut fuzz: ResMut<MenuFuzz>,
+    readiness: Option<Res<bevy_render_targets::RenderReadiness>>,
+    arrows: Query<(Entity, &SelectorArrow)>,
+    mut commands: Commands,
+) {
+    if readiness.is_some_and(|readiness| !readiness.ready()) {
+        return;
+    }
+    fuzz.frame += 1;
+    if fuzz.frame % fuzz.every != 0 {
+        return;
+    }
+    let mut all: Vec<(Entity, SelectorArrow)> = arrows
+        .iter()
+        .map(|(entity, arrow)| (entity, *arrow))
+        .collect();
+    if all.is_empty() {
+        return;
+    }
+    // Query order is not stable across runs: sort so a seed repeats.
+    all.sort_by_key(|(entity, _)| entity.to_bits());
+    let (entity, arrow) = all[(fuzz.next() % all.len() as u64) as usize];
+    fuzz.presses += 1;
+    info!(
+        "menu fuzz {}: {:?} {:+}",
+        fuzz.presses, arrow.kind, arrow.delta
+    );
+    commands.trigger(Activate { entity });
 }
 
 /// What the menus change besides the camera and the scene's knobs.
