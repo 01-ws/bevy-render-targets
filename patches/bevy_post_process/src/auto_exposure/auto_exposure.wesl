@@ -59,6 +59,18 @@ struct CompensationCurve {
 
 @group(0) @binding(8) var<storage, read_write> view: View;
 
+// bevy-render-targets patch: what compute_average metered this frame, copied out for
+// `AutoExposureReadings`. `target_exposure` is where `exposure` is heading: it depends on
+// this frame's picture only, not on how far the adaptation has got.
+struct Metered {
+    target_exposure: f32,
+    avg_log_lum: f32,
+    count: u32,
+    frame: u32,
+}
+
+@group(0) @binding(9) var<storage, read_write> metered: Metered;
+
 var<workgroup> histogram_shared: array<atomic<u32>, 64>;
 
 /// For a given color, return the histogram bin index
@@ -175,6 +187,9 @@ fn compute_average(@builtin(local_invocation_index) local_index: u32) {
         * compensation_curve.compensation_range
         + compensation_curve.min_compensation
         - avg_lum;
+
+    // bevy-render-targets patch: keep the target for the read-back.
+    metered = Metered(target_exposure, avg_lum, count, globals.frame_count);
 
     // Smoothly adjust the `exposure` towards the `target_exposure`
     let delta = target_exposure - exposure;

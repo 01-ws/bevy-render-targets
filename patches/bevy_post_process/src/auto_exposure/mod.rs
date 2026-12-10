@@ -98,12 +98,55 @@ impl Plugin for AutoExposurePlugin {
 /// auto exposure is taken off, until [`forget`](Self::forget).
 #[derive(Resource, Clone, Default, Debug)]
 pub struct AutoExposureReadings(
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<Entity, f32>>>,
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<Entity, AutoExposureReading>>>,
 );
 
+/// bevy-render-targets patch: one read-back of a camera's auto exposure, all of it
+/// from the same frame. Exposures are in stops added to the camera's exposure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoExposureReading {
+    /// Where the exposure is: the smoothed state, which moves towards
+    /// `target_stops` at the configured speed.
+    pub stops: f32,
+    /// Where the exposure is heading: the target the shader computed from
+    /// this frame's histogram (filter, range and compensation curve applied).
+    /// It depends on the picture only, not on how far the adaptation got.
+    pub target_stops: f32,
+    /// The picture's mean log2 luminance between the filter's percentiles,
+    /// before the compensation curve (the range's low end if `count` is 0).
+    pub mean_log_luminance: f32,
+    /// The weight of the histogram samples that went into the mean (pixels
+    /// times the metering mask's 0-16); 0 when there was nothing to meter.
+    pub count: u32,
+    /// The frame it was computed on (`FrameCount`, as the shader's globals
+    /// have it): a reading with a new frame is a new reading.
+    pub frame: u32,
+}
+
+impl AutoExposureReading {
+    /// A reading from the bytes the read-back holds: the state, then the
+    /// shader's `Metered` (little-endian 4-byte fields).
+    fn from_bytes(data: &[u8]) -> Option<Self> {
+        let word = |i: usize| -> Option<[u8; 4]> { data.get(i * 4..i * 4 + 4)?.try_into().ok() };
+        Some(Self {
+            stops: f32::from_le_bytes(word(0)?),
+            target_stops: f32::from_le_bytes(word(1)?),
+            mean_log_luminance: f32::from_le_bytes(word(2)?),
+            count: u32::from_le_bytes(word(3)?),
+            frame: u32::from_le_bytes(word(4)?),
+        })
+    }
+}
+
 impl AutoExposureReadings {
-    /// The last exposure read back for `camera`, in stops.
+    /// The last exposure read back for `camera`, in stops (the smoothed
+    /// state: see [`AutoExposureReading::stops`]).
     pub fn get(&self, camera: Entity) -> Option<f32> {
+        self.reading(camera).map(|reading| reading.stops)
+    }
+
+    /// The last read-back for `camera`, with the target it was heading for.
+    pub fn reading(&self, camera: Entity) -> Option<AutoExposureReading> {
         self.0.lock().unwrap().get(&camera).copied()
     }
 
@@ -112,9 +155,29 @@ impl AutoExposureReadings {
         self.0.lock().unwrap().remove(&camera);
     }
 
-    /// Records a reading for `camera` (the read-back does; tests may).
+    /// Records that auto exposure on `camera` is at `stops` and stays there
+    /// (its target is the same), as a reading of the frame after the last
+    /// one: tests stand in for the GPU with it.
     pub fn insert(&self, camera: Entity, stops: f32) {
-        self.0.lock().unwrap().insert(camera, stops);
+        let mut readings = self.0.lock().unwrap();
+        let frame = readings
+            .get(&camera)
+            .map_or(0, |last| last.frame.wrapping_add(1));
+        readings.insert(
+            camera,
+            AutoExposureReading {
+                stops,
+                target_stops: stops,
+                mean_log_luminance: f32::NAN,
+                count: 0,
+                frame,
+            },
+        );
+    }
+
+    /// Records a reading for `camera` (the read-back does; tests may).
+    pub fn insert_reading(&self, camera: Entity, reading: AutoExposureReading) {
+        self.0.lock().unwrap().insert(camera, reading);
     }
 }
 
@@ -144,15 +207,15 @@ fn map_readbacks(buffers: Res<AutoExposureBuffers>, readings: Res<AutoExposureRe
             .slice(..)
             .map_async(MapMode::Read, move |result| {
                 if result.is_ok() {
-                    let stops = readback
+                    // bevy-render-targets patch: the state and the shader's `Metered`.
+                    let reading = readback
                         .slice(..)
                         .get_mapped_range()
                         .ok()
-                        .and_then(|data| data.get(..4).map(|b| [b[0], b[1], b[2], b[3]]))
-                        .map(f32::from_le_bytes);
+                        .and_then(|data| AutoExposureReading::from_bytes(&data));
                     readback.unmap();
-                    if let Some(stops) = stops {
-                        readings.insert(camera, stops);
+                    if let Some(reading) = reading {
+                        readings.insert_reading(camera, reading);
                     }
                 }
                 state.store(buffers::READBACK_IDLE, Ordering::Release);
@@ -263,6 +326,8 @@ fn auto_exposure(
                 size: Some(ViewUniform::min_size()),
                 offset: 0,
             },
+            // bevy-render-targets patch: the shader's `Metered`, for the read-back.
+            auto_exposure_buffer.metered.as_entire_buffer_binding(),
         )),
     );
 
@@ -289,8 +354,8 @@ fn auto_exposure(
         compute_pass.dispatch_workgroups(1, 1, 1);
     }
 
-    // bevy-render-targets patch: copy the exposure out for `AutoExposureReadings`, unless
-    // the last copy is still being read.
+    // bevy-render-targets patch: copy the exposure and what was metered out for
+    // `AutoExposureReadings`, unless the last copy is still being read.
     if let Some(state) = auto_exposure_buffer.state.buffer()
         && auto_exposure_buffer
             .readback_state
@@ -302,9 +367,60 @@ fn auto_exposure(
             )
             .is_ok()
     {
+        let readback = &auto_exposure_buffer.readback;
         ctx.command_encoder()
-            .copy_buffer_to_buffer(state, 0, &auto_exposure_buffer.readback, 0, 4);
+            .copy_buffer_to_buffer(state, 0, readback, 0, 4);
+        ctx.command_encoder().copy_buffer_to_buffer(
+            &auto_exposure_buffer.metered,
+            0,
+            readback,
+            4,
+            buffers::METERED_SIZE,
+        );
     }
 
     time_span.end(ctx.command_encoder());
+}
+
+// bevy-render-targets patch: the read-back's layout and the readings' frames.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_back_is_the_state_then_what_was_metered() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&1.25f32.to_le_bytes());
+        data.extend_from_slice(&(-0.5f32).to_le_bytes());
+        data.extend_from_slice(&(-3.0f32).to_le_bytes());
+        data.extend_from_slice(&4096u32.to_le_bytes());
+        data.extend_from_slice(&77u32.to_le_bytes());
+        assert_eq!(data.len() as u64, buffers::READBACK_SIZE);
+        assert_eq!(
+            AutoExposureReading::from_bytes(&data),
+            Some(AutoExposureReading {
+                stops: 1.25,
+                target_stops: -0.5,
+                mean_log_luminance: -3.0,
+                count: 4096,
+                frame: 77,
+            })
+        );
+        assert_eq!(AutoExposureReading::from_bytes(&data[..16]), None);
+    }
+
+    #[test]
+    fn each_insert_is_a_new_frame_at_its_target() {
+        let readings = AutoExposureReadings::default();
+        let camera = Entity::from_raw_u32(7).unwrap();
+        assert_eq!(readings.get(camera), None);
+        readings.insert(camera, 2.0);
+        readings.insert(camera, 2.0);
+        let reading = readings.reading(camera).unwrap();
+        assert_eq!((reading.stops, reading.target_stops), (2.0, 2.0));
+        assert_eq!(reading.frame, 1);
+        assert_eq!(readings.get(camera), Some(2.0));
+        readings.forget(camera);
+        assert_eq!(readings.reading(camera), None);
+    }
 }
