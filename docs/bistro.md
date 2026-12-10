@@ -673,8 +673,9 @@ screen and the demo's own conditions are `crates/bistro_demo/src/loading.rs`.
 | `raytraced_scene` | Under Solari: no mesh is left to convert for ray tracing | `SolariSceneProgress` |
 
 When all hold, 10 more frames must pass with every condition still met, no
-texture or mesh uploaded and no pipeline added. Shadow maps have no signal of
-their own: they are drawn every frame once their pipelines exist, so
+new texture, mesh or material uploaded (one that changes and is prepared
+again, such as a lamp material at dusk, does not count) and no pipeline
+added. Shadow maps have no signal of their own: they are drawn every frame once their pipelines exist, so
 "pipelines compiled, then 10 frames" covers them. The overlay then fades out
 (0.4 s) and one line is logged, of this form (the times are made up, not
 measured):

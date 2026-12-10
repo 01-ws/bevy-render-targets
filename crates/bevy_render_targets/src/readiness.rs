@@ -30,11 +30,13 @@
 //! frame with [`RenderReadiness::set`] (before [`ReadinessSystems`], in `Last`).
 //!
 //! The scene is ready when every condition holds for
-//! [`RenderReadinessPlugin::stable_frames`] frames in a row with nothing new
-//! uploaded and no pipeline added meanwhile. Shadow maps have no condition of
-//! their own: they are drawn every frame once their pipelines exist, so
-//! "pipelines compiled, then a few frames" covers them. If that has not
-//! happened after [`RenderReadinessPlugin::timeout`], the outcome is
+//! [`RenderReadinessPlugin::stable_frames`] frames in a row with no asset
+//! uploaded for the first time and no pipeline added meanwhile (an asset that
+//! changes and is prepared again, such as a material an app animates, does
+//! not count: it replaces its old version in the same frame). Shadow maps
+//! have no condition of their own: they are drawn every frame once their
+//! pipelines exist, so "pipelines compiled, then a few frames" covers them.
+//! If that has not happened after [`RenderReadinessPlugin::timeout`], the outcome is
 //! [`ReadinessOutcome::TimedOut`] with what was still pending: nothing waits
 //! forever. The outcome is final either way; it is logged in one line.
 
@@ -143,10 +145,7 @@ impl RenderReadinessAppExt for App {
             return self;
         };
         self.sub_app_mut(RenderApp)
-            .insert_resource(PendingUploads::<A> {
-                ids: HashSet::default(),
-                slot,
-            })
+            .insert_resource(PendingUploads::<A>(UploadTracker::new(slot)))
             .add_systems(
                 Render,
                 (
@@ -169,10 +168,7 @@ impl RenderReadinessAppExt for App {
             return self;
         };
         self.sub_app_mut(RenderApp)
-            .insert_resource(PendingErasedUploads::<A> {
-                ids: HashSet::default(),
-                slot,
-            })
+            .insert_resource(PendingErasedUploads::<A>(UploadTracker::new(slot)))
             .add_systems(
                 Render,
                 (
@@ -548,34 +544,84 @@ struct UploadSlot {
     name: &'static str,
     /// Extracted and not on the GPU yet.
     pending: usize,
-    /// Put on the GPU so far.
+    /// Assets put on the GPU for the first time so far. A changed asset that
+    /// is prepared again (a material whose emission the day cycle moves, a
+    /// font atlas that gained glyphs) is not counted: it replaces its old
+    /// version in the frame it is prepared, and nothing pops in.
     uploaded: u64,
 }
 
-#[derive(Resource)]
-struct PendingUploads<A: RenderAsset> {
-    ids: HashSet<AssetId<A::SourceAsset>>,
+/// The assets of one type that were extracted and are not on the GPU yet.
+struct UploadTracker<I> {
+    pending: HashSet<I>,
+    /// Every asset that has had a GPU version, to tell first uploads apart.
+    seen: HashSet<I>,
     slot: usize,
 }
 
-#[derive(Resource)]
-struct PendingErasedUploads<A: ErasedRenderAsset> {
-    ids: HashSet<AssetId<A::SourceAsset>>,
-    slot: usize,
+impl<I: Copy + Eq + std::hash::Hash> UploadTracker<I> {
+    fn new(slot: usize) -> Self {
+        Self {
+            pending: HashSet::default(),
+            seen: HashSet::default(),
+            slot,
+        }
+    }
+
+    /// Before `prepare_assets`: what was extracted or dropped this frame.
+    fn extracted(&mut self, extracted: impl Iterator<Item = I>, removed: impl Iterator<Item = I>) {
+        self.pending.extend(extracted);
+        for id in removed {
+            self.pending.remove(&id);
+            self.seen.remove(&id);
+        }
+    }
+
+    /// After `prepare_assets`: drops what has its GPU version now, and
+    /// returns how many of those were first uploads.
+    fn prepared(&mut self, on_gpu: impl Fn(I) -> bool) -> u64 {
+        let mut first = 0;
+        let seen = &mut self.seen;
+        self.pending.retain(|id| {
+            if !on_gpu(*id) {
+                return true;
+            }
+            if seen.insert(*id) {
+                first += 1;
+            }
+            false
+        });
+        first
+    }
+
+    fn report(&self, side: &RenderSide, first: u64) {
+        let mut uploads = side
+            .0
+            .uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = uploads.get_mut(self.slot) {
+            slot.pending = self.pending.len();
+            slot.uploaded += first;
+        }
+    }
 }
+
+#[derive(Resource)]
+struct PendingUploads<A: RenderAsset>(UploadTracker<AssetId<A::SourceAsset>>);
+
+#[derive(Resource)]
+struct PendingErasedUploads<A: ErasedRenderAsset>(UploadTracker<AssetId<A::SourceAsset>>);
 
 fn note_extracted<A: RenderAsset>(
     extracted: Option<Res<ExtractedAssets<A>>>,
     mut pending: ResMut<PendingUploads<A>>,
 ) {
-    let Some(extracted) = extracted else {
-        return;
-    };
-    pending
-        .ids
-        .extend(extracted.extracted.iter().map(|(id, _)| *id));
-    for id in &extracted.removed {
-        pending.ids.remove(id);
+    if let Some(extracted) = extracted {
+        pending.0.extracted(
+            extracted.extracted.iter().map(|(id, _)| *id),
+            extracted.removed.iter().copied(),
+        );
     }
 }
 
@@ -584,26 +630,21 @@ fn note_prepared<A: RenderAsset>(
     mut pending: ResMut<PendingUploads<A>>,
     side: Res<RenderSide>,
 ) {
-    let Some(assets) = assets else {
-        return;
-    };
-    let before = pending.ids.len();
-    pending.ids.retain(|id| assets.get(*id).is_none());
-    report_uploads(&side, pending.slot, pending.ids.len(), before);
+    if let Some(assets) = assets {
+        let first = pending.0.prepared(|id| assets.get(id).is_some());
+        pending.0.report(&side, first);
+    }
 }
 
 fn note_erased_extracted<A: ErasedRenderAsset>(
     extracted: Option<Res<ErasedExtractedAssets<A>>>,
     mut pending: ResMut<PendingErasedUploads<A>>,
 ) {
-    let Some(extracted) = extracted else {
-        return;
-    };
-    pending
-        .ids
-        .extend(extracted.extracted.iter().map(|(id, _)| *id));
-    for id in &extracted.removed {
-        pending.ids.remove(id);
+    if let Some(extracted) = extracted {
+        pending.0.extracted(
+            extracted.extracted.iter().map(|(id, _)| *id),
+            extracted.removed.iter().copied(),
+        );
     }
 }
 
@@ -612,23 +653,9 @@ fn note_erased_prepared<A: ErasedRenderAsset>(
     mut pending: ResMut<PendingErasedUploads<A>>,
     side: Res<RenderSide>,
 ) {
-    let Some(assets) = assets else {
-        return;
-    };
-    let before = pending.ids.len();
-    pending.ids.retain(|id| assets.get(*id).is_none());
-    report_uploads(&side, pending.slot, pending.ids.len(), before);
-}
-
-fn report_uploads(side: &RenderSide, slot: usize, pending: usize, before: usize) {
-    let mut uploads = side
-        .0
-        .uploads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(slot) = uploads.get_mut(slot) {
-        slot.pending = pending;
-        slot.uploaded += before.saturating_sub(pending) as u64;
+    if let Some(assets) = assets {
+        let first = pending.0.prepared(|id| assets.get(id).is_some());
+        pending.0.report(&side, first);
     }
 }
 
@@ -858,6 +885,26 @@ mod tests {
         assert!(readiness.condition(ASSETS).unwrap().met);
         readiness.advance(FRAME);
         assert!(readiness.ready());
+    }
+
+    #[test]
+    fn uploads_are_pending_until_on_the_gpu_and_only_first_ones_count() {
+        let mut tracker = UploadTracker::<u32>::new(0);
+        tracker.extracted([1, 2, 3].into_iter(), std::iter::empty());
+        // 3 is deferred to a later frame.
+        assert_eq!(tracker.prepared(|id| id != 3), 2);
+        assert_eq!(tracker.pending.len(), 1);
+        assert_eq!(tracker.prepared(|_| true), 1);
+        assert!(tracker.pending.is_empty());
+        // 1 changed and is prepared again: pending, but not a first upload.
+        tracker.extracted([1].into_iter(), std::iter::empty());
+        assert_eq!(tracker.prepared(|id| id != 1), 0);
+        assert_eq!(tracker.pending.len(), 1);
+        assert_eq!(tracker.prepared(|_| true), 0);
+        // 2 dropped and loaded again is a new upload.
+        tracker.extracted(std::iter::empty(), [2].into_iter());
+        tracker.extracted([2].into_iter(), std::iter::empty());
+        assert_eq!(tracker.prepared(|_| true), 1);
     }
 
     #[test]
