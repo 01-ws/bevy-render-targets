@@ -664,17 +664,22 @@ pub(crate) fn apply_staged(
     if !(mode.immediate || staged.apply_requested) {
         return;
     }
-    staged.apply_requested = false;
     if !mode.immediate {
-        // One display change on trial at a time.
+        // One display change on trial at a time. A request made while the
+        // confirmation is open waits for it: the press (or a safe-mode
+        // Restore) is not lost.
         if confirm.0.is_some() {
             return;
         }
         if let Some(refusal) = &check.refusal {
             warn!("settings: not applied, {refusal}");
+            // The set cannot run while it is refused: drop the request so
+            // the warning is not repeated every frame.
+            staged.apply_requested = false;
             return;
         }
     }
+    staged.apply_requested = false;
     let Some(running) = world.running() else {
         return;
     };
