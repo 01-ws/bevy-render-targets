@@ -202,10 +202,13 @@ Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
    `BISTRO_LIGHTING=solari` the line under Lighting reads `Solari: not
    available. needs a GPU with at least 5.0 GB ...`, and the demo runs
    rasterised.
-3. `BISTRO_MENU_FUZZ=30,1,Lighting|Denoiser|Restir` (group h, which quit
-   before): no `OutOfMemory`, no invalid bind group, the run ends normally.
+3. `BISTRO_MENU_FUZZ=30,1,Lighting|Denoiser|Restir,immediate` (group h, which
+   quit before; `immediate` makes each press at once, as the menu did before
+   staging, docs/bistro.md "Applying settings"): no `OutOfMemory`, no invalid
+   bind group, the run ends normally. Without `immediate` the presses are
+   staged and applied together every few presses.
 4. Step the Anti-aliasing row through every upscaler and the quality row
-   through every quality (or `BISTRO_MENU_FUZZ=30,1,Upscaler|UpscalerQuality`,
+   through every quality (or `BISTRO_MENU_FUZZ=30,1,Upscaler|UpscalerQuality,immediate`,
    group a, 90 s). As memory fills, expect `INFO GPU memory: XeSS not
    offered: ...` and the like, the rows lose those entries, the menu line
    lists them in orange; no `XESS_RESULT_ERROR_UNKNOWN`, no `OutOfMemory`.

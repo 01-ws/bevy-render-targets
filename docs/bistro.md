@@ -57,17 +57,18 @@ cargo run -p bistro_demo --release --no-default-features
 
 | Input | Action |
 | --- | --- |
-| `O` | Cycle AO: CORTAO -> VBAO -> CACAO -> HBAO -> Off |
-| `U` | Cycle upscaler: Off -> FSR 1 -> FSR 3.1 -> FSR 4 -> DLSS -> XeSS -> MetalFX |
-| `Y` | Cycle upscaler quality |
-| `F` | Toggle frame generation |
+| `O` | Cycle AO: CORTAO -> VBAO -> CACAO -> HBAO -> Off (staged: see "Applying settings") |
+| `U` | Cycle upscaler: Off -> FSR 1 -> FSR 3.1 -> FSR 4 -> DLSS -> XeSS -> MetalFX (staged) |
+| `Y` | Cycle upscaler quality (staged) |
+| `F` | Toggle frame generation (staged) |
+| `Enter` | Apply the staged changes (the **Apply** button) |
 | `1` / `2` / `3` | Static cameras Bookshop / Courtyard / Le Paris Club |
 | `N` | Swap day and night: the sky moves 12 hours on over 4 seconds (the Level menu's **Go to night / Go to day** button does the same) |
-| `L` | Switch the lighting: Raster <-> Solari (raytraced; only where it can run, see Solari below) |
+| `L` | Switch the lighting: Raster <-> Solari (raytraced; only where it can run, see Solari below; staged) |
 | `H` | Hide/show the menu bar |
 | `F1` | Hide/show the performance overlay (the Debug menu's **Performance overlay** row) |
 | `F12` | Save a screenshot (see Benchmark mode for where) |
-| `Alt+Enter` | Toggle borderless fullscreen / windowed |
+| `Alt+Enter` | Toggle borderless fullscreen / windowed (staged; kept once confirmed) |
 | `Alt+F` | Cycle Static -> Walk -> Fly -> Walk; from a static camera the first press enters Walk |
 | `Esc` | Pause menu: Resume, Run benchmark or Quit to desktop. Releases the mouse; Resume returns to the previous camera mode |
 | Mouse + WASD/QE | Free camera (hold right mouse to grab the cursor) |
@@ -155,6 +156,93 @@ a 90 limit with vsync on, 90.0; a 60 limit with vsync off, 60.0, frames 16.3 to
 17.1 ms apart. The limiter waits out each frame's share of a second on the main
 thread, sleeping and then spinning the last 1.5 ms. A benchmark runs without
 vsync and without the limit, and puts both back after.
+
+### Applying settings
+
+Changes that rebuild GPU resources are **staged** and made together with one
+**Apply**, as shipped games do. Before 2026-12-10 each press made its change at
+once; a player browsing the menu flipped an upscaler, its quality, Solari, its
+denoiser and frame generation in quick succession, each rebuilding GPU
+resources, and one such session hung the GPU (a driver TDR) and lost the
+desktop.
+
+| Rows | How they change | Why |
+| --- | --- | --- |
+| Anti-aliasing, Upscaler quality, Frame generation | Staged | The upscaler's SDK context (DLSS, XeSS, FSR: hundreds of MB at 4K), the render size and every target at it, optical flow and the presenter's frames |
+| Ambient occlusion, AO resolution (CACAO, HBAO, CORTAO) | Staged | The technique's targets and pipelines; the resolution is the targets' size |
+| Lighting, Denoiser, ReSTIR | Staged | Solari's scene and working set (1 to 2 GB), the denoiser's targets, ReSTIR's reservoirs |
+| Reflection resolution (slider) | Staged | Reallocates the street cubemap (up to 200 MB with its filtered copy) |
+| Window, VSync | Staged, then confirmed | The output size and the swapchain; a new present mode makes the swapchain again |
+| AO quality rows | At once | Sample counts in a uniform: nothing is reallocated |
+| Sun shadows, Shadow quality, Contact shadows | At once | Bevy resizes a shadow map of at most 48 MB in place; the rest are flags |
+| Lamp light range, Cloud quality, Translucency, Lamps, Clouds, Cloud shade, Day cycle, Auto exposure, the camera rows, FPS limit | At once | Uniforms, lights and flags; the FPS limit is the CPU waiting |
+| Debug: overlays, Bloom, Glass transmission, Street reflections, CORTAO buffer | At once | Small targets at the render size; street reflections keeps its cubemap and only stops the probes reading it |
+| Every other slider | At once | Uniforms |
+
+The keys follow the same rule: `U`, `Y`, `F`, `L`, `O` and `Alt+Enter` stage.
+
+- A staged row shows both values in orange: `TAA -> FSR 3.1`. The arrows,
+  and a key pressed again, step on from the staged value, and the rows show
+  what will run (a staged FSR 3.1 offers Frame generation; a staged Solari
+  hides the AO rows). Stepping back to the running value unstages it.
+- While anything is staged a panel at the bottom of the screen lists it
+  (`Anti-aliasing: TAA -> FSR 3.1`) with **Apply (Enter)** and **Revert**.
+- The GPU memory gate prices the **whole staged set at once**
+  (`GpuMemoryGate::price`), the same walk it makes the frame after: Solari
+  and frame generation that each fit alone but not together are refused, and
+  a window going fullscreen first takes what the view grows by. Where the set
+  does not fit, the panel says why in orange ("Does not fit in GPU memory:
+  Solari: needs about 1.6 GB of GPU memory; 0.4 GB free") and Apply stays off.
+- Apply makes every staged change in one frame, in a safe order: what
+  switches something off or makes it smaller first (frame generation before
+  its upscaler, the denoiser before Solari, a window going back to windowed),
+  then what switches on (Solari before its denoiser, the upscaler before its
+  quality and frame generation), then a window going fullscreen, then vsync.
+- A display change (Window, VSync) is **kept only once confirmed**: after
+  Apply, "Keep these display settings? Reverting in 15 s" with **Keep** and
+  **Revert**. No answer puts the display back as it was. Apply is off while
+  the question is open.
+
+Capture plans and benchmarks set what they need directly on the camera and
+the resources: none of this is in their way, and their changes are made at
+once. `BISTRO_MENU_FUZZ` (below) uses the staged flow by default.
+
+**The settings file.** Applied settings (not staged ones, and a display change
+only once kept) are saved half a second after the last change, and on a clean
+exit, to `settings.toml` in the platform's config directory:
+
+| Platform | File |
+| --- | --- |
+| Windows | `%APPDATA%\Bistro\settings.toml` |
+| macOS | `~/Library/Application Support/Bistro/settings.toml` |
+| Linux and others | `$XDG_CONFIG_HOME/bistro/settings.toml`, else `~/.config/bistro/settings.toml` |
+
+`BISTRO_SETTINGS_FILE=<path>` uses another file; `BISTRO_SETTINGS_FILE=off`
+none. The file is TOML with a `version` (1); `[graphics]` holds the Graphics
+menu's rows and the reflection resolution, `[display]` the window, vsync and
+FPS limit, `[level]` lamps, clouds, cloud shade and auto exposure, `[debug]`
+the performance overlay. The other sliders tune the scene and are not kept.
+An entry this build does not know, or a value it cannot read, is ignored with
+a warning in the log, and the rest is used. At start the command line and the
+`BISTRO_*` variables win over the file, and the file over the defaults; an
+entry a variable sets for the run is not written back (the file keeps its own
+value). **Capture plans, scripted benchmarks, `--benchmark`,
+`BISTRO_MENU_FUZZ` and `BISTRO_DETERMINISTIC` neither read nor write the
+file** and never start in safe mode: they set what they need themselves.
+Nothing is written while Esc > Run benchmark runs either.
+
+**Safe mode.** A marker, `session.running` beside the settings file, is
+written as the demo starts and removed on a clean exit (Quit, closing the
+window). If it is there at the next start, the last run crashed, hung or was
+killed: that run starts with safe settings (raster lighting, TAA, no frame
+generation, CORTAO, a window at the size asked for) instead of the file, and
+a line under the menu bar says "The last session did not end cleanly; started
+with safe settings. Your saved settings are kept: **Restore**". Restore puts
+the light settings back at once and stages the heavy ones and applies them
+(priced like any Apply; a display change is confirmed). The file is not
+written until Restore or an Apply. A `BISTRO_*` variable still wins in safe
+mode. `BISTRO_NO_SAFE_MODE=1` skips the check and the marker, for automation
+that wants neither.
 
 The **performance overlay (top left)** replaces the original Bistro help
 overlay. It shows smoothed FPS, frame time in milliseconds, and an 88-frame
@@ -545,6 +633,9 @@ interface):
 | `BISTRO_PRESENT=immediate` / `mailbox` / `relaxed` | Present mode (default strict vsync; see above) |
 | `BISTRO_PLAN=plan.toml` | Run a capture plan in this launch: set cameras, upscalers, qualities, AO, lighting and denoisers live, let each settle, measure frames, save a screenshot and a JSON line per capture, exit. `BISTRO_PLAN_OUT=file.jsonl` moves the output (default next to the plan). See [`capture-plan.md`](capture-plan.md) |
 | `BISTRO_DETERMINISTIC=1` | Determinism mode, for screenshots that compare between runs and machines: day clock and tour stopped, clouds frozen, auto exposure off unless `BISTRO_AUTO_EXPOSURE=1`, camera static (a plan's `deterministic = true` does the same; see [`capture-plan.md`](capture-plan.md)) |
+| `BISTRO_MENU_FUZZ=<frames>[,<seed>][,<Row>\|<Row>...][,immediate]` | Development aid: presses a random arrow of the settings menu every `<frames>` frames once the scene is ready (as a click does), and logs each press; rows named as logged (`Upscaler\|Lighting`) limit it to those. By default it uses the menu as a player does: heavy presses are staged and it presses Apply every 1 to 4 presses (Revert when the set does not fit), and answers a display confirmation with Keep or Revert. `immediate` makes every change at once, without Apply or confirmation, to stress the renderer with one rebuild per press (e.g. `BISTRO_MENU_FUZZ=30,1,Upscaler\|UpscalerQuality,immediate`). A fuzz run neither reads nor writes the settings file |
+| `BISTRO_SETTINGS_FILE=<path>` / `off` | Use another settings file, or none (see "Applying settings") |
+| `BISTRO_NO_SAFE_MODE=1` | Never start in safe mode, and write no session marker (automation) |
 | `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` | Place the start camera exactly (scripted captures). The performance HUD shows both for the current view (`POS`, `LOOK`), with its yaw and pitch and the sun's azimuth and elevation (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`), so a screenshot with the HUD is enough to stand in the same place under the same sun |
 
 ### The player's benchmark
@@ -553,6 +644,11 @@ interface):
 
 - Flies one loop of the camera tour (below) after a 5 s warm-up, with the
   settings as they are. A line at the top counts down; Esc cancels.
+- `--benchmark` (and the launcher's button) starts from the defaults and the
+  `BISTRO_*` variables, not the settings file, so that its number does not
+  depend on what was last chosen in the menus; nothing is saved in that run.
+  Esc > Run benchmark measures what is applied at the time, and nothing is
+  saved while it runs.
 - Vsync is off while it runs and comes back after (the JSON line's
   `present` field says what was used). With vsync the number depends on the
   display: a late frame waits for the next refresh. Before 2026-12-07 the
