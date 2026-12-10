@@ -57,6 +57,7 @@ use crate::capture_plan::{self, Action, Capture, ExposureMode, Plan, Set, Settle
 use crate::clouds::Clouds;
 use crate::display::{DebugView, Presentation};
 use crate::settings::{CAMERA_NAMES, SettingsRoot, ShownCamera, go_to_camera, select_denoiser};
+use crate::solari_reference::ReferenceAccumulation;
 use crate::tour::Tour;
 use crate::{
     CameraMode, DayNight, DisplayState, ExposureHold, MainView, MeteringExposure, PerfKnobs,
@@ -108,6 +109,14 @@ impl Plugin for CapturePlugin {
             guard_the_plan(app);
         }
     }
+}
+
+/// The plan being run asks for the path-traced Solari reference
+/// (`reference = "pathtraced"`): `main` adds its plugin.
+pub(crate) fn plan_wants_reference(app: &App) -> bool {
+    app.world()
+        .get_resource::<PlanRun>()
+        .is_some_and(|run| run.plan.reference.is_some())
 }
 
 /// A plan stops with exit code 3 and a message on whatever goes wrong, and
@@ -342,6 +351,8 @@ enum RunPhase {
         frames: u32,
         started: Instant,
         stability: Stability,
+        /// The reference's samples last logged (a power of two).
+        logged: u32,
     },
     Measuring {
         capture: Capture,
@@ -434,6 +445,7 @@ struct Readings<'w> {
     adapter: Option<Res<'w, RenderAdapterInfo>>,
     probe: Option<Res<'w, street_probe::Capture>>,
     clouds: Res<'w, Clouds>,
+    reference: Option<Res<'w, ReferenceAccumulation>>,
 }
 
 fn run_plan(
@@ -492,6 +504,13 @@ fn step(
             if since.is_none() {
                 start(run, controls);
                 run.base_ev100 = camera_ev100(controls);
+                // A reference plan holds the demo in Solari's state from the
+                // start, its scene staged during the warm-up.
+                if run.plan.reference.is_some() {
+                    let state = capture_plan::reference_state();
+                    apply(&state, false, controls)?;
+                    run.requested.merge(&state);
+                }
             }
             let since = since.unwrap_or(now);
             if !window_set
@@ -538,6 +557,22 @@ fn step(
         }
         RunPhase::Warming { until } if now < until => RunPhase::Warming { until },
         RunPhase::Warming { .. } | RunPhase::Next => {
+            if run.plan.reference.is_some()
+                && !controls
+                    .capabilities
+                    .supports_lighting(LightingTechnique::Solari)
+            {
+                return Err(format!(
+                    "the path-traced reference needs Solari, which cannot run here: {}",
+                    controls
+                        .lighting_reasons
+                        .reason(LightingTechnique::Solari)
+                        .unwrap_or("not supported")
+                ));
+            }
+            if run.plan.reference.is_some() && readings.reference.is_none() {
+                return Err("the path-traced reference is not in this build".into());
+            }
             // Sets take effect at once; run on to the next wait.
             loop {
                 let Some(action) = run.plan.actions.get(run.next).cloned() else {
@@ -560,6 +595,7 @@ fn step(
                             frames: 0,
                             started: now,
                             stability: Stability::default(),
+                            logged: 0,
                         };
                     }
                     Action::Capture(capture) => {
@@ -589,6 +625,7 @@ fn step(
             frames,
             started,
             mut stability,
+            mut logged,
         } => {
             let frames = frames + 1;
             let waited = (now - started).as_secs_f32();
@@ -599,7 +636,35 @@ fn step(
             let still = !settle.until_stable || stability.still();
             let enough = frames >= settle.frames && waited >= settle.seconds;
             let timed_out = waited >= settle.max_seconds;
-            if enough && ((reflections && still) || timed_out) {
+            // A path-traced reference: its average has the samples asked for,
+            // or `reference_max_seconds` is up.
+            let reference = settle.samples.map(|wanted| {
+                let traced = reference_now(readings, now);
+                if traced.samples >= 64 && traced.samples.ilog2() > logged {
+                    logged = traced.samples.ilog2();
+                    info!(
+                        "plan: reference at {} samples per pixel in {:.1} s",
+                        traced.samples, traced.seconds
+                    );
+                }
+                let cap = run.plan.reference.map_or(0.0, |plan| plan.max_seconds);
+                ReferenceSettled {
+                    wanted,
+                    reached: traced.samples >= wanted,
+                    timed_out: waited >= cap,
+                    traced,
+                }
+            });
+            let traced = reference
+                .as_ref()
+                .is_none_or(|reference| reference.reached || reference.timed_out);
+            if enough && ((reflections && still) || timed_out) && traced {
+                if let Some(reference) = reference.as_ref().filter(|r| !r.reached) {
+                    warn!(
+                        "plan: the reference had {} of {} samples per pixel after {:.0} s",
+                        reference.traced.samples, reference.wanted, waited
+                    );
+                }
                 if !reflections {
                     warn!(
                         "plan: the street's reflections were still being taken after {:.0} s",
@@ -632,6 +697,7 @@ fn step(
                     until_stable: settle.until_stable,
                     still,
                     stability,
+                    reference,
                 });
                 run.next += 1;
                 RunPhase::Next
@@ -641,6 +707,7 @@ fn step(
                     frames,
                     started,
                     stability,
+                    logged,
                 }
             }
         }
@@ -1227,6 +1294,19 @@ fn capture_line(
     };
     extra.push(("exposure_mode", mode.into()));
     extra.push(("exposure_plan", run.plan.exposure.name().into()));
+    // The path tracer's average as the screenshot is asked for (the frame it
+    // reads back has a sample or two more).
+    if run.plan.reference.is_some() {
+        let traced = reference_now(readings, Instant::now());
+        extra.push(("reference", "pathtraced".into()));
+        extra.push(("reference_samples", traced.samples.into()));
+        extra.push(("reference_seconds", round3(traced.seconds).into()));
+        extra.push(("reference_resets", traced.resets.into()));
+        if let Some(settled) = run.settled.as_ref().and_then(|settled| settled.reference) {
+            extra.push(("reference_samples_wanted", settled.wanted.into()));
+            extra.push(("reference_converged", settled.reached.into()));
+        }
+    }
     if let Some(output) = run.plan.output {
         let size = window_size(window);
         extra.push(("output_mismatch", (size != Some(output)).into()));
@@ -1313,12 +1393,47 @@ pub(crate) struct Settled {
     /// The picture stopped changing (or was not watched).
     still: bool,
     stability: Stability,
+    /// The path-traced reference's average, in a reference plan.
+    reference: Option<ReferenceSettled>,
+}
+
+/// The path-traced reference's average now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TracedNow {
+    /// Samples per pixel in it.
+    samples: u32,
+    /// Seconds since it started (the last camera cut or other change).
+    seconds: f32,
+    /// Averages started so far in the run.
+    resets: u32,
+}
+
+fn reference_now(readings: &Readings, now: Instant) -> TracedNow {
+    readings
+        .reference
+        .as_deref()
+        .map_or(TracedNow::default(), |reference| TracedNow {
+            samples: reference.samples(),
+            seconds: reference.seconds(now),
+            resets: reference.resets,
+        })
+}
+
+/// What a reference settle waited for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReferenceSettled {
+    /// Samples per pixel asked for.
+    wanted: u32,
+    reached: bool,
+    /// `reference_max_seconds` was up.
+    timed_out: bool,
+    traced: TracedNow,
 }
 
 impl Settled {
     /// Everything waited for came: no `max_seconds` cut it short.
     fn converged(&self) -> bool {
-        self.reflections && self.still
+        self.reflections && self.still && self.reference.is_none_or(|r| r.reached)
     }
 
     fn to_json(&self) -> Value {
@@ -1338,6 +1453,15 @@ impl Settled {
                     .map(|change| round3(*change)).collect::<Vec<_>>(),
                 "luma_first": stability.first_mean.map(round3),
                 "luma_last": stability.last_mean.map(round3),
+            });
+        }
+        if let Some(reference) = &self.reference {
+            settled["reference"] = json!({
+                "samples_wanted": reference.wanted,
+                "samples": reference.traced.samples,
+                "seconds": round3(reference.traced.seconds),
+                "reached": reference.reached,
+                "timed_out": reference.timed_out,
             });
         }
         settled
@@ -2009,6 +2133,125 @@ mod tests {
         // Back at camera 2: what was metered there.
         assert_eq!(ev(&lines[3]), 11.5);
         assert_eq!(lines[3]["metering"]["cached"], true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_reference_plan_meters_in_raster_and_captures_converged_averages() {
+        use crate::solari_reference::{Fingerprint, Traced, TracedShared};
+        let folder = test_folder("reference");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            deterministic = true
+            exposure = "metered"
+            reference = "pathtraced"
+            reference_samples = 20
+            [defaults]
+            settle_frames = 1
+            settle_seconds = 0
+            capture_frames = 2
+            [[step]]
+            matrix = { camera = [0, 2], name = "pathtraced-cam{camera}" }
+            [[step]]
+            settle = { samples = 40 }
+            [[step]]
+            capture = { name = "pathtraced-cam2-n40" }
+            "#,
+            &folder,
+        );
+        let shared = TracedShared::default();
+        app.insert_resource(RendererCapabilities {
+            lighting_solari: true,
+            ..default()
+        })
+        .insert_resource(ReferenceAccumulation::new(shared.clone()));
+
+        // Stand in for the GPU: auto exposure reaches +1 stop while it
+        // meters; the path tracer draws under Solari, not while metering, and
+        // adds a sample a frame to the average it was told.
+        let mut traced_while_metering = false;
+        let started = std::time::Instant::now();
+        let exit = loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                break exit;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the plan did not finish"
+            );
+            let world = app.world_mut();
+            let (camera, features, transform, exposure, metering) = world
+                .query_filtered::<(
+                    Entity,
+                    &RenderFeatures,
+                    &Transform,
+                    &Exposure,
+                    Has<MeteringExposure>,
+                ), MainView>()
+                .single(world)
+                .unwrap();
+            let drawing = features.lighting == LightingTechnique::Solari && !metering;
+            let fingerprint = drawing.then(|| Fingerprint {
+                world_from_view: transform.to_matrix(),
+                clip_from_view: Mat4::IDENTITY,
+                viewport: UVec2::ONE,
+                ev100: exposure.ev100,
+                lights: Vec::new(),
+                environment: None,
+            });
+            if metering {
+                world.resource::<AutoExposureReadings>().insert(camera, 1.0);
+            }
+            let mut accumulation = world.resource_mut::<ReferenceAccumulation>();
+            accumulation.observe(std::time::Instant::now(), fingerprint, false);
+            if let Some(epoch) = accumulation.epoch() {
+                traced_while_metering |= metering;
+                let mut traced = shared.0.lock().unwrap();
+                if traced.epoch != epoch {
+                    *traced = Traced { epoch, samples: 0 };
+                }
+                traced.samples += 1;
+            }
+        };
+        assert_eq!(exit, AppExit::Success);
+        assert!(!traced_while_metering);
+
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        for line in &lines {
+            assert_eq!(line["reference"], "pathtraced");
+            assert_eq!(line["requested"]["lighting"], "solari");
+            assert_eq!(line["requested"]["upscaler"], "off");
+            assert_eq!(line["requested"]["solari_denoiser"], "none");
+            assert_eq!(line["converged"], true);
+            assert_eq!(line["reference_converged"], true);
+            // Metered in raster from 13.5, +1 stop: the same EV100 a Solari
+            // plan metering the same camera freezes.
+            assert_eq!(line["exposure_ev100"], 12.5);
+            assert_eq!(line["exposure_mode"], "metered");
+        }
+        assert_eq!(lines[0]["camera"], 0);
+        assert_eq!(lines[0]["settled"]["reference"]["samples_wanted"], 20);
+        assert!(lines[0]["reference_samples"].as_u64().unwrap() >= 20);
+        assert!(lines[0]["metering"]["converged"].as_bool().unwrap());
+        assert_eq!(lines[1]["camera"], 2);
+        // The cut to camera 2 (and its metering) started a new average.
+        assert!(lines[1]["reference_resets"].as_u64() > lines[0]["reference_resets"].as_u64());
+        // More samples at the same camera: the same average, grown.
+        assert_eq!(lines[2]["step"], "pathtraced-cam2-n40");
+        assert_eq!(lines[2]["reference_samples_wanted"], 40);
+        assert!(lines[2]["reference_samples"].as_u64().unwrap() >= 40);
+        assert_eq!(lines[2]["reference_resets"], lines[1]["reference_resets"]);
+        assert!(
+            lines[2]["reference_seconds"].as_f64().unwrap()
+                >= lines[1]["reference_seconds"].as_f64().unwrap()
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

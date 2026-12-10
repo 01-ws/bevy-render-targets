@@ -55,6 +55,10 @@ struct PlanFile {
     #[serde(default)]
     exposure: ExposureMode,
     metering: Option<MeteringFile>,
+    /// `"pathtraced"`: the path-traced Solari reference draws every capture.
+    reference: Option<ReferenceKind>,
+    reference_samples: Option<u32>,
+    reference_max_seconds: Option<f32>,
     #[serde(default)]
     defaults: Defaults,
     #[serde(default, rename = "step")]
@@ -126,6 +130,8 @@ struct SettleFile {
     max_seconds: Option<f32>,
     until_stable: Option<bool>,
     stable_threshold: Option<f32>,
+    /// Samples per pixel the path-traced reference waits for.
+    samples: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,6 +242,9 @@ pub(crate) struct Settle {
     /// The mean change of the picture's block luma between two samples
     /// (0.25 s apart) under which it counts as still, in 8-bit levels.
     pub stable_threshold: f32,
+    /// In a plan with a path-traced reference: the samples per pixel its
+    /// average must have (see [`Reference`]).
+    pub samples: Option<u32>,
 }
 
 /// A quarter of a luma level per sample: the picture stops being sampled as
@@ -273,6 +282,28 @@ struct MeteringFile {
     max_seconds: Option<f32>,
     speed: Option<f32>,
 }
+
+/// What a plan's `reference` draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ReferenceKind {
+    /// `bevy_solari`'s path tracer, under Solari's lighting inputs (see
+    /// `solari_reference.rs`).
+    Pathtraced,
+}
+
+/// A plan of path-traced reference captures: every settle waits for the
+/// average to have `samples` samples per pixel, for at most `max_seconds`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Reference {
+    pub samples: u32,
+    pub max_seconds: f32,
+}
+
+/// Samples per pixel a reference settle waits for, unless the plan says.
+pub(crate) const DEFAULT_REFERENCE_SAMPLES: u32 = 4096;
+/// The longest a reference settle waits for them.
+pub(crate) const DEFAULT_REFERENCE_MAX_SECONDS: f32 = 3600.0;
 
 /// How `exposure = "metered"` meters a camera.
 #[derive(Debug, Clone, PartialEq)]
@@ -373,6 +404,8 @@ pub(crate) struct Plan {
     /// How the camera is exposed: see [`ExposureMode`].
     pub exposure: ExposureMode,
     pub metering: Metering,
+    /// `reference = "pathtraced"`: the path tracer draws every capture.
+    pub reference: Option<Reference>,
     /// Seconds after the scene is in before the first step.
     pub warmup_seconds: f32,
     /// The JSON lines.
@@ -430,6 +463,38 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
     if !(warmup_seconds.is_finite() && warmup_seconds >= 0.0) {
         errors.push("warmup_seconds must be 0 or more".into());
     }
+    let reference = match file.reference {
+        Some(ReferenceKind::Pathtraced) => {
+            let reference = Reference {
+                samples: file.reference_samples.unwrap_or(DEFAULT_REFERENCE_SAMPLES),
+                max_seconds: file
+                    .reference_max_seconds
+                    .unwrap_or(DEFAULT_REFERENCE_MAX_SECONDS),
+            };
+            if reference.samples == 0 {
+                errors.push("reference_samples must be at least 1".into());
+            }
+            if !(reference.max_seconds.is_finite() && reference.max_seconds > 0.0) {
+                errors.push("reference_max_seconds must be more than 0".into());
+            }
+            if !file.deterministic {
+                errors.push(
+                    "reference = \"pathtraced\" needs deterministic = true: whatever moves starts the average again"
+                        .into(),
+                );
+            }
+            Some(reference)
+        }
+        None => {
+            if file.reference_samples.is_some() || file.reference_max_seconds.is_some() {
+                errors.push(
+                    "reference_samples and reference_max_seconds go with reference = \"pathtraced\""
+                        .into(),
+                );
+            }
+            None
+        }
+    };
 
     let mut actions = Vec::new();
     for (index, step) in file.steps.iter().enumerate() {
@@ -458,7 +523,7 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
                 Err(error) => errors.push(format!("{at}: {error}")),
             }
         } else if let Some(settle) = &step.settle {
-            match settle_from(settle, &defaults) {
+            match settle_from(settle, &defaults, reference.as_ref()) {
                 Ok(settle) => actions.push(Action::Settle(settle)),
                 Err(error) => errors.push(format!("{at}: {error}")),
             }
@@ -471,10 +536,35 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
                 })),
             }
         } else if let Some(matrix) = &step.matrix {
-            match expand_matrix(matrix, &defaults) {
+            match expand_matrix(matrix, &defaults, reference.as_ref()) {
                 Ok(expanded) => actions.extend(expanded),
                 Err(error) => errors.push(format!("{at}: {error}")),
             }
+        }
+    }
+
+    // The path tracer draws every capture: what would change how is not a
+    // step's to set.
+    if reference.is_some() {
+        let mut refused = Vec::new();
+        for action in &actions {
+            if let Action::Set(set) = action {
+                for key in reference_refuses(set) {
+                    if !refused.contains(&key) {
+                        refused.push(key);
+                    }
+                }
+            }
+        }
+        if !refused.is_empty() {
+            errors.push(format!(
+                "reference = \"pathtraced\": the path tracer draws every capture, so a step cannot set {} (it sets camera, time_hours, present, auto_exposure = false)",
+                refused
+                    .iter()
+                    .map(|key| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
 
@@ -556,6 +646,7 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
         strict: file.strict,
         exposure: file.exposure,
         metering,
+        reference,
         warmup_seconds,
         out,
         screenshots,
@@ -575,17 +666,29 @@ fn check_settle_values(at: &str, seconds: f32, max_seconds: f32, errors: &mut Ve
     }
 }
 
-fn settle_from(settle: &SettleFile, defaults: &Defaults) -> Result<Settle, String> {
+fn settle_from(
+    file: &SettleFile,
+    defaults: &Defaults,
+    reference: Option<&Reference>,
+) -> Result<Settle, String> {
     let settle = Settle {
-        frames: settle.frames.unwrap_or(defaults.settle_frames),
-        seconds: settle.seconds.unwrap_or(defaults.settle_seconds),
-        max_seconds: settle.max_seconds.unwrap_or(defaults.settle_max_seconds),
-        until_stable: settle.until_stable.unwrap_or(defaults.settle_until_stable),
-        stable_threshold: settle
+        frames: file.frames.unwrap_or(defaults.settle_frames),
+        seconds: file.seconds.unwrap_or(defaults.settle_seconds),
+        max_seconds: file.max_seconds.unwrap_or(defaults.settle_max_seconds),
+        until_stable: file.until_stable.unwrap_or(defaults.settle_until_stable),
+        stable_threshold: file
             .stable_threshold
             .unwrap_or(defaults.settle_stable_threshold),
+        samples: reference.map(|reference| file.samples.unwrap_or(reference.samples)),
     };
     let mut errors = Vec::new();
+    match (reference, file.samples) {
+        (None, Some(_)) => errors.push(
+            "settle samples: a plan with reference = \"pathtraced\" waits for samples".into(),
+        ),
+        (Some(_), Some(0)) => errors.push("settle samples must be at least 1".into()),
+        _ => {}
+    }
     check_settle_values("settle", settle.seconds, settle.max_seconds, &mut errors);
     if !(settle.stable_threshold.is_finite() && settle.stable_threshold > 0.0) {
         errors.push("settle stable_threshold must be more than 0".into());
@@ -686,7 +789,11 @@ fn on_off(value: bool) -> &'static str {
 /// `capture` each. The first list changes slowest: camera, lighting,
 /// denoiser, ReSTIR, AO, upscaler, quality, auto exposure, present mode,
 /// time of day.
-fn expand_matrix(matrix: &MatrixFile, defaults: &Defaults) -> Result<Vec<Action>, String> {
+fn expand_matrix(
+    matrix: &MatrixFile,
+    defaults: &Defaults,
+    reference: Option<&Reference>,
+) -> Result<Vec<Action>, String> {
     fn axis<T: Clone>(
         key: &'static str,
         values: &Option<Vec<T>>,
@@ -831,7 +938,7 @@ fn expand_matrix(matrix: &MatrixFile, defaults: &Defaults) -> Result<Vec<Action>
         .try_fold(1usize, |total, (_, values)| total.checked_mul(values.len()))
         .filter(|total| *total <= MAX_COMBINATIONS)
         .ok_or_else(|| format!("the matrix has more than {MAX_COMBINATIONS} combinations"))?;
-    let settle = settle_from(&matrix.settle.unwrap_or_default(), defaults)?;
+    let settle = settle_from(&matrix.settle.unwrap_or_default(), defaults, reference)?;
     let frames = matrix.capture_frames.unwrap_or(defaults.capture_frames);
     if frames == 0 {
         return Err("matrix capture_frames must be at least 1".into());
@@ -892,6 +999,34 @@ fn expand_matrix(matrix: &MatrixFile, defaults: &Defaults) -> Result<Vec<Action>
 
 fn default_set() -> Set {
     Set::default()
+}
+
+/// The state a path-traced reference plan holds the demo in: Solari's
+/// lighting inputs, no denoiser, no upscaler. The path tracer then replaces
+/// Solari's real-time pass (see `solari_reference.rs`).
+pub(crate) fn reference_state() -> Set {
+    Set {
+        lighting: Some(LightingTechnique::Solari),
+        solari_denoiser: Some(SolariDenoiser::None),
+        upscaler: Some(UpscalerTechnique::Off),
+        ..Set::default()
+    }
+}
+
+/// What a step of a reference plan may not set.
+fn reference_refuses(set: &Set) -> Vec<&'static str> {
+    [
+        (set.ao.is_some(), "ao"),
+        (set.upscaler.is_some(), "upscaler"),
+        (set.quality.is_some(), "quality"),
+        (set.lighting.is_some(), "lighting"),
+        (set.solari_denoiser.is_some(), "solari_denoiser"),
+        (set.solari_restir.is_some(), "solari_restir"),
+        (set.auto_exposure == Some(true), "auto_exposure = true"),
+    ]
+    .into_iter()
+    .filter_map(|(refused, key)| refused.then_some(key))
+    .collect()
 }
 
 /// A capture name is a file name on every OS.
@@ -1017,6 +1152,7 @@ mod tests {
                     max_seconds: 30.0,
                     until_stable: false,
                     stable_threshold: DEFAULT_STABLE_THRESHOLD,
+                    samples: None,
                 }),
                 Action::Capture(Capture {
                     name: "cam2-fsr31".into(),
@@ -1035,6 +1171,7 @@ mod tests {
                     max_seconds: 30.0,
                     until_stable: false,
                     stable_threshold: DEFAULT_STABLE_THRESHOLD,
+                    samples: None,
                 }),
                 Action::Capture(Capture {
                     name: "solari".into(),
@@ -1121,6 +1258,7 @@ mod tests {
                     max_seconds: 30.0,
                     until_stable: false,
                     stable_threshold: DEFAULT_STABLE_THRESHOLD,
+                    samples: None,
                 }),
                 Action::Capture(Capture {
                     name: "cam0-fsr31-quality".into(),
@@ -1381,6 +1519,110 @@ capture = { name = \"a\" }"
             state.to_json(),
             serde_json::json!({ "camera": 1, "upscaler": "off", "solari_denoiser": "dlss-rr" })
         );
+    }
+
+    #[test]
+    fn a_reference_plan_waits_for_samples_in_every_settle() {
+        let plan = plan(
+            r#"
+            deterministic = true
+            reference = "pathtraced"
+            reference_samples = 2048
+            [defaults]
+            settle_frames = 10
+            [[step]]
+            set = { camera = 5, time_hours = 13, auto_exposure = false }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "n2048" }
+            [[step]]
+            settle = { samples = 4096 }
+            [[step]]
+            capture = { name = "n4096" }
+            [[step]]
+            matrix = { camera = [0, 2], name = "pathtraced-cam{camera}" }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.reference,
+            Some(Reference {
+                samples: 2048,
+                max_seconds: DEFAULT_REFERENCE_MAX_SECONDS
+            })
+        );
+        let samples: Vec<Option<u32>> = plan
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Settle(settle) => Some(settle.samples),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(samples, [Some(2048), Some(4096), Some(2048), Some(2048)]);
+        assert_eq!(
+            captures(&plan),
+            ["n2048", "n4096", "pathtraced-cam0", "pathtraced-cam2"]
+        );
+
+        // Without a reference there are no samples to wait for.
+        assert!(plan_without_reference_samples_is_refused());
+    }
+
+    fn plan_without_reference_samples_is_refused() -> bool {
+        let error = plan(
+            r#"
+            reference_samples = 64
+            [[step]]
+            settle = { samples = 64 }
+            [[step]]
+            capture = { name = "a" }
+            "#,
+        )
+        .unwrap_err();
+        error.contains("reference_samples and reference_max_seconds go with")
+            && error.contains("settle samples")
+    }
+
+    #[test]
+    fn a_reference_plan_is_deterministic_and_sets_only_where_to_look() {
+        let error = plan(
+            r#"
+            reference = "pathtraced"
+            reference_samples = 0
+            [[step]]
+            set = { camera = 0, upscaler = "dlss", denoiser = "svgf" }
+            [[step]]
+            matrix = { camera = [0], ao = ["hbao"], lighting = ["solari"], auto_exposure = [true] }
+            "#,
+        )
+        .unwrap_err();
+        assert!(error.contains("deterministic = true"), "{error}");
+        assert!(
+            error.contains("reference_samples must be at least 1"),
+            "{error}"
+        );
+        assert!(
+            error.contains(
+                "`upscaler`, `solari_denoiser`, `ao`, `lighting`, `auto_exposure = true`"
+            ),
+            "{error}"
+        );
+        assert!(
+            plan(
+                r#"
+                reference = "pathtrace"
+                [[step]]
+                capture = { name = "a" }
+                "#
+            )
+            .is_err()
+        );
+        let state = reference_state();
+        assert_eq!(state.lighting, Some(LightingTechnique::Solari));
+        assert_eq!(state.solari_denoiser, Some(SolariDenoiser::None));
+        assert_eq!(state.upscaler, Some(UpscalerTechnique::Off));
     }
 
     #[test]
