@@ -34,9 +34,6 @@
 //!   ignored). `BISTRO_TOUR_SHOTS=<n>` also saves `n` screenshots evenly along
 //!   the loop as `<label>-tour-NN.png`, to check the path and the lighting;
 //!   they cost frames, so leave it off for timing.
-//! - `BISTRO_BENCH_SWITCH_LIGHTING=<seconds>` switches to the other lighting
-//!   (raster or Solari) that long after the scene is ready: the switch a
-//!   player makes with `L`, in a run that needs no keyboard.
 //!
 //! The player's benchmark (`--benchmark`, or "Run benchmark" in the Esc menu)
 //! is the same measurement with the settings as they are: one loop of the
@@ -117,7 +114,6 @@ impl Plugin for BenchPlugin {
                     screenshot_key,
                     track_scene,
                     pan_camera.run_if(resource_exists::<Bench>),
-                    switch_lighting.run_if(resource_exists::<Bench>),
                 ),
             )
             .add_systems(
@@ -263,34 +259,6 @@ fn bench_present_mode(
 /// The player's last benchmark result, for the Esc menu to show.
 #[derive(Resource)]
 pub(crate) struct BenchResult(pub String);
-
-/// `BISTRO_BENCH_SWITCH_LIGHTING`: see the module documentation.
-fn switch_lighting(
-    readiness: Res<RenderReadiness>,
-    time: Res<Time<Real>>,
-    mut waited: Local<f32>,
-    mut done: Local<bool>,
-    mut cameras: Query<&mut RenderFeatures, crate::MainView>,
-) {
-    let Some(after) = env_f32("BISTRO_BENCH_SWITCH_LIGHTING") else {
-        return;
-    };
-    if *done || !readiness.finished() {
-        return;
-    }
-    *waited += time.delta_secs();
-    if *waited < after {
-        return;
-    }
-    *done = true;
-    for mut features in &mut cameras {
-        features.lighting = match features.lighting {
-            LightingTechnique::Raster => LightingTechnique::Solari,
-            LightingTechnique::Solari => LightingTechnique::Raster,
-        };
-        info!("bench: lighting switched to {:?}", features.lighting);
-    }
-}
 
 /// Whether every glTF scene is instanced and its practical lights placed.
 ///

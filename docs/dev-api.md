@@ -254,8 +254,8 @@ Values are sent as JSON: `true`/`false` as booleans, numbers as numbers, the
 rest as text.
 
 **Sweeps.** `sweep` sets every combination of its lists in turn (the first
-list changes slowest: `--cameras`, `--lighting`, `--ao`, `--upscalers`,
-`--qualities`), and for each settles, saves a screenshot and measures
+list changes slowest: `--cameras`, `--ao`, `--upscalers`, `--qualities`),
+and for each settles, saves a screenshot and measures
 (`--frames`, default 240). It writes one JSON line per combination to
 `<out>/sweep.jsonl`, with the screenshot beside it as `<name>.png`; names are
 made as a plan's matrix makes them (`cam0-ao-hbao-fsr31`). A line has

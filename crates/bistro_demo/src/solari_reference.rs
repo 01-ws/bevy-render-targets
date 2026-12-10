@@ -1,9 +1,9 @@
 //! Path-traced ground truth for Solari: the picture every Solari
 //! configuration is measured against.
 //!
-//! `BISTRO_SOLARI_REFERENCE=1` (any run) or a capture plan's
-//! `reference = "pathtraced"` (see `docs/capture-plan.md`) turns it on. Then,
-//! while the camera's lighting is Solari and no upscaler is selected:
+//! It is not wired into a run: the regression harness does not start it.
+//! When it is driven directly, while the camera's lighting is Solari and no
+//! upscaler is selected:
 //!
 //! - the scene is staged exactly as for Solari: the same raytraced scene (the
 //!   meshes `bevy_render_targets` gives Solari, under the same
@@ -45,8 +45,7 @@ use bevy::prelude::*;
 /// (as for the AO reference).
 pub(crate) const SCENE_QUIET_FRAMES: u32 = 90;
 
-/// The reference is on for this run (`BISTRO_SOLARI_REFERENCE=1`, or a
-/// plan's `reference = "pathtraced"`).
+/// The reference is on for this run.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub(crate) struct SolariReferenceMode;
 
@@ -211,6 +210,7 @@ impl ReferenceAccumulation {
     }
 }
 
+#[allow(unused_imports)]
 #[cfg(feature = "solari")]
 pub(crate) use render::SolariReferencePlugin;
 

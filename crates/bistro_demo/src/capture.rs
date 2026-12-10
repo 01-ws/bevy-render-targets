@@ -123,6 +123,7 @@ impl Plugin for CapturePlugin {
 
 /// The plan being run asks for the path-traced Solari reference
 /// (`reference = "pathtraced"`): `main` adds its plugin.
+#[allow(dead_code)]
 pub(crate) fn plan_wants_reference(app: &App) -> bool {
     app.world()
         .get_resource::<PlanRun>()

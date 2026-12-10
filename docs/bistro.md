@@ -354,20 +354,6 @@ rendered frame (`FrameCount`). It used the clock (`elapsed × 60`) before
 2026-12-07, which at 120 FPS changed the noise every second frame and made
 AO-darkened surfaces shake under TAA and every upscaler.
 
-## Path-traced Solari reference
-
-`BISTRO_SOLARI_REFERENCE=1`, with the Lighting row on Solari and no upscaler,
-replaces Solari's real-time picture with `bevy_solari`'s path tracer: one
-sample per pixel and frame, averaged while nothing changes (the camera, the
-exposure, the lights, the scene), under exactly the scene, lights, sky and
-exposure Solari has. Solari's pass, its denoisers and TAA are off while it
-draws. It is the ground truth Solari is measured against; a capture plan
-runs it with `reference = "pathtraced"` and waits for a number of samples
-(`scripts/plans/solari-reference.toml`; `docs/capture-plan.md`,
-"Path-traced reference", also lists what it cannot share with Solari's
-picture: cut-out leaves, glass). Like the AO reference it is a measuring
-tool and not in the menus.
-
 ## Sky, day/night, and moon
 
 The demo uses Bevy 0.20's built-in `Atmosphere` (physical sky, sun disk, and
@@ -590,7 +576,6 @@ interface):
 | `BISTRO_CORTAO_HALF=1` | CORTAO traces one pixel in four (the demo traces every pixel, as the reference does; the menu's **AO resolution** row does the same) |
 | `BISTRO_CACAO_HALF=1` | CACAO runs at half resolution (the demo runs it at full resolution; the library's default is half; the menu's **AO resolution** row does the same) |
 | `BISTRO_AO_REFERENCE=1` | Measuring tool: the ambient occlusion is ray-traced against the scene (needs ray queries and CORTAO as the AO technique; see "Ray-traced AO reference") |
-| `BISTRO_SOLARI_REFERENCE=1` | Measuring tool: under Solari lighting (no upscaler) the picture is `bevy_solari`'s path tracer, averaged while nothing changes (needs ray queries; see "Path-traced Solari reference") |
 | `BEVY_RENDER_TARGETS_LOCK=dlss,solari` | Render targets not to offer (read by `bevy_render_targets`, not by the demo; `--lock` does the same) |
 | `BISTRO_AMBIENT=n` | Override `GlobalAmbientLight` brightness |
 | `BISTRO_IBL_INTENSITY=n` | Override environment-light intensity |
@@ -680,7 +665,6 @@ Used by `scripts/bench_bistro.ps1` / `bench_matrix.ps1`:
 | `BISTRO_BENCH_FRAMES=1` | Adds every measured frame time to the line (`frame_ms`), for stutter |
 | `BISTRO_BENCH_OUT=path` | JSONL output (default `bistro_bench.jsonl`) |
 | `BISTRO_BENCH_LABEL=text` | Cell label copied into the line |
-| `BISTRO_BENCH_SWITCH_LIGHTING=n` | Switch to the other lighting (Raster or Solari) `n` seconds after the scene is ready: the `L` key, for a run without a keyboard. The line's `lighting_running` says what lit the measured frames, and `lighting_unavailable` why Solari did not where it was asked for (as `solari_denoiser_unavailable` for the denoiser) |
 | `BISTRO_GPU_TIMINGS=1` | Add Bevy's per-pass GPU timestamps (`gpu_ms`) to the line. Not available on Apple GPUs (no timestamps inside passes) |
 | `BISTRO_BENCH_SCREENSHOT=path` / `0` | Where the end-of-run screenshot goes (default `<label>.png` next to the output), or `0` for none |
 | `BISTRO_BENCH_MOTION=pan` | Sway the camera ±8° around its spot (5 s period) while warming up and measuring, to see how motion vectors are used |

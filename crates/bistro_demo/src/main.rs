@@ -53,6 +53,7 @@ mod loading;
 mod pause;
 mod persist;
 mod settings;
+#[allow(dead_code)]
 mod solari_reference;
 mod street_probe;
 mod tour;
@@ -177,22 +178,6 @@ fn main() -> AppExit {
     #[cfg(feature = "solari")]
     if env_parse::<u32>("BISTRO_AO_REFERENCE").is_some_and(|on| on != 0) {
         app.add_plugins(ao_reference::AoReferencePlugin);
-    }
-    // `BISTRO_SOLARI_REFERENCE=1`, or a plan's `reference = "pathtraced"`:
-    // under Solari lighting, bevy_solari's path tracer draws the picture, the
-    // ground truth Solari is measured against (see `solari_reference.rs`).
-    if env_parse::<u32>("BISTRO_SOLARI_REFERENCE").is_some_and(|on| on != 0)
-        || capture::plan_wants_reference(&app)
-    {
-        #[cfg(feature = "solari")]
-        app.add_plugins(solari_reference::SolariReferencePlugin);
-        #[cfg(not(feature = "solari"))]
-        {
-            eprintln!(
-                "error: the path-traced Solari reference needs the `solari` feature in this build"
-            );
-            std::process::exit(2);
-        }
     }
     app.add_systems(PostUpdate, frame_generation_debug)
         .insert_resource(GlobalAmbientLight {

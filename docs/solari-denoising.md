@@ -449,60 +449,6 @@ the filter it has the brightness of the Ray Reconstruction picture. Against
 Ray Reconstruction it is a little softer in contact shadows and foliage keeps
 a trace of grain. Reflections in motion were not examined.
 
-## Against a path-traced reference (RTX 4090, 2026-12-09)
-
-Every Solari state was compared with a converged path-traced picture of the
-same camera: the capture plan's `reference = "pathtraced"` mode
-(`docs/capture-plan.md`, "Path-traced reference"), at the same frozen
-exposure, 8192 samples per pixel, compared with
-`cargo xtask fidelity <reference> <candidate> --by-camera`. 4K
-(3840x2160), Vulkan, metered exposure, cameras 0 (the Bookshop), 2 (Le
-Paris Club) and 5 (the Bar).
-
-FLIP against the reference (lower is closer), and FPS:
-
-| State | Camera 0 | Camera 2 | Camera 5 |
-|---|---|---|---|
-| Raster | 0.309 / 151 | 0.603 / 178 | 0.583 / 172 |
-| Solari, no denoiser, ReSTIR on | 0.178 / 50 | 0.164 / 37 | 0.197 / 36 |
-| Solari, no denoiser, ReSTIR off | 0.246 / 79 | 0.133 / 55 | 0.219 / 58 |
-| SVGF, ReSTIR on | 0.145 / 44 | 0.189 / 33 | 0.188 / 32 |
-| SVGF, ReSTIR off | 0.145 / 60 | 0.188 / 47 | 0.188 / 49 |
-| SVGF, ReSTIR off, XeSS Quality | 0.147 / 104 | 0.188 / 98 | 0.194 / 95 |
-| SVGF, ReSTIR off, FSR 3.1 Quality | 0.149 / 93 | 0.186 / 85 | 0.192 / 81 |
-| DLSS Ray Reconstruction, Quality, ReSTIR off | 0.140 / 77 | 0.216 / 69 | 0.188 / 69 |
-| DLSS Ray Reconstruction, Performance, ReSTIR off | 0.140 / 109 | 0.214 / 101 | 0.189 / 61 |
-
-- Solari is two to three times closer to the reference than raster, which
-  has no bounced light.
-- With a denoiser, ReSTIR changes the error by at most 0.002 and costs about
-  a quarter of the frame rate. That confirms the defaults above (off for
-  every denoiser).
-- An upscaler at Quality adds at most 0.006, and Ray Reconstruction holds
-  its error from Quality down to Performance.
-- SVGF and Ray Reconstruction are level: Ray Reconstruction is a little
-  closer on camera 0, SVGF on camera 2.
-- On this GPU Solari is playable at 4K: SVGF or Ray Reconstruction with an
-  upscaler runs at 95-109 FPS.
-
-What the numbers do not measure:
-
-- Leaves (alpha-masked) and glass are not in the ray-traced scene, so the
-  reference sees through them while Solari's picture shows them. Part of
-  every score is that, not Solari's error. Camera 5 is mostly opaque.
-- The reference of camera 5 is not converged. Lit by small, very bright
-  lamps, its mean brightness still rises about 10% per doubling of samples
-  at 16384 (9.9, 11.3, 12.9, 14.4, 15.8, 17.0 of 255 from 512 to 16384), so
-  scores there are against a picture that is still too dark. Cameras 0 and
-  2 (sun and sky) are much less affected. A run to 131072 samples was
-  started and stopped; it is open (below).
-- One GPU, one API (Vulkan), still pictures. DLSS frame rates in a few cells
-  are irregular and were not looked into.
-
-The reports, plans and screenshots behind these numbers are kept with the
-run outputs, outside the repository; the plans are reproducible with
-`reference = "pathtraced"` (docs/capture-plan.md) and `scripts/plans/solari.toml`.
-
 ## Per machine
 
 | Machine | Solari | DLSS-RR | SVGF | MetalFX Denoiser |

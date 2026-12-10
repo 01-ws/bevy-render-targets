@@ -36,9 +36,6 @@ TOML. Top-level keys, all optional:
 | `exposure` | `"fixed"` | `"metered"` meters each camera with auto exposure and freezes it (see "Exposure"); `metering = { ... }` sets how |
 | `exposure_from` | none | With metered exposure: another run's `.jsonl`, whose metered EV100 per camera is taken instead of metering (see "Exposure") |
 | `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
-| `reference` | none | `"pathtraced"`: every capture is the path-traced Solari reference (see "Path-traced reference"). Needs `deterministic = true` |
-| `reference_samples` | `4096` | With `reference`: the samples per pixel every `settle` waits for (a settle's `samples` overrides it) |
-| `reference_max_seconds` | `3600` | With `reference`: the longest a settle waits for them; a settle cut short is recorded `converged: false` |
 | `warmup_seconds` | `10` | Seconds after the scene is ready to render (the loading screen's readiness: files loaded, scenes placed, uploads done, pipelines compiled, the street's reflections taken, 10 calm frames; see `docs/bistro.md`, "Loading screen") before the first step: upscaler history and exposure settle |
 | `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
 | `screenshots` | `<out without .jsonl>/` | The folder for `<capture name>.png` (relative to the plan) |
@@ -61,9 +58,7 @@ Changes settings; what it leaves out stays as it is. Every key is optional:
 | `ao` | `cortao`, `vbao` (`gtao`), `cacao`, `hbao`, `off` | `O` / the Ambient occlusion row (`BISTRO_AO` names) |
 | `upscaler` | `off`, `fsr1`, `fsr31` (`fsr`), `fsr4`, `xess`, `dlss`, `metalfx` | `U` / the Anti-aliasing row (`BISTRO_UPSCALER` names) |
 | `quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | `Y` / the Upscaler quality row (`BISTRO_QUALITY` names) |
-| `lighting` | `raster`, `solari` | `L` / the Lighting row |
-| `solari_denoiser` (`denoiser`) | `none`, `svgf`, `dlss-rr`, `metalfx-denoiser` | The Denoiser row: it also sets ReSTIR to the denoiser's measured default, unless the same `set` gives `solari_restir` |
-| `solari_restir` (`restir`) | `true`, `false` | The ReSTIR row |
+| `lighting` | `raster` | `L` / the Lighting row. Solari is manual only; the regression plans do not use it |
 | `present` | `vsync`, `relaxed`, `mailbox`, `immediate` | The VSync row (`BISTRO_PRESENT` names); the window follows it live |
 | `auto_exposure` | `true`, `false` | The Auto exposure row |
 | `time_hours` | `0` to `24` | The day/night clock held at that hour on the default arc, clock stopped: how the tour holds the sky |
@@ -82,7 +77,7 @@ settle = { frames = 90, seconds = 1.5, until_stable = true, max_seconds = 20 }
 
 Waits until at least `frames` frames **and** `seconds` seconds have passed,
 and the street's reflection cubemap is finished (it is retaken when the light
-changes; not waited for under Solari, which has no use for it). Let TAA,
+changes). Let TAA,
 upscalers and denoisers converge after a change or a camera cut.
 
 With `until_stable = true` it also waits for the picture to stop changing,
@@ -103,11 +98,6 @@ The line of the next capture records what was waited (`settled`). A
 `capture` right after a `set` is allowed but warned about.
 
 The example plans settle `until_stable` after every camera change.
-
-In a plan with `reference = "pathtraced"` a settle also waits for the path
-tracer's average to have `samples` samples per pixel (default
-`reference_samples`), at most `reference_max_seconds`: `settle = { samples =
-8192 }`. `samples` is an error in any other plan.
 
 ### `capture`
 
@@ -139,8 +129,7 @@ settle = { frames = 90 }                # optional, from [defaults]
 capture_frames = 240                    # optional, from [defaults]
 ```
 
-- Lists: `camera`, `lighting`, `solari_denoiser` (`denoiser`),
-  `solari_restir` (`restir`), `ao`, `upscaler`, `quality`, `auto_exposure`,
+- Lists: `camera`, `lighting`, `ao`, `upscaler`, `quality`, `auto_exposure`,
   `present`, `time_hours`, with the values of `set`. Always lists.
 - Order: the first list in that order changes slowest, the last fastest.
   With `camera` in the matrix every capture starts with a camera cut, so every
@@ -157,8 +146,7 @@ reference in a matrix of its own rather than crossing `off` with qualities
 
 ## What runs, and what is recorded
 
-A setting the machine cannot run (DLSS on AMD, Solari without ray queries,
-FSR 4 without its runtime) is **set anyway** and recorded as not running,
+A setting the machine cannot run (DLSS on AMD, FSR 4 without its runtime) is **set anyway** and recorded as not running,
 as when the demo starts with it from a `BISTRO_*` variable: the menus show
 the same. The line then says what ran instead and why. `strict = true`
 stops the plan instead.
@@ -273,8 +261,8 @@ benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
      not move it), and the camera is put back in the state the plan asked
      for, from a camera cut. The plan's next `settle` follows.
 
-  Every state captured at that camera (upscalers, qualities, AO techniques,
-  Solari) then has the same exposure. Going back to a camera metered before
+  Every state captured at that camera (upscalers, qualities, AO techniques)
+  then has the same exposure. Going back to a camera metered before
   takes its exposure again without metering. A step cannot turn
   `auto_exposure` on in a metered plan.
 
@@ -307,95 +295,7 @@ to 0.66 stops.
 exposures that run metered (its lines' `exposure_ev100`, by camera and
 `time_hours`) instead of metering again: this run's captures there are at
 exactly the same EV100, to the 0.001 stop the lines keep. Cameras that run
-did not meter are metered as usual. Use it to make a reference for an
-existing run (see "Path-traced reference").
-
-## Path-traced reference
-
-`reference = "pathtraced"` makes every capture of the plan the ground truth
-for Solari: `bevy_solari`'s path tracer, converged, under the lighting inputs
-Solari has. `xtask fidelity <reference run> <Solari run> --by-camera` then
-compares every Solari configuration with the reference of its camera
-(`scripts/plans/solari-reference.toml` is the reference for
-`scripts/plans/solari.toml`). `BISTRO_SOLARI_REFERENCE=1` shows the same
-picture in any run while the Lighting row is on Solari (without a plan
-nothing counts the samples for you; the log says when an average starts
-again). The code is `crates/bistro_demo/src/solari_reference.rs`.
-
-What the plan holds:
-
-- From the first frame the camera is in Solari's state: lighting `solari`,
-  denoiser `none`, upscaler `off` (`requested` says so). A step can set only
-  `camera`, `time_hours`, `present` and `auto_exposure = false`; the plan
-  needs `deterministic = true`. Where Solari cannot run the plan stops
-  (exit 3) instead of capturing rasterised pictures as a reference.
-- Solari's real-time pass is not run (`bevy_render_targets::SolariLightingOff`
-  keeps the camera set up for Solari without it), so neither is a denoiser;
-  AO is off under Solari anyway; TAA and its jitter are taken off the camera.
-- After the main pass the path tracer adds one sample per pixel and frame to
-  an `rgba32float` average, which replaces the picture wherever the depth
-  prepass has a surface. Bloom and tonemapping follow, as for any picture.
-- The average starts again when anything it depends on changes: the camera
-  (a cut), its projection or size, the exposure, a directional light (the sun,
-  the moon), the environment light, or the scene (a mesh joining or leaving
-  the raytraced scene, a material changing: the average then waits 90 frames
-  for the acceleration structure, as the AO reference does). Nothing else
-  moves in determinism mode: the day clock and the clouds are stopped, auto
-  exposure is off, and the path tracer's own jitter is seeded by the sample
-  count, not the frame. TAA's jitter is gone with TAA. The log says why an
-  average started (`Solari reference: a new average (camera)`).
-- `exposure = "metered"` works as in any plan and meters the same state
-  (raster, native, CORTAO by default): the path tracer is off while auto
-  exposure meters, and starts from a cut when it is done, so a reference run
-  freezes the same EV100 per camera as a Solari run with the same `metering`
-  to within the metering's own repeatability (both start from the same
-  exposure and stop on the same criterion; the lines' `exposure_ev100` show
-  it). To have exactly the Solari run's exposures, give its lines:
-  `exposure_from = "solari.jsonl"`; the path tracer then never stops.
-
-Each line adds `reference` (`"pathtraced"`), `reference_samples` (samples per
-pixel in the average as the screenshot is asked for; the frame read back has
-one or two more), `reference_seconds` (since the average started: the time
-it took), `reference_samples_wanted`, `reference_converged` (`false` when
-`reference_max_seconds` was up) and `reference_resets` (averages started so
-far in the run), and `settled.reference` the same for the settle. A capture's
-own `frames` add samples too: the example plan measures one.
-
-### What matches Solari's picture, and what cannot
-
-The path tracer reads the scene through the same bindings as Solari's
-real-time pass (`RaytracingSceneBindings`), so these are the same by
-construction: the meshes in the raytraced scene (`SolariSceneRules` as for
-Solari: cut-out leaves out, glass and transmissive surfaces out), their
-materials as the demo stages them for Solari (lamp glass and bulbs emitting
-x2000, signs x150), the sun and the moon (directional lights),
-the environment light (the atmosphere's cubemap at
-intensity 0.35, sampled at mip 0 by both), emission as radiance times the
-camera's exposure, and the exposure itself (the frozen EV100). Point and spot
-lights light nothing in either. The sky is the same pixels: where the depth
-prepass has no surface the rasterised sky (Bevy's atmosphere and the cloud
-dome) is kept, which is also what Solari's picture shows there.
-
-What differs, and why a comparison with Solari needs care there:
-
-- **Primary visibility.** Solari lights the rasterised G-buffer; the path
-  tracer traces its first ray from the camera. Whatever is rasterised but not
-  in the raytraced scene is missing from the reference: cut-out foliage
-  (Bistro's leaves and hedges: Solari shows them, lit by its rays; the
-  reference sees through them, to the scene or the environment map), and any
-  mesh `bevy_render_targets` could not give Solari (vertex colours,
-  skinning).
-- **Glass and blended surfaces** (window panes, the lamp glass' blending)
-  are drawn forward over Solari's picture, lit by the rasteriser (the 77
-  point lights included) and refracting a copy of the picture. In the
-  reference the average replaces them: windows are open holes. Lamp glass is
-  in the raytraced scene as a light, so it is there, opaque and emitting.
-- **Anti-aliasing.** The reference box-filters each pixel (one random point in
-  it per sample); Solari's picture is TAA's or an upscaler's resolve.
-
-So the fair measure of Solari's lighting is on opaque surfaces: the Bar
-(camera 5) is mostly that; outside, mask or discount the trees, hedges and
-windows (the FLIP heatmaps, `--heatmaps`, show where).
+did not meter are metered as usual.
 
 ## Determinism
 
@@ -516,10 +416,9 @@ cargo xtask fidelity <reference dir|jsonl> <candidate dir|jsonl>
   in only one run are listed.
 - `--by-camera` pairs every candidate capture with the reference run's
   capture of the same camera instead (the line's `camera`, else a name that
-  ends in `cam<N>`): one ground-truth run (the path-traced reference, the
-  ray-traced AO reference) against every state of another run. The reference
-  run must have one capture per camera, or `--reference-name
-  pathtraced-cam{camera}` picks one among several. The report's rows read
+  ends in `cam<N>`): one ground-truth run (the ray-traced AO reference)
+  against every state of another run. The reference run must have one capture
+  per camera, or `--reference-name` picks one among several. The report's rows read
   `<candidate> vs <reference>`; the CSV's `name` is the candidate's and
   `reference_name` the reference's; heatmaps are named after the candidate.
   This replaces relabelling a reference run's lines to the candidates' names
@@ -553,10 +452,6 @@ In `scripts/plans/`; each is checked by a unit test.
 - `raster-fidelity.toml`: all seven cameras at native resolution (the
   reference); every upscaler at every quality; every other AO technique. 245
   captures.
-- `solari.toml`: raster against Solari, each denoiser, ReSTIR on and off,
-  with and without an upscaler, on three cameras.
-- `solari-reference.toml`: the path-traced reference of the same three
-  cameras, for `xtask fidelity <it> <solari run> --by-camera`.
 
 A minimal plan:
 

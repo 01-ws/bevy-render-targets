@@ -133,18 +133,19 @@ def sweep(client, args):
     beside it. The first list changes slowest, as in a plan's matrix."""
     axes = [
         ("camera", [value_of(v) for v in split(args.cameras)], "cam{}"),
-        ("lighting", split(args.lighting), "{}"),
         ("ao", split(args.ao), "ao-{}"),
         ("upscaler", split(args.upscalers), "{}"),
         ("quality", split(args.qualities), "{}"),
     ]
     axes = [axis for axis in axes if axis[1]]
     if not axes:
-        raise SystemExit("error: sweep needs at least one of --cameras, --lighting, --ao, --upscalers, --qualities")
+        raise SystemExit("error: sweep needs at least one of --cameras, --ao, --upscalers, --qualities")
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     lines_path = os.path.join(out, "sweep.jsonl")
     fixed = pairs(args.set or [])
+    if str(fixed.get("lighting", "")).lower() == "solari":
+        raise SystemExit("error: sweep does not run Solari; it is manual only")
     # No menu bar or overlay in the screenshots, as a plan does.
     client.call("bistro.set", {"menu_bar": "off", "performance_overlay": "off", **fixed})
     varying = [len(values) > 1 for _, values, _ in axes]
@@ -220,7 +221,6 @@ def main():
     commands.add_parser("quit", help="quit the demo")
     command = commands.add_parser("sweep", help="set, settle, screenshot and measure every combination")
     command.add_argument("--cameras", help="e.g. 0,2,5")
-    command.add_argument("--lighting", help="e.g. raster,solari")
     command.add_argument("--ao", help="e.g. cortao,hbao,off")
     command.add_argument("--upscalers", help="e.g. off,fsr31,dlss")
     command.add_argument("--qualities", help="e.g. quality,balanced,performance")
