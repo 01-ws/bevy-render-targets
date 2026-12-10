@@ -43,6 +43,8 @@ struct PlanFile {
     output: Option<[u32; 2]>,
     #[serde(default = "yes")]
     fullscreen: bool,
+    #[serde(default)]
+    exclusive: bool,
     #[serde(default = "yes")]
     hide_ui: bool,
     #[serde(default)]
@@ -50,6 +52,9 @@ struct PlanFile {
     out: Option<PathBuf>,
     screenshots: Option<PathBuf>,
     warmup_seconds: Option<f32>,
+    #[serde(default)]
+    exposure: ExposureMode,
+    metering: Option<MeteringFile>,
     #[serde(default)]
     defaults: Defaults,
     #[serde(default, rename = "step")]
@@ -237,6 +242,102 @@ pub(crate) struct Settle {
 /// changing when what is left of an exponential approach is about a level.
 pub(crate) const DEFAULT_STABLE_THRESHOLD: f32 = 0.05;
 
+/// How a plan exposes the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ExposureMode {
+    /// The camera's exposure as the demo starts (`BISTRO_EXPOSURE`, or the
+    /// day clock's), with auto exposure as the plan sets it.
+    #[default]
+    Fixed,
+    /// On every camera (or hour) the plan goes to, auto exposure meters it
+    /// in [`Metering::set`], and its result is frozen into the camera's
+    /// exposure for every capture there.
+    Metered,
+}
+
+impl ExposureMode {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Metered => "metered",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeteringFile {
+    set: Option<SetFile>,
+    stable_threshold: Option<f32>,
+    max_seconds: Option<f32>,
+    speed: Option<f32>,
+}
+
+/// How `exposure = "metered"` meters a camera.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Metering {
+    /// The state metered in, on top of what the plan has set: by default
+    /// raster lighting, no upscaler, CORTAO.
+    pub set: Set,
+    /// Auto exposure is settled when its exposure moves less than this, in
+    /// stops, from one sample (0.25 s) to the next, four times in a row.
+    pub stable_threshold: f32,
+    pub max_seconds: f32,
+    /// How fast auto exposure adapts while metering, in stops a second.
+    pub speed: f32,
+}
+
+impl Default for Metering {
+    fn default() -> Self {
+        Self {
+            set: Set {
+                lighting: Some(LightingTechnique::Raster),
+                upscaler: Some(UpscalerTechnique::Off),
+                ao: Some(AoTechnique::Cortao),
+                ..Set::default()
+            },
+            stable_threshold: 0.005,
+            max_seconds: 20.0,
+            speed: 6.0,
+        }
+    }
+}
+
+fn metering_from(file: Option<&MeteringFile>) -> Result<Metering, String> {
+    let mut metering = Metering::default();
+    let Some(file) = file else {
+        return Ok(metering);
+    };
+    if let Some(set) = &file.set {
+        let set = check_set(set).map_err(|error| format!("metering: {error}"))?;
+        if set.camera.is_some()
+            || set.present.is_some()
+            || set.auto_exposure.is_some()
+            || set.time_hours.is_some()
+        {
+            return Err(
+                "metering: `set` takes the rendering settings only (not camera, present, auto_exposure, time_hours)"
+                    .into(),
+            );
+        }
+        metering.set.merge(&set);
+    }
+    metering.stable_threshold = file.stable_threshold.unwrap_or(metering.stable_threshold);
+    metering.max_seconds = file.max_seconds.unwrap_or(metering.max_seconds);
+    metering.speed = file.speed.unwrap_or(metering.speed);
+    if !(metering.stable_threshold.is_finite() && metering.stable_threshold > 0.0) {
+        return Err("metering: stable_threshold must be more than 0".into());
+    }
+    if !(metering.max_seconds.is_finite() && metering.max_seconds > 0.0) {
+        return Err("metering: max_seconds must be more than 0".into());
+    }
+    if !(metering.speed.is_finite() && (0.1..=30.0).contains(&metering.speed)) {
+        return Err("metering: speed must be 0.1 to 30 stops a second".into());
+    }
+    Ok(metering)
+}
+
 /// Measure `frames` frames, then save a screenshot and write a line.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Capture {
@@ -259,12 +360,19 @@ pub(crate) struct Plan {
     /// The window's size in physical pixels, and so the screenshots'.
     pub output: Option<[u32; 2]>,
     pub fullscreen: bool,
+    /// An `output` the monitor is not may switch the display mode
+    /// (exclusive fullscreen). Off by default: only NVIDIA on Vulkan has been
+    /// seen to survive it.
+    pub exclusive: bool,
     /// Hide the menu bar and the performance overlay, which would be in the
     /// screenshots.
     pub hide_ui: bool,
     /// A setting this machine cannot run fails the plan instead of being
     /// recorded as not running.
     pub strict: bool,
+    /// How the camera is exposed: see [`ExposureMode`].
+    pub exposure: ExposureMode,
+    pub metering: Metering,
     /// Seconds after the scene is in before the first step.
     pub warmup_seconds: f32,
     /// The JSON lines.
@@ -399,6 +507,24 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
         }
     }
 
+    let metering = match metering_from(file.metering.as_ref()) {
+        Ok(metering) => metering,
+        Err(error) => {
+            errors.push(error);
+            Metering::default()
+        }
+    };
+    if file.exposure == ExposureMode::Metered
+        && actions
+            .iter()
+            .any(|action| matches!(action, Action::Set(set) if set.auto_exposure == Some(true)))
+    {
+        errors.push(
+            "exposure = \"metered\" freezes the exposure: a step cannot turn auto exposure on"
+                .into(),
+        );
+    }
+
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
@@ -425,8 +551,11 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
         deterministic: file.deterministic,
         output: file.output,
         fullscreen: file.fullscreen,
+        exclusive: file.exclusive,
         hide_ui: file.hide_ui,
         strict: file.strict,
+        exposure: file.exposure,
+        metering,
         warmup_seconds,
         out,
         screenshots,
@@ -1126,6 +1255,69 @@ capture = { name = \"a\" }",
             )
             .unwrap_err()
             .contains("stable_threshold")
+        );
+    }
+
+    #[test]
+    fn metered_exposure_reads_and_is_checked() {
+        let plain = plan(
+            "[[step]]
+capture = { name = \"a\" }",
+        )
+        .unwrap();
+        assert_eq!(plain.exposure, ExposureMode::Fixed);
+        assert_eq!(plain.metering, Metering::default());
+        let metered = plan(
+            "exposure = \"metered\"
+metering = { max_seconds = 9, speed = 4, set = { ao = \"hbao\" } }
+[[step]]
+capture = { name = \"a\" }",
+        )
+        .unwrap();
+        assert_eq!(metered.exposure, ExposureMode::Metered);
+        assert_eq!(metered.metering.max_seconds, 9.0);
+        assert_eq!(metered.metering.speed, 4.0);
+        // The reference state: the defaults, with what the plan changes.
+        assert_eq!(metered.metering.set.ao, Some(AoTechnique::Hbao));
+        assert_eq!(metered.metering.set.upscaler, Some(UpscalerTechnique::Off));
+        assert_eq!(
+            metered.metering.set.lighting,
+            Some(LightingTechnique::Raster)
+        );
+        let error = |text: &str| plan(text).unwrap_err();
+        assert!(
+            error(
+                "exposure = \"auto\"
+[[step]]
+capture = { name = \"a\" }"
+            )
+            .contains("unknown variant")
+        );
+        assert!(
+            error(
+                "exposure = \"metered\"
+[[step]]
+set = { auto_exposure = true }
+[[step]]
+capture = { name = \"a\" }"
+            )
+            .contains("cannot turn auto exposure on")
+        );
+        assert!(
+            error(
+                "metering = { set = { camera = 1 } }
+[[step]]
+capture = { name = \"a\" }"
+            )
+            .contains("rendering settings only")
+        );
+        assert!(
+            error(
+                "metering = { speed = 0 }
+[[step]]
+capture = { name = \"a\" }"
+            )
+            .contains("speed")
         );
     }
 

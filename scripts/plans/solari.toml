@@ -12,8 +12,14 @@
 # `solari_denoiser_unavailable`). See docs/capture-plan.md.
 
 deterministic = true
-output = [1920, 1080]
+# Borderless fullscreen at the monitor's own size. Add `output = [w, h]`, the
+# monitor's native size, to have every capture checked against it (runs
+# compare pixel for pixel only at the same size). See docs/capture-plan.md.
 warmup_seconds = 15
+# Each camera is metered by auto exposure (raster, native, CORTAO) and its
+# exposure frozen there: interiors are exposed, and every state at a camera
+# is captured at the same exposure. See docs/capture-plan.md, "Exposure".
+exposure = "metered"
 
 # Solari's denoisers converge over more frames than TAA does.
 [defaults]

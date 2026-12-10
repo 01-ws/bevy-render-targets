@@ -562,7 +562,7 @@ Used by `scripts/bench_bistro.ps1` / `bench_matrix.ps1`:
 | `BISTRO_BENCH_FRAMES=1` | Adds every measured frame time to the line (`frame_ms`), for stutter |
 | `BISTRO_BENCH_OUT=path` | JSONL output (default `bistro_bench.jsonl`) |
 | `BISTRO_BENCH_LABEL=text` | Cell label copied into the line |
-| `BISTRO_BENCH_SWITCH_LIGHTING=n` | Switch to the other lighting (Raster or Solari) `n` seconds after the scene is ready: the `L` key, for a run without a keyboard. The line's `lighting_running` says what lit the measured frames |
+| `BISTRO_BENCH_SWITCH_LIGHTING=n` | Switch to the other lighting (Raster or Solari) `n` seconds after the scene is ready: the `L` key, for a run without a keyboard. The line's `lighting_running` says what lit the measured frames, and `lighting_unavailable` why Solari did not where it was asked for (as `solari_denoiser_unavailable` for the denoiser) |
 | `BISTRO_GPU_TIMINGS=1` | Add Bevy's per-pass GPU timestamps (`gpu_ms`) to the line. Not available on Apple GPUs (no timestamps inside passes) |
 | `BISTRO_BENCH_SCREENSHOT=path` / `0` | Where the end-of-run screenshot goes (default `<label>.png` next to the output), or `0` for none |
 | `BISTRO_BENCH_MOTION=pan` | Sway the camera ±8° around its spot (5 s period) while warming up and measuring, to see how motion vectors are used |

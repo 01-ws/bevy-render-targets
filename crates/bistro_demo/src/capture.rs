@@ -28,11 +28,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::{
+    camera::Exposure,
     camera_controller::free_camera::FreeCameraState,
     diagnostic::DiagnosticsStore,
     ecs::system::SystemParam,
+    post_process::auto_exposure::{
+        AutoExposure, AutoExposureCompensationCurve, AutoExposureReadings,
+    },
     prelude::*,
     render::{
+        error_handler::{RenderError, RenderErrorHandler, RenderErrorPolicy},
         renderer::RenderAdapterInfo,
         view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     },
@@ -48,12 +53,15 @@ use bevy_render_targets::{
 use serde_json::{Value, json};
 
 use crate::bench::{self, FramePhases, SceneReady, Upscaling};
-use crate::capture_plan::{self, Action, Capture, Plan, Set, Settle};
+use crate::capture_plan::{self, Action, Capture, ExposureMode, Plan, Set, Settle};
 use crate::clouds::Clouds;
 use crate::display::{DebugView, Presentation};
 use crate::settings::{CAMERA_NAMES, SettingsRoot, ShownCamera, go_to_camera, select_denoiser};
 use crate::tour::Tour;
-use crate::{CameraMode, DayNight, DisplayState, MainView, PerfKnobs, street_probe};
+use crate::{
+    CameraMode, DayNight, DisplayState, ExposureHold, MainView, MeteringExposure, PerfKnobs,
+    street_probe,
+};
 
 pub(crate) struct CapturePlugin;
 
@@ -97,8 +105,68 @@ impl Plugin for CapturePlugin {
                 warn!("plan: {warning}");
             }
             app.insert_resource(PlanRun::new(plan, deterministic));
+            guard_the_plan(app);
         }
     }
+}
+
+/// A plan stops with exit code 3 and a message on whatever goes wrong, and
+/// never hangs: a rendering error (an exclusive fullscreen mode the swapchain
+/// refuses, a surface lost on the mode change), a panic, or no frame for
+/// [`HANG_WAIT`].
+fn guard_the_plan(app: &mut App) {
+    app.insert_resource(RenderErrorHandler(plan_render_error));
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        eprintln!("error: BISTRO_PLAN: the demo panicked; the plan stops (exit 3)");
+        std::process::exit(3);
+    }));
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let last = LAST_FRAME_MS.load(Ordering::Relaxed);
+            if last != 0 && unix_ms().saturating_sub(last) > HANG_WAIT.as_millis() as u64 {
+                eprintln!(
+                    "error: BISTRO_PLAN: no frame for {HANG_WAIT:?}; the plan stops (exit 3)"
+                );
+                std::process::exit(3);
+            }
+        }
+    });
+}
+
+/// When the plan last ran, in Unix milliseconds: the hang watchdog's clock.
+static LAST_FRAME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The longest a plan may go without a frame.
+const HANG_WAIT: Duration = Duration::from_secs(60);
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as u64)
+}
+
+/// Bevy's render error handler, for a plan: exit 3 with what the window was.
+fn plan_render_error(
+    error: &RenderError,
+    main_world: &mut World,
+    _render_world: &mut World,
+) -> RenderErrorPolicy {
+    let window = main_world
+        .get_resource::<PlanRun>()
+        .map_or(String::new(), |run| run.window_mode.clone());
+    error!(
+        "plan: rendering failed ({:?}), window {window}; the plan stops (exit 3)",
+        error.ty
+    );
+    eprintln!(
+        "error: BISTRO_PLAN: rendering failed ({:?}) with the window {window}; exit 3",
+        error.ty
+    );
+    main_world.write_message(AppExit::from_code(3));
+    quit_soon(true, 3);
+    RenderErrorPolicy::StopRendering
 }
 
 /// Refuses what cannot run alongside a plan, and makes its output: the
@@ -195,11 +263,33 @@ pub(crate) struct PlanRun {
     started_unix_ms: u128,
     /// How the window was asked to show, for the lines.
     window_mode: String,
+    /// What the window was asked to be, to ask again if it changes.
+    window_choice: Option<WindowChoice>,
+    /// The mode it was given then.
+    window_expected: Option<WindowMode>,
+    /// The window was set again before the next capture, and how that went.
+    window_note: Option<Value>,
     /// The last settle: what was waited for, and whether it converged.
     settled: Option<Settled>,
     /// How long a screenshot may take to be written.
     screenshot_timeout: Duration,
+    /// The camera's exposure as the plan started: where metering starts
+    /// from while the day clock is off.
+    base_ev100: Option<f32>,
+    /// Metered exposures, by camera and hour.
+    metered: std::collections::HashMap<MeterKey, f32>,
+    /// What the exposure is metered for now.
+    metered_key: Option<MeterKey>,
+    /// How the last metering went, for the next line.
+    metering_note: Option<Value>,
+    curve: Option<Handle<AutoExposureCompensationCurve>>,
+    /// Ends the process if the app has not quit [`QUIT_WAIT`] after the plan
+    /// asked it to (off in tests, which share the process).
+    watchdog: bool,
 }
+
+/// A camera and the hour the plan holds the sky at, if it does.
+type MeterKey = (usize, Option<u32>);
 
 impl PlanRun {
     fn new(plan: Plan, deterministic: bool) -> Self {
@@ -217,8 +307,17 @@ impl PlanRun {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |time| time.as_millis()),
             window_mode: String::new(),
+            window_choice: None,
+            window_expected: None,
+            window_note: None,
             settled: None,
             screenshot_timeout: Duration::from_secs(10),
+            base_ev100: None,
+            metered: Default::default(),
+            metered_key: None,
+            metering_note: None,
+            curve: None,
+            watchdog: true,
         }
     }
 }
@@ -250,6 +349,26 @@ enum RunPhase {
         /// The first frame's time is the one before measuring started.
         started: bool,
     },
+    /// The window was not what the plan set up before a capture: it was
+    /// asked for again, and the capture waits for it.
+    Rewindowing {
+        capture: Capture,
+        problem: String,
+        until: Instant,
+        /// Since when the window has been right again.
+        fine_since: Option<(Instant, u32)>,
+    },
+    /// Auto exposure runs on the camera until it settles: see
+    /// [`ExposureMode::Metered`].
+    Metering {
+        key: MeterKey,
+        started: Instant,
+        frames: u32,
+        next_sample: Instant,
+        /// Auto exposure's readings, in stops, one per sample.
+        samples: Vec<f32>,
+        calm: u32,
+    },
     Saving {
         line: String,
         path: PathBuf,
@@ -276,6 +395,7 @@ struct Controls<'w, 's> {
             &'static mut FreeCameraState,
             Option<&'static Upscaling>,
             &'static Camera,
+            &'static mut Exposure,
         ),
         MainView,
     >,
@@ -291,6 +411,9 @@ struct Controls<'w, 's> {
     debug: ResMut<'w, DebugView>,
     settings_ui: Query<'w, 's, &'static mut Visibility, With<SettingsRoot>>,
     commands: Commands<'w, 's>,
+    hold: ResMut<'w, ExposureHold>,
+    readings: Res<'w, AutoExposureReadings>,
+    curves: ResMut<'w, Assets<AutoExposureCompensationCurve>>,
 }
 
 /// The window and the monitor it is shown on.
@@ -321,6 +444,7 @@ fn run_plan(
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = Instant::now();
+    LAST_FRAME_MS.store(unix_ms(), Ordering::Relaxed);
     let phase = std::mem::replace(&mut run.phase, RunPhase::Done);
     let result = step(&mut run, phase, now, &mut controls, &mut window, &readings);
     match result {
@@ -338,12 +462,14 @@ fn run_plan(
             );
             run.phase = RunPhase::Done;
             exit.write(AppExit::Success);
+            quit_soon(run.watchdog, 0);
         }
         Err(error) => {
             error!("plan: {error}");
             eprintln!("error: BISTRO_PLAN step {}: {error}", run.next + 1);
             run.phase = RunPhase::Done;
             exit.write(AppExit::from_code(3));
+            quit_soon(run.watchdog, 3);
         }
     }
 }
@@ -365,26 +491,23 @@ fn step(
         } => {
             if since.is_none() {
                 start(run, controls);
+                run.base_ev100 = camera_ev100(controls);
             }
             let since = since.unwrap_or(now);
-            if !window_set {
-                match choose_window(
+            if !window_set
+                && let Some(choice) = choose_window(
                     run.plan.output,
                     run.plan.fullscreen,
                     window.monitors.iter().next(),
-                )? {
-                    Some(choice) => {
-                        run.window_mode = apply_window(&choice, window);
-                        info!("plan: window {}", run.window_mode);
-                        window_set = true;
-                    }
-                    None if now - since > Duration::from_secs(20) => {
-                        return Err(
-                            "no primary monitor is known; cannot set the output size".into()
-                        );
-                    }
-                    None => {}
-                }
+                    now - since > MONITOR_WAIT,
+                    run.plan.exclusive,
+                )?
+            {
+                run.window_mode = apply_window(&choice, window);
+                run.window_expected = window.windows.single().ok().map(|w| w.mode);
+                run.window_choice = Some(choice);
+                info!("plan: window {}", run.window_mode);
+                window_set = true;
             }
             if window_set && readings.scene.ready() {
                 info!("plan: scene ready");
@@ -403,13 +526,7 @@ fn step(
             match run.plan.output {
                 Some(output) if size != Some(output) && now < until => RunPhase::Sizing { until },
                 Some(output) if size != Some(output) => {
-                    return Err(format!(
-                        "the window is {} after 10 s, not the plan's output {}x{} ({})",
-                        size.map_or("missing".to_string(), |[w, h]| format!("{w}x{h}")),
-                        output[0],
-                        output[1],
-                        run.window_mode
-                    ));
+                    return Err(size_error(run, size, output));
                 }
                 _ => {
                     info!("plan: warming up for {:.0} s", run.plan.warmup_seconds);
@@ -433,6 +550,9 @@ fn step(
                         run.requested.merge(&set);
                         run.settled = None;
                         run.next += 1;
+                        if let Some(phase) = meter_if_new(run, &set, now, controls)? {
+                            break phase;
+                        }
                     }
                     Action::Settle(settle) => {
                         break RunPhase::Settling {
@@ -443,18 +563,23 @@ fn step(
                         };
                     }
                     Action::Capture(capture) => {
-                        info!(
-                            "plan: step {}: capture `{}` over {} frames",
-                            run.next + 1,
-                            capture.name,
-                            capture.frames
-                        );
-                        readings.phases.start_recording();
-                        break RunPhase::Measuring {
-                            capture,
-                            frames: Vec::with_capacity(4096),
-                            started: false,
-                        };
+                        // The window must still be what the plan set up.
+                        if let Some(problem) = window_problem(run, window) {
+                            warn!(
+                                "plan: before `{}`: {problem}; setting the window again",
+                                capture.name
+                            );
+                            if let Some(choice) = run.window_choice.clone() {
+                                apply_window(&choice, window);
+                            }
+                            break RunPhase::Rewindowing {
+                                capture,
+                                problem,
+                                until: now + REWINDOW_WAIT,
+                                fine_since: None,
+                            };
+                        }
+                        break begin_capture(run, capture, readings);
                     }
                 }
             }
@@ -535,7 +660,7 @@ fn step(
                 }
             } else {
                 let cpu_phases = readings.phases.stop_recording();
-                let line = capture_line(
+                let mut line = capture_line(
                     run,
                     &capture,
                     &cpu_phases,
@@ -544,6 +669,14 @@ fn step(
                     window,
                     readings,
                 )?;
+                // How the exposure was metered, on the first line after it.
+                if let Some(note) = run.metering_note.take() {
+                    line = bench::with_field(&line, "metering", note.to_string());
+                }
+                // The window had to be set again before this capture.
+                if let Some(note) = run.window_note.take() {
+                    line = bench::with_field(&line, "window_reasserted", note.to_string());
+                }
                 let path = run.plan.screenshots.join(format!("{}.png", capture.name));
                 let path = std::path::absolute(&path).unwrap_or(path);
                 let _ = std::fs::remove_file(&path);
@@ -588,16 +721,117 @@ fn step(
                 );
                 bench::with_field(&line, "screenshot", "null".into())
             };
+            let mut blank_error = None;
             if let Some(grid) = luma.lock().unwrap().take() {
                 line =
                     bench::with_field(&line, "luma_mean", json!(round3(mean(&grid))).to_string());
+                // A black (or flat) picture with everything else in order:
+                // seen with MetalFX on an A18 Pro.
+                let blank = blank_frame(&grid);
+                line = bench::with_field(&line, "blank_frame", blank.to_string());
+                if blank {
+                    let capture = path.file_stem().unwrap_or_default().to_string_lossy();
+                    warn!(
+                        "plan: `{capture}` is a blank frame (block luma mean {:.2})",
+                        mean(&grid)
+                    );
+                    if run.plan.strict {
+                        blank_error = Some(format!("strict plan: `{capture}` is a blank frame"));
+                    }
+                }
             }
             println!("CAPTURE {line}");
             append(&run.plan.out, &line)?;
+            if let Some(error) = blank_error {
+                return Err(error);
+            }
             run.captures_done += 1;
             run.next += 1;
             RunPhase::Next
         }
+        RunPhase::Metering {
+            key,
+            started,
+            frames,
+            mut next_sample,
+            mut samples,
+            mut calm,
+        } => {
+            let frames = frames + 1;
+            let threshold = run.plan.metering.stable_threshold;
+            if now >= next_sample {
+                next_sample = now + SAMPLE_EVERY;
+                let reading =
+                    camera_entity(controls).and_then(|camera| controls.readings.get(camera));
+                if let Some(stops) = reading {
+                    match samples.last() {
+                        Some(last) if (stops - last).abs() < threshold => calm += 1,
+                        Some(_) => calm = 0,
+                        None => {}
+                    }
+                    samples.push(stops);
+                }
+            }
+            let waited = (now - started).as_secs_f32();
+            let still = calm >= STILL_SAMPLES && frames >= 10;
+            if still || waited >= run.plan.metering.max_seconds {
+                finish_metering(run, key, waited, frames, &samples, still, controls)?;
+                RunPhase::Next
+            } else {
+                RunPhase::Metering {
+                    key,
+                    started,
+                    frames,
+                    next_sample,
+                    samples,
+                    calm,
+                }
+            }
+        }
+        RunPhase::Rewindowing {
+            capture,
+            problem,
+            until,
+            fine_since,
+        } => match (window_problem(run, window), fine_since) {
+            // Right again: a second and 30 frames for the new surface's
+            // history, then the capture.
+            (None, Some((since, frames))) if now - since >= REWINDOW_SETTLE && frames >= 30 => {
+                info!("plan: the window is right again before `{}`", capture.name);
+                run.window_note = Some(json!({ "was": problem, "fixed": true }));
+                begin_capture(run, capture, readings)
+            }
+            (None, fine_since) => RunPhase::Rewindowing {
+                capture,
+                problem,
+                until,
+                fine_since: Some(
+                    fine_since.map_or((now, 0), |(since, frames)| (since, frames + 1)),
+                ),
+            },
+            (Some(now_problem), _) if now >= until => {
+                if run.plan.strict {
+                    return Err(format!(
+                        "before `{}`: {now_problem}, after setting the window again for {:.0} s",
+                        capture.name,
+                        REWINDOW_WAIT.as_secs_f32()
+                    ));
+                }
+                warn!(
+                    "plan: before `{}`: {now_problem}; captured anyway (marked output_mismatch)",
+                    capture.name
+                );
+                run.window_note =
+                    Some(json!({ "was": problem, "fixed": false, "still": now_problem }));
+                begin_capture(run, capture, readings)
+            }
+            (Some(_), _) => RunPhase::Rewindowing {
+                capture,
+                problem,
+                until,
+                fine_since: None,
+            },
+        },
         RunPhase::Done => RunPhase::Done,
     }))
 }
@@ -618,6 +852,154 @@ fn start(run: &PlanRun, controls: &mut Controls) {
     }
     // The FPS limit row.
     controls.presentation.fps_limit = None;
+}
+
+/// The exposure the camera has as the plan starts.
+fn camera_ev100(controls: &Controls) -> Option<f32> {
+    controls
+        .cameras
+        .single()
+        .ok()
+        .map(|(.., exposure)| exposure.ev100)
+}
+
+/// The plan's camera.
+fn camera_entity(controls: &Controls) -> Option<Entity> {
+    controls.cameras.single().ok().map(|(camera, ..)| camera)
+}
+
+/// Freezes the camera's exposure at `ev100`: auto exposure off, the day
+/// clock no longer moving it.
+fn freeze_exposure(controls: &mut Controls, ev100: f32) {
+    controls.hold.0 = Some(ev100);
+    if let Ok((.., mut exposure)) = controls.cameras.single_mut() {
+        exposure.ev100 = ev100;
+    }
+}
+
+/// With `exposure = "metered"`, after a `set` that moved the camera (or the
+/// hour) somewhere not metered yet: starts metering it, or takes the
+/// exposure metered there before.
+fn meter_if_new(
+    run: &mut PlanRun,
+    set: &Set,
+    now: Instant,
+    controls: &mut Controls,
+) -> Result<Option<RunPhase>, String> {
+    if run.plan.exposure != ExposureMode::Metered
+        || (set.camera.is_none() && set.time_hours.is_none())
+    {
+        return Ok(None);
+    }
+    let Some(camera) = run.requested.camera else {
+        return Ok(None);
+    };
+    let key = (camera, run.requested.time_hours.map(f32::to_bits));
+    if run.metered_key == Some(key) {
+        return Ok(None);
+    }
+    if let Some(&ev100) = run.metered.get(&key) {
+        freeze_exposure(controls, ev100);
+        run.metered_key = Some(key);
+        run.metering_note =
+            Some(json!({ "camera": camera, "ev100": round3(ev100), "cached": true }));
+        info!("plan: camera {camera}: exposure EV100 {ev100:.3}, metered before");
+        return Ok(None);
+    }
+    let entity = camera_entity(controls).ok_or("there is no camera to meter")?;
+    // The state metered in.
+    let reference = run.plan.metering.set.clone();
+    apply(&reference, false, controls)?;
+    // From the same exposure every time: the day clock's (it writes it while
+    // nothing is held), or the camera's as the plan started.
+    controls.hold.0 = None;
+    if !controls.day_night.enabled
+        && let Some(base) = run.base_ev100
+        && let Ok((.., mut exposure)) = controls.cameras.single_mut()
+    {
+        exposure.ev100 = base;
+    }
+    let curve = run
+        .curve
+        .get_or_insert_with(|| crate::auto_exposure_curve(&mut controls.curves))
+        .clone();
+    controls.readings.forget(entity);
+    controls.commands.entity(entity).insert((
+        crate::metering_auto_exposure(curve, run.plan.metering.speed),
+        MeteringExposure,
+    ));
+    info!(
+        "plan: camera {camera}: metering the exposure in {}",
+        reference.to_json()
+    );
+    Ok(Some(RunPhase::Metering {
+        key,
+        started: now,
+        frames: 0,
+        next_sample: now + SAMPLE_EVERY,
+        samples: Vec::new(),
+        calm: 0,
+    }))
+}
+
+/// Auto exposure has settled (or `max_seconds` is up): its result goes into
+/// the camera's exposure, auto exposure goes off, and the camera is put back
+/// in the state the plan asked for.
+fn finish_metering(
+    run: &mut PlanRun,
+    key: MeterKey,
+    seconds: f32,
+    frames: u32,
+    samples: &[f32],
+    still: bool,
+    controls: &mut Controls,
+) -> Result<(), String> {
+    let Some(&stops) = samples.last() else {
+        return Err(format!(
+            "camera {}: auto exposure gave no reading in {:.0} s",
+            key.0, seconds
+        ));
+    };
+    let entity = camera_entity(controls).ok_or("there is no camera to meter")?;
+    let from = camera_ev100(controls).unwrap_or_default();
+    // Auto exposure adds `stops` to the picture's exposure: the same picture
+    // with a camera exposure that many stops lower.
+    let ev100 = from - stops;
+    controls
+        .commands
+        .entity(entity)
+        .remove::<(AutoExposure, MeteringExposure)>();
+    freeze_exposure(controls, ev100);
+    run.metered.insert(key, ev100);
+    run.metered_key = Some(key);
+    if !still {
+        warn!(
+            "plan: camera {}: auto exposure still moving after {seconds:.1} s (last samples {:?})",
+            key.0,
+            &samples[samples.len().saturating_sub(4)..]
+        );
+    }
+    info!(
+        "plan: camera {}: metered EV100 {ev100:.3} ({from:.3} {:+.3} stops) in {seconds:.2} s, {} samples",
+        key.0,
+        -stops,
+        samples.len()
+    );
+    run.metering_note = Some(json!({
+        "camera": key.0,
+        "ev100": round3(ev100),
+        "from_ev100": round3(from),
+        "auto_exposure_stops": round3(stops),
+        "seconds": round3(seconds),
+        "frames": frames,
+        "samples": samples.len(),
+        "last_samples": samples.iter().rev().take(5).rev().map(|s| round3(*s)).collect::<Vec<_>>(),
+        "converged": still,
+        "cached": false,
+    }));
+    // Back to what the plan asked for, from a cut.
+    let requested = run.requested.clone();
+    apply(&requested, run.plan.strict, controls)
 }
 
 /// Carries out a `set`. A setting this machine cannot run is set all the
@@ -754,7 +1136,7 @@ fn capture_line(
         .cameras
         .single()
         .ok()
-        .map(|(_, features, _, _, upscaling, camera)| (features, upscaling, camera));
+        .map(|(_, features, _, _, upscaling, camera, _)| (features, upscaling, camera));
     let features = view.map(|(features, ..)| features);
     if run.plan.strict
         && let Some(features) = features
@@ -794,7 +1176,9 @@ fn capture_line(
             "output_requested",
             run.plan.output.map_or(Value::Null, |[w, h]| json!([w, h])),
         ),
-        ("window_mode", run.window_mode.clone().into()),
+        // What the window is as this line is written, and what the plan asked.
+        ("window_mode", window_now(window).into()),
+        ("window_mode_requested", run.window_mode.clone().into()),
     ];
     if let Some(index) = run.requested.camera {
         extra.push(("camera", index.into()));
@@ -808,9 +1192,6 @@ fn capture_line(
         extra.push(("converged", settled.converged().into()));
     }
     if let Some(features) = features {
-        if let Some(reason) = controls.lighting_reasons.reason(features.lighting) {
-            extra.push(("lighting_unavailable", reason.into()));
-        }
         let solari = features.lighting == LightingTechnique::Solari
             && controls.lighting_reasons.solari.is_none();
         if solari {
@@ -830,6 +1211,26 @@ fn capture_line(
     extra.push(("time_hours", controls.day_night.time_hours.into()));
     extra.push(("day_cycle", controls.day_night.enabled.into()));
     extra.push(("clouds_frozen", readings.clouds.frozen().into()));
+    if let Some(ev100) = camera_ev100(controls) {
+        extra.push(("exposure_ev100", round3(ev100).into()));
+    }
+    let mode = if controls.hold.0.is_some() {
+        "metered"
+    } else if controls
+        .knobs
+        .as_deref()
+        .is_some_and(|knobs| knobs.auto_exposure)
+    {
+        "auto"
+    } else {
+        "fixed"
+    };
+    extra.push(("exposure_mode", mode.into()));
+    extra.push(("exposure_plan", run.plan.exposure.name().into()));
+    if let Some(output) = run.plan.output {
+        let size = window_size(window);
+        extra.push(("output_mismatch", (size != Some(output)).into()));
+    }
     for (key, value) in extra {
         line = bench::with_field(&line, key, value.to_string());
     }
@@ -973,6 +1374,17 @@ pub(crate) fn luma_grid(rgb: &[u8], width: usize, height: usize) -> Vec<f32> {
         .collect()
 }
 
+/// A picture with nothing in it: black (mean block luma under 1 of 255), or
+/// one flat colour (its blocks within half a level of each other).
+pub(crate) fn blank_frame(grid: &[f32]) -> bool {
+    let (low, high) = grid
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), v| {
+            (low.min(*v), high.max(*v))
+        });
+    grid.is_empty() || mean(grid) < 1.0 || high - low < 0.5
+}
+
 /// The mean absolute difference of two block grids, in luma levels.
 pub(crate) fn grid_change(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() {
@@ -1029,6 +1441,124 @@ fn append(out: &Path, line: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot write {}: {error}", out.display()))
 }
 
+/// How long the app may take to quit once the plan has ended.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+/// The plan asked the app to quit with `code`: if it has not after
+/// [`QUIT_WAIT`] (seen on macOS after a failed fullscreen request), the
+/// process ends anyway, so that a script never waits on a plan that is over.
+fn quit_soon(watchdog: bool, code: i32) {
+    if !watchdog {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(QUIT_WAIT);
+        eprintln!("plan: the app did not quit {QUIT_WAIT:?} after the plan ended; exiting {code}");
+        std::process::exit(code);
+    });
+}
+
+/// How long to wait for a monitor before taking the window as it comes
+/// (Wayland reports none).
+const MONITOR_WAIT: Duration = Duration::from_secs(3);
+/// How long a capture waits for a window set again.
+const REWINDOW_WAIT: Duration = Duration::from_secs(10);
+/// How long the window must be right again before the capture.
+const REWINDOW_SETTLE: Duration = Duration::from_secs(1);
+
+/// Starts measuring `capture`.
+fn begin_capture(run: &PlanRun, capture: Capture, readings: &Readings) -> RunPhase {
+    info!(
+        "plan: step {}: capture `{}` over {} frames",
+        run.next + 1,
+        capture.name,
+        capture.frames
+    );
+    readings.phases.start_recording();
+    RunPhase::Measuring {
+        capture,
+        frames: Vec::with_capacity(4096),
+        started: false,
+    }
+}
+
+/// How the window differs from what the plan set up: its size from
+/// `output`, or its mode from the one it was given.
+fn window_problem(run: &PlanRun, window: &WindowControl) -> Option<String> {
+    let Ok(primary) = window.windows.single() else {
+        return Some("there is no window".into());
+    };
+    let size = [
+        primary.resolution.physical_width(),
+        primary.resolution.physical_height(),
+    ];
+    if let Some(output) = run.plan.output
+        && size != output
+    {
+        return Some(format!(
+            "the window is {}x{}, not the output {}x{}",
+            size[0], size[1], output[0], output[1]
+        ));
+    }
+    if let Some(expected) = run.window_expected
+        && primary.mode != expected
+    {
+        return Some(format!(
+            "the window is {:?}, not {expected:?}",
+            primary.mode
+        ));
+    }
+    None
+}
+
+/// The window as it is: its mode as Bevy has it, and its size. (Where winit
+/// fell back from exclusive to borderless fullscreen, Bevy still says
+/// exclusive; the size is what the screenshots have.)
+fn window_now(window: &WindowControl) -> String {
+    let Ok(primary) = window.windows.single() else {
+        return "no window".into();
+    };
+    let mode = match primary.mode {
+        WindowMode::Windowed => "windowed".to_string(),
+        WindowMode::BorderlessFullscreen(_) => "borderless fullscreen".to_string(),
+        WindowMode::Fullscreen(_, VideoModeSelection::Specific(mode)) => format!(
+            "exclusive fullscreen {}x{} at {:.3} Hz",
+            mode.physical_size.x,
+            mode.physical_size.y,
+            mode.refresh_rate_millihertz as f32 / 1000.0
+        ),
+        WindowMode::Fullscreen(..) => "exclusive fullscreen".to_string(),
+    };
+    format!(
+        "{mode}, {}x{}",
+        primary.resolution.physical_width(),
+        primary.resolution.physical_height()
+    )
+}
+
+/// Why the window did not get the plan's size, and what to do about it.
+fn size_error(run: &PlanRun, size: Option<[u32; 2]>, output: [u32; 2]) -> String {
+    let mut error = format!(
+        "the window is {} after 10 s, not the plan's output {}x{} ({})",
+        size.map_or("missing".to_string(), |[w, h]| format!("{w}x{h}")),
+        output[0],
+        output[1],
+        run.window_mode
+    );
+    match run.window_choice {
+        Some(WindowChoice::Windowed(_)) => error.push_str(
+            ": a window cannot be larger than the desktop's work area (the screen less its \
+             taskbars and panels); use `fullscreen = true` for the screen's size, or a smaller `output`",
+        ),
+        Some(WindowChoice::BorderlessUnknownMonitor) => error.push_str(
+            ": no monitor is known (Wayland), so the window went borderless fullscreen at the \
+             monitor's own size; set `output` to that size, or run under X11/Xwayland for other sizes",
+        ),
+        _ => {}
+    }
+    error
+}
+
 /// How the window is to be shown for the plan's output size.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WindowChoice {
@@ -1038,6 +1568,9 @@ pub(crate) enum WindowChoice {
     Windowed([u32; 2]),
     /// Borderless fullscreen on the primary monitor: its own size.
     Borderless,
+    /// Borderless fullscreen on the monitor the window is on, when winit
+    /// knows none (Wayland): its size is whatever the window gets.
+    BorderlessUnknownMonitor,
     /// Exclusive fullscreen: the monitor switches to this video mode.
     Exclusive(VideoMode),
 }
@@ -1054,7 +1587,14 @@ pub(crate) fn choose_window(
     output: Option<[u32; 2]>,
     fullscreen: bool,
     monitor: Option<&Monitor>,
+    monitor_wait_over: bool,
+    exclusive: bool,
 ) -> Result<Option<WindowChoice>, String> {
+    if fullscreen && monitor.is_none() {
+        // Under Wayland winit knows no monitor: the window goes borderless
+        // on whatever monitor it is on, and its size is checked after.
+        return Ok(monitor_wait_over.then_some(WindowChoice::BorderlessUnknownMonitor));
+    }
     let Some(output) = output else {
         return Ok(Some(if fullscreen {
             WindowChoice::Borderless
@@ -1071,6 +1611,21 @@ pub(crate) fn choose_window(
     let size = UVec2::from_array(output);
     if monitor.physical_size() == size {
         return Ok(Some(WindowChoice::Borderless));
+    }
+    if !exclusive {
+        return Err(format!(
+            "the primary monitor ({}) is {}x{}, and output = [{}, {}] would switch its display mode \
+             (exclusive fullscreen), which only NVIDIA on Vulkan has been seen to survive (NVIDIA on \
+             Direct3D 12: DXGI_ERROR_INVALID_CALL; AMD on Vulkan: the surface is lost). Set output to \
+             [{}, {}], or `exclusive = true` to try the mode switch",
+            monitor.name.as_deref().unwrap_or("unnamed"),
+            monitor.physical_width,
+            monitor.physical_height,
+            output[0],
+            output[1],
+            monitor.physical_width,
+            monitor.physical_height,
+        ));
     }
     let current = monitor.refresh_rate_millihertz;
     monitor
@@ -1132,6 +1687,11 @@ fn apply_window(choice: &WindowChoice, window: &mut WindowControl) -> String {
             primary.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
             "borderless fullscreen".into()
         }
+        WindowChoice::BorderlessUnknownMonitor => {
+            crate::set_fullscreen(&mut primary, &mut window.display, true);
+            primary.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+            "borderless fullscreen (no monitor known)".into()
+        }
         WindowChoice::Exclusive(mode) => {
             primary.mode = WindowMode::Fullscreen(
                 MonitorSelection::Primary,
@@ -1179,6 +1739,7 @@ mod tests {
         let plan = prepare(plan).unwrap();
         let mut run = PlanRun::new(plan, true);
         run.screenshot_timeout = Duration::ZERO;
+        run.watchdog = false;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<DiagnosticsStore>()
@@ -1201,6 +1762,9 @@ mod tests {
             .init_resource::<DebugView>()
             .init_resource::<DisplayState>()
             .init_resource::<Clouds>()
+            .init_resource::<ExposureHold>()
+            .init_resource::<AutoExposureReadings>()
+            .init_resource::<Assets<AutoExposureCompensationCurve>>()
             .insert_resource(Tour::new())
             .insert_resource(Determinism::default())
             .insert_resource(run)
@@ -1217,13 +1781,17 @@ mod tests {
             RenderFeatures::default(),
             Transform::default(),
             FreeCameraState::default(),
+            Exposure { ev100: 13.5 },
         ));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app
     }
 
+    /// Runs until the plan exits. The test world has no monitor, so a
+    /// fullscreen plan first waits [`MONITOR_WAIT`] for one.
     fn run_to_exit(app: &mut App) -> AppExit {
-        for _ in 0..2000 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(60) {
             app.update();
             if let Some(exit) = app.should_exit() {
                 return exit;
@@ -1345,6 +1913,225 @@ mod tests {
     }
 
     #[test]
+    fn a_metered_plan_freezes_what_auto_exposure_reached_per_camera() {
+        let folder = test_folder("metered");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            exposure = "metered"
+            [defaults]
+            settle_frames = 2
+            settle_seconds = 0
+            capture_frames = 3
+            [[step]]
+            set = { camera = 2, ao = "hbao" }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "a" }
+            [[step]]
+            set = { upscaler = "fsr31" }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "b" }
+            [[step]]
+            set = { camera = 3 }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "c" }
+            [[step]]
+            set = { camera = 2 }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "d" }
+            "#,
+            &folder,
+        );
+        // Stand in for the GPU: auto exposure reaches +2 stops at camera 2
+        // and -1 at camera 3, while it runs.
+        let started = std::time::Instant::now();
+        let exit = loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                break exit;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the plan did not finish"
+            );
+            let world = app.world_mut();
+            let shown = world.resource::<ShownCamera>().0;
+            let metering = world
+                .query_filtered::<Entity, With<MeteringExposure>>()
+                .iter(world)
+                .next();
+            if let Some(camera) = metering {
+                let stops = if shown == 2 { 2.0 } else { -1.0 };
+                world
+                    .resource::<AutoExposureReadings>()
+                    .insert(camera, stops);
+            }
+        };
+        assert_eq!(exit, AppExit::Success);
+        let world = app.world_mut();
+        assert!(
+            world
+                .query_filtered::<(), Or<(With<AutoExposure>, With<MeteringExposure>)>>()
+                .iter(world)
+                .next()
+                .is_none()
+        );
+        assert_eq!(world.resource::<ExposureHold>().0, Some(11.5));
+
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let ev = |line: &Value| line["exposure_ev100"].as_f64().unwrap();
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|line| line["exposure_mode"] == "metered"));
+        assert_eq!(ev(&lines[0]), 11.5);
+        assert_eq!(lines[0]["metering"]["auto_exposure_stops"], 2.0);
+        assert_eq!(lines[0]["metering"]["from_ev100"], 13.5);
+        assert_eq!(lines[0]["metering"]["converged"], true);
+        // Metered in the reference state, captured in the one asked for.
+        assert_eq!(lines[0]["ao"], "Hbao");
+        // The same camera: the same exposure, no metering.
+        assert_eq!(ev(&lines[1]), 11.5);
+        assert!(lines[1]["metering"].is_null());
+        // Another camera, metered from the same starting exposure.
+        assert_eq!(ev(&lines[2]), 14.5);
+        assert_eq!(lines[2]["metering"]["from_ev100"], 13.5);
+        // Back at camera 2: what was metered there.
+        assert_eq!(ev(&lines[3]), 11.5);
+        assert_eq!(lines[3]["metering"]["cached"], true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_window_that_lost_its_size_is_set_again_before_a_capture() {
+        let folder = test_folder("rewindow");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            fullscreen = false
+            output = [1280, 720]
+            [defaults]
+            settle_frames = 2
+            settle_seconds = 0
+            capture_frames = 3
+            [[step]]
+            capture = { name = "a" }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "b" }
+            "#,
+            &folder,
+        );
+        let started = std::time::Instant::now();
+        let mut shrunk = false;
+        let exit = loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                break exit;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the plan did not finish"
+            );
+            let world = app.world_mut();
+            // After the first capture the desktop takes the window's size.
+            if !shrunk && world.resource::<PlanRun>().captures_done == 1 {
+                shrunk = true;
+                let mut windows = world.query::<&mut Window>();
+                windows
+                    .single_mut(world)
+                    .unwrap()
+                    .resolution
+                    .set(1000.0, 700.0);
+            }
+        };
+        assert_eq!(exit, AppExit::Success);
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0]["window_reasserted"].is_null());
+        assert_eq!(lines[1]["window_reasserted"]["fixed"], true);
+        assert!(
+            lines[1]["window_reasserted"]["was"]
+                .as_str()
+                .unwrap()
+                .contains("1000x700")
+        );
+        for line in &lines {
+            assert_eq!(line["output"], json!([1280, 720]));
+            assert_eq!(line["output_mismatch"], false);
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_output_the_monitor_has_no_mode_for_exits_3_at_once() {
+        let folder = test_folder("nomode");
+        let mut app = plan_app(
+            "output = [1920, 1080]
+exclusive = true
+[[step]]
+capture = { name = \"a\" }",
+            &folder,
+        );
+        // The A18 Pro's panel: no 1920x1080 mode.
+        app.world_mut().spawn((
+            monitor(
+                [2816, 1762],
+                120_000,
+                &[
+                    ([1920, 1200], 60_000, 32),
+                    ([2048, 1280], 60_000, 32),
+                    ([2408, 1506], 60_000, 32),
+                ],
+            ),
+            PrimaryMonitor,
+        ));
+        let started = std::time::Instant::now();
+        assert_eq!(run_to_exit(&mut app), AppExit::from_code(3));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_black_or_flat_picture_is_blank() {
+        let (width, height) = (64, 36);
+        let grid = |f: &dyn Fn(usize, usize) -> u8| {
+            let mut rgb = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    rgb.extend_from_slice(&[f(x, y); 3]);
+                }
+            }
+            luma_grid(&rgb, width, height)
+        };
+        assert!(blank_frame(&grid(&|_, _| 0)));
+        assert!(blank_frame(&grid(&|_, _| 128)));
+        assert!(blank_frame(&[]));
+        // The bar at the street's exposure: dark, not blank.
+        assert!(!blank_frame(&grid(&|x, _| 4 + (x / 8) as u8)));
+        assert!(!blank_frame(&grid(&|x, y| ((x * 3 + y * 5) % 200) as u8)));
+    }
+
+    #[test]
     fn a_strict_plan_fails_on_what_cannot_run() {
         let folder = test_folder("strict");
         let mut app = plan_app(
@@ -1425,23 +2212,37 @@ mod tests {
     fn the_window_is_borderless_where_the_monitor_has_the_size() {
         let panel = monitor([1920, 1080], 144_000, &[([1920, 1080], 144_000, 32)]);
         assert_eq!(
-            choose_window(Some([1920, 1080]), true, Some(&panel)),
+            choose_window(Some([1920, 1080]), true, Some(&panel), false, false),
             Ok(Some(WindowChoice::Borderless))
         );
         assert_eq!(
-            choose_window(None, true, None),
+            choose_window(None, true, Some(&panel), false, false),
             Ok(Some(WindowChoice::Borderless))
         );
         assert_eq!(
-            choose_window(None, false, None),
+            choose_window(None, false, None, false, false),
             Ok(Some(WindowChoice::AsItIs))
         );
         assert_eq!(
-            choose_window(Some([1280, 720]), false, None),
+            choose_window(Some([1280, 720]), false, None, false, false),
             Ok(Some(WindowChoice::Windowed([1280, 720])))
         );
-        // Fullscreen at a size needs the monitor.
-        assert_eq!(choose_window(Some([1920, 1080]), true, None), Ok(None));
+        // Without a monitor (Wayland): wait for one a while, then borderless
+        // on the monitor the window is on, its size checked after.
+        assert_eq!(
+            choose_window(Some([1920, 1080]), true, None, false, false),
+            Ok(None)
+        );
+        assert_eq!(choose_window(None, true, None, false, false), Ok(None));
+        // Another size than the monitor's needs `exclusive = true`.
+        let error = choose_window(Some([1280, 720]), true, Some(&panel), false, false).unwrap_err();
+        assert!(error.contains("exclusive = true"), "{error}");
+        for output in [Some([2560, 1440]), None] {
+            assert_eq!(
+                choose_window(output, true, None, true, false),
+                Ok(Some(WindowChoice::BorderlessUnknownMonitor))
+            );
+        }
     }
 
     #[test]
@@ -1459,7 +2260,7 @@ mod tests {
             ],
         );
         let Ok(Some(WindowChoice::Exclusive(mode))) =
-            choose_window(Some([1920, 1080]), true, Some(&panel))
+            choose_window(Some([1920, 1080]), true, Some(&panel), false, true)
         else {
             panic!("no exclusive mode");
         };
@@ -1474,13 +2275,13 @@ mod tests {
             &[([1920, 1080], 60_000, 32), ([1920, 1080], 100_000, 32)],
         );
         let Ok(Some(WindowChoice::Exclusive(mode))) =
-            choose_window(Some([1920, 1080]), true, Some(&other))
+            choose_window(Some([1920, 1080]), true, Some(&other), false, true)
         else {
             panic!("no exclusive mode");
         };
         assert_eq!(mode.refresh_rate_millihertz, 100_000);
 
-        let error = choose_window(Some([1000, 1000]), true, Some(&panel)).unwrap_err();
+        let error = choose_window(Some([1000, 1000]), true, Some(&panel), false, true).unwrap_err();
         assert!(error.contains("no 1000x1000 video mode"), "{error}");
         assert!(error.contains("2560x1440"), "{error}");
     }

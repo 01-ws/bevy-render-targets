@@ -1,7 +1,9 @@
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_platform::collections::hash_map::Entry;
+use std::sync::{atomic::AtomicU8, Arc};
+
 use bevy_render::{
-    render_resource::{StorageBuffer, UniformBuffer},
+    render_resource::{Buffer, BufferDescriptor, BufferUsages, StorageBuffer, UniformBuffer},
     renderer::{RenderDevice, RenderQueue},
     sync_world::RenderEntity,
     Extract,
@@ -17,24 +19,35 @@ pub(super) struct AutoExposureBuffers {
 pub(super) struct AutoExposureBuffer {
     pub(super) state: StorageBuffer<f32>,
     pub(super) settings: UniformBuffer<AutoExposureUniform>,
+    // CORTAO patch: `state` is copied here and read back for
+    // `AutoExposureReadings`; `readback_state` is one of the `READBACK_*`.
+    pub(super) readback: Buffer,
+    pub(super) readback_state: Arc<AtomicU8>,
+    /// The main-world camera.
+    pub(super) camera: Entity,
 }
+
+/// The read-back buffer is free, holds a copy not yet mapped, or is mapped.
+pub(super) const READBACK_IDLE: u8 = 0;
+pub(super) const READBACK_COPIED: u8 = 1;
+pub(super) const READBACK_MAPPING: u8 = 2;
 
 #[derive(Resource)]
 pub(super) struct ExtractedStateBuffers {
-    changed: Vec<(Entity, AutoExposure)>,
+    changed: Vec<(Entity, Entity, AutoExposure)>,
     removed: Vec<Entity>,
 }
 
 pub(super) fn extract_buffers(
     mut commands: Commands,
-    changed: Extract<Query<(RenderEntity, &AutoExposure), Changed<AutoExposure>>>,
+    changed: Extract<Query<(RenderEntity, Entity, &AutoExposure), Changed<AutoExposure>>>,
     mut removed: Extract<RemovedComponents<AutoExposure>>,
     render_entities: Extract<Query<&RenderEntity>>,
 ) {
     commands.insert_resource(ExtractedStateBuffers {
         changed: changed
             .iter()
-            .map(|(entity, settings)| (entity, settings.clone()))
+            .map(|(entity, camera, settings)| (entity, camera, settings.clone()))
             .collect(),
         // CORTAO patch: the buffers are kept by render entity, and
         // `RemovedComponents` gives main-world entities: upstream removed
@@ -54,7 +67,7 @@ pub(super) fn prepare_buffers(
     mut extracted: ResMut<ExtractedStateBuffers>,
     mut buffers: ResMut<AutoExposureBuffers>,
 ) {
-    for (entity, settings) in extracted.changed.drain(..) {
+    for (entity, camera, settings) in extracted.changed.drain(..) {
         let (min_log_lum, max_log_lum) = settings.range.into_inner();
         let (low_percent, high_percent) = settings.filter.into_inner();
         let initial_state = 0.0f32.clamp(min_log_lum, max_log_lum);
@@ -79,9 +92,20 @@ pub(super) fn prepare_buffers(
                 value.settings.write_buffer(&device, &queue);
             }
             Entry::Vacant(entry) => {
+                let mut state = StorageBuffer::from(initial_state);
+                // CORTAO patch: copied out for the read-back.
+                state.add_usages(BufferUsages::COPY_SRC);
                 let value = entry.insert(AutoExposureBuffer {
-                    state: StorageBuffer::from(initial_state),
+                    state,
                     settings: UniformBuffer::from(settings),
+                    readback: device.create_buffer(&BufferDescriptor {
+                        label: Some("auto exposure readback"),
+                        size: 4,
+                        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }),
+                    readback_state: Arc::new(AtomicU8::new(READBACK_IDLE)),
+                    camera,
                 });
 
                 value.state.write_buffer(&device, &queue);

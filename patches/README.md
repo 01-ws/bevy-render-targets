@@ -381,3 +381,18 @@ after a cut differed from a later one by FLIP 0.25.
 
 Turning auto exposure on again starts it from exposure 0, as a new camera
 does.
+
+### Reading what auto exposure reached (`AutoExposureReadings`)
+
+Bevy keeps auto exposure's result in a GPU buffer only. Capture plans with
+`exposure = "metered"` (docs/capture-plan.md) need it on the CPU, to freeze
+it into the camera's `Exposure`:
+
+- each view's buffer gets a 4-byte `MAP_READ` copy; the node copies the
+  state into it after its passes when the last copy has been read
+  (`buffers.rs`, `READBACK_*`), and `map_readbacks` maps it in
+  `RenderSystems::Cleanup`, after the frame is submitted, as `gpu_readback`
+  does;
+- the value, in stops added to the view's exposure, goes to
+  `AutoExposureReadings`, a resource shared by the main and render worlds,
+  by main-world camera. It is a frame or two late.

@@ -30,8 +30,10 @@ TOML. Top-level keys, all optional:
 | --- | --- | --- |
 | `deterministic` | `false` | Determinism mode (below). `BISTRO_DETERMINISTIC=1` turns it on too |
 | `output` | none | `[width, height]` in physical pixels: the window's size, and so the screenshots'. See "Output size" |
-| `fullscreen` | `true` | Fullscreen (borderless, or exclusive for an `output` the monitor is not). `false`: a window, of `output` if given |
+| `fullscreen` | `true` | Borderless fullscreen at the monitor's size. `false`: a window, of `output` if given (below the desktop's work area only) |
+| `exclusive` | `false` | Allows an `output` the monitor is not: exclusive fullscreen, a display mode switch that only NVIDIA on Vulkan has survived (see "Output size"). Without it such an `output` stops the plan |
 | `hide_ui` | `true` | Hide the menu bar (`H`) and the performance overlay (`F1`), which would be in the screenshots |
+| `exposure` | `"fixed"` | `"metered"` meters each camera with auto exposure and freezes it (see "Exposure"); `metering = { ... }` sets how |
 | `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
 | `warmup_seconds` | `10` | Seconds after the scene is in (both glTF scenes and their lights) before the first step: pipelines compile, the street's reflections are taken |
 | `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
@@ -170,9 +172,14 @@ and `gpu_total_ms` (with `BISTRO_GPU_TIMINGS=1`), `cpu_ms`, `cpu_phases`,
 From the plan: `step` (the capture name), `step_index` (in the expanded
 plan, from 1), `capture_index`, `plan`, `run_started_unix_ms`, `requested`
 (every setting the plan asked for so far, in the plan's names),
-`deterministic`, `output_requested`, `window_mode` (what the window was asked
-to be: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
-32 bit`, `windowed 1920x1080`...), `camera` and `camera_name`, `settled`
+`deterministic`, `output_requested`, `window_mode` (the window as the line is
+written: its mode as Bevy has it and its size, e.g. `borderless fullscreen,
+3840x2160`; where winit fell back from exclusive to borderless, Bevy still
+says exclusive, the size is the truth), `window_mode_requested` (what the plan
+set up: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
+32 bit`, `windowed 1920x1080`...), `blank_frame` (the screenshot is black
+or one flat colour: block luma mean under 1, or blocks within half a level;
+the log warns, and a strict plan stops), `camera` and `camera_name`, `settled`
 (`frames`, `seconds`, `reflections`: whether the street's cubemap was
 finished, `converged`, and with `until_stable` an `until_stable` object:
 `still`, `samples`, the last `changes` between samples and `luma_first`,
@@ -193,12 +200,63 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
   bench variable (`BISTRO_BENCH_SECONDS`, `BISTRO_BENCH_MOTION=tour`,
   `--benchmark`) is set alongside.
 - `3`: a step could not be carried out: a camera that is not in the scene,
-  a strict plan's setting that cannot run, the window not at `output` after
-  10 s, no monitor known, a line that could not be written.
+  a strict plan's setting that cannot run, an `output` the monitor is not
+  without `exclusive = true`, or no video mode for it, the window not at
+  `output` after 10 s, a line that could not be written, a strict plan's
+  blank frame or window that stays wrong; and whatever else stops a plan:
+  a rendering error (the swapchain refusing an exclusive mode, a surface
+  lost on the mode change: the plan replaces Bevy's render error handler),
+  a panic (a hook prints the panic, then exits 3), or no frame for 60 s.
+
+A plan never hangs once it is over: if the app has not quit 10 s after the
+plan asked it to (seen on macOS after a failed fullscreen request), the
+process exits with the plan's code. Before 2026-12-10 the demo's `main`
+dropped the app's exit code, and a failed plan could exit 0.
 
 Frames are presented without vsync and without the FPS limit while a plan
 runs (the VSync and FPS limit rows are set as the plan starts), as a
 benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
+
+## Exposure
+
+`exposure` (plan level) says how the camera is exposed:
+
+- `"fixed"` (the default): the camera's exposure as the demo starts
+  (`BISTRO_EXPOSURE`, or the day clock's with `time_hours`), auto exposure as
+  the steps set it (off in determinism mode). Interiors are dark: the
+  exposure is the street's by day (the bar's block luma is about 7.5 of 255).
+- `"metered"`: on every camera (or hour, `time_hours`) the plan goes to for
+  the first time, the demo meters it, then freezes the result:
+  1. the camera is put in the metering state: `metering.set`, by default
+     raster lighting, no upscaler, CORTAO (on top of what the plan has set);
+  2. from the exposure the plan started with (or the day clock's), the
+     demo's auto exposure runs, adapting `metering.speed` stops a second
+     (default 6; Bevy's own is 1 to 3);
+  3. its result is read back from the GPU every 0.25 s (a `bevy_post_process`
+     patch, `AutoExposureReadings`); when it moves less than
+     `metering.stable_threshold` stops (default 0.005) four times in a row,
+     or after `metering.max_seconds` (default 20), it is taken: auto exposure
+     adds that many stops, so the camera's `Exposure::ev100` is lowered by it;
+  4. auto exposure goes off, the exposure is held there (the day clock does
+     not move it), and the camera is put back in the state the plan asked
+     for, from a camera cut. The plan's next `settle` follows.
+
+  Every state captured at that camera (upscalers, qualities, AO techniques,
+  Solari) then has the same exposure. Going back to a camera metered before
+  takes its exposure again without metering. A step cannot turn
+  `auto_exposure` on in a metered plan.
+
+```toml
+exposure = "metered"
+metering = { max_seconds = 20, stable_threshold = 0.005, speed = 6, set = { ao = "cortao" } }
+```
+
+Each line records `exposure_ev100` (the camera's exposure while it was
+captured), `exposure_mode` (`metered`, `fixed`, or `auto` when auto exposure
+ran) and `exposure_plan`. The first line after a metering has `metering`:
+`camera`, `ev100`, `from_ev100`, `auto_exposure_stops`, `seconds`, `frames`,
+`samples`, `last_samples`, `converged` (`false` when `max_seconds` was up:
+the log warns), `cached` (`true` when taken from an earlier metering).
 
 ## Determinism
 
@@ -217,7 +275,8 @@ with or without a plan) is applied once, as the scene's switches exist:
   It is on for the first frames and taken off then; until the
   `bevy_post_process` patch (2026-12-09, `patches/README.md`) Bevy 0.20.1
   went on adapting after that, and a cut into the bar brightened for ten
-  seconds;
+  seconds (by about a third on the BC-250 run of 2026-12-09, which was
+  taken for the reflection probe settling: it was this);
 - the camera is static: free movement off, as on a static camera.
 
 The rest is up to the plan: `[defaults]` and matrices put the same settle
@@ -237,30 +296,59 @@ What it does not make identical, and why a comparison needs thresholds:
 
 Screenshots from different GPUs compare pixel for pixel only at the same
 size. `output = [w, h]` asks for it, and every line records `output` (what
-the window really had) next to `output_requested`.
+the window really had) next to `output_requested`, and `output_mismatch`
+(`true` when they differ).
 
 - **The monitor has that size**: borderless fullscreen on the primary
   monitor (as `BISTRO_FULLSCREEN` and Alt+Enter). Nothing changes on the
-  display. The most reliable case: run at the monitor's native size.
-- **It does not**: exclusive fullscreen on the primary monitor in a video
+  display. The default, and the only case that works on every GPU and API
+  tried (NVIDIA, AMD, Intel; Vulkan and Direct3D 12; Metal): run at the
+  monitor's native size.
+- **It does not**: the plan stops (exit 3) and says the monitor's size,
+  unless it opts in with `exclusive = true`: then exclusive fullscreen on the
+  primary monitor in a video
   mode of exactly that size (Bevy 0.20.1's
   `WindowMode::Fullscreen(MonitorSelection::Primary,
   VideoModeSelection::Specific(..))`), at the monitor's current refresh
   rate if it offers one at that size, else the highest, and the deepest
-  colour. The display switches mode for the run.
+  colour. The display switches mode for the run. Only NVIDIA on Vulkan has
+  been seen to survive it: NVIDIA on Direct3D 12 failed to create the
+  swapchain (`DXGI_ERROR_INVALID_CALL`, 0x887A0001), AMD on Vulkan lost the
+  surface ("Surface is not configured for presentation"), an A18 Pro had no
+  such mode. Each of those now stops the plan with exit 3 and a message
+  (see "Exit codes"). There is no fallback: borderless fullscreen is always
+  the monitor's own size, not the output.
 - **No mode of that size**: the plan stops (exit 3) and names the sizes the
   monitor has.
+- **No monitor known** (a Wayland session: winit reports none there): after
+  3 s the window goes borderless fullscreen on the monitor it is on, at that
+  monitor's own size, which is then checked against `output`. Set `output`
+  to the panel's native size. Under Wayland that is the only size a plan can
+  have: no exclusive modes, and no monitor list to choose from. For other
+  sizes run under X11 or Xwayland (`WAYLAND_DISPLAY` unset).
 - `fullscreen = false`: a window of that many pixels (the demo's scale
-  factor is overridden to 1).
+  factor is overridden to 1). Only below the desktop's work area: a window
+  cannot be as large as the screen less its taskbars and panels (2560x1440
+  on a desktop with a 69-pixel panel gives 2560x1371), so a windowed plan at
+  the native size waits 10 s and stops. Use fullscreen for the native size.
 
 After asking, the plan waits up to 10 s for the window to have the size and
-stops (exit 3) if it does not.
+stops (exit 3) if it does not, saying why where it can.
+
+**Before every capture** the window is checked again: its size must still be
+`output` and its mode the one it was given. A compositor can take
+fullscreen away mid-run (seen under GNOME Wayland: captures at 1600x863 and
+2560x1371 between ones at 2560x1440). Then the window is asked for again,
+and the capture waits until it is right for a second and 30 frames (at most
+10 s). The line records it as `window_reasserted` (`was`, `fixed`). If it
+is still wrong, the capture is taken and marked `output_mismatch: true`, or
+with `strict = true` the plan stops (exit 3).
 
 Limits:
 
 - Exclusive fullscreen is a mode switch: some displays and drivers scale
-  the picture or take seconds to settle. Wayland has no exclusive
-  fullscreen: Bevy falls back to borderless and the size check then fails.
+  the picture or take seconds to settle, and Windows refuses mode switches
+  while the screen saver runs. Wayland has no exclusive fullscreen.
   Exclusive mode has not been tried on macOS. Prefer a monitor whose native
   size is the output.
 - The refresh rate changes with the mode, which matters for vsync timings
@@ -302,7 +390,10 @@ cargo xtask fidelity <reference dir|jsonl> <candidate dir|jsonl>
   default `fidelity-report.md`): both machines, the thresholds, the flagged
   pairs, all pairs, the unpaired names.
 - Flags a pair outside any threshold given, or whose pictures differ in size
-  or do not read. Exit code 1 when a pair is flagged, 0 otherwise.
+  or do not read, and always a pair where either picture is blank (black, or
+  luma within half a level everywhere: `reference blank`, `candidate
+  blank`), which no threshold would show as clearly. Exit code 1 when a pair
+  is flagged, 0 otherwise.
 
 ## Example plans
 
@@ -319,13 +410,14 @@ A minimal plan:
 
 ```toml
 deterministic = true
-output = [1920, 1080]
+exposure = "metered"
+output = [3840, 2160]   # the monitor's native size
 
 [[step]]
 set = { camera = 2, lighting = "raster", ao = "cortao", upscaler = "dlss", quality = "performance" }
 
 [[step]]
-settle = { frames = 90, seconds = 1.5 }
+settle = { frames = 90, seconds = 1.5, until_stable = true, max_seconds = 20 }
 
 [[step]]
 capture = { name = "paris-dlss-perf", frames = 300 }
