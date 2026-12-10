@@ -2171,7 +2171,7 @@ fn update_selectors(
     mut shown_camera: ResMut<ShownCamera>,
     mut street_probe: Local<Option<bool>>,
     mut rows: Query<(&SelectorRow, &mut Node)>,
-    mut values: Query<(&SelectorValue, &mut Text, &mut TextColor)>,
+    mut values: Query<(&SelectorValue, &mut Text, &mut TextColor, &mut TextFont)>,
     mut arrows: Query<
         (&Hovered, Has<Pressed>, &mut BackgroundColor),
         (With<SelectorArrow>, Without<WidgetButton>),
@@ -2227,7 +2227,7 @@ fn update_selectors(
             node.display = wanted;
         }
     }
-    for (value, mut text, mut color) in &mut values {
+    for (value, mut text, mut color, mut font) in &mut values {
         let kind = value.0;
         let staged = kind
             .fields()
@@ -2248,6 +2248,11 @@ fn update_selectors(
         let wanted = if staged { PENDING_COLOR } else { Color::WHITE };
         if color.0 != wanted {
             color.0 = wanted;
+        }
+        // Two values in the box: smaller, to stay on one line.
+        let size = if staged { 8.0 } else { 9.5 };
+        if !matches!(font.font_size, bevy::text::FontSize::Px(px) if px == size) {
+            font.font_size = bevy::text::FontSize::Px(size);
         }
     }
     for (hovered, pressed, mut background) in &mut arrows {
