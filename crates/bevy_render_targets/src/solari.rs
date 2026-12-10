@@ -85,6 +85,7 @@ pub(crate) fn build(app: &mut App) {
     app.add_plugins(SolariPlugins);
     app.insert_resource(method.unwrap_or_else(DefaultOpaqueRendererMethod::forward));
     app.init_resource::<SolariSceneRules>()
+        .init_resource::<SolariSceneProgress>()
         .add_systems(Update, sync_lighting.after(crate::sync_ao_technique))
         .add_systems(PostUpdate, sync_raytracing_meshes);
 }
@@ -290,6 +291,14 @@ struct SceneState {
     rejected: HashSet<Entity>,
 }
 
+/// How many meshes [`sync_raytracing_meshes`] has still to look at, while a
+/// camera uses Solari (0 otherwise): the raytraced scene is incomplete until
+/// it is 0. [`crate::RenderReadiness`] waits for it.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SolariSceneProgress {
+    pub pending: usize,
+}
+
 /// Gives the scene's meshes to Solari while a camera uses it, and takes them
 /// back afterwards. Preparing a mesh can mean generating tangents, so a frame
 /// only does a few milliseconds of it.
@@ -308,6 +317,7 @@ fn sync_raytracing_meshes(
     ours: Query<(Entity, &Mesh3d, &MeshMaterial3d<StandardMaterial>), With<SolariMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     materials: Res<Assets<StandardMaterial>>,
+    mut progress: ResMut<SolariSceneProgress>,
     mut state: Local<SceneState>,
 ) {
     if cameras.is_empty() && !rules.keep_without_camera {
@@ -317,6 +327,7 @@ fn sync_raytracing_meshes(
                 .remove::<(RaytracingMesh3d, SolariMesh)>();
         }
         state.rejected.clear();
+        progress.set_if_neq(SolariSceneProgress { pending: 0 });
         return;
     }
 
@@ -338,6 +349,7 @@ fn sync_raytracing_meshes(
     }
 
     let start = std::time::Instant::now();
+    let mut joined = 0;
     for (entity, mesh_handle, material_handle) in &candidates {
         if state.rejected.contains(&entity) {
             continue;
@@ -380,10 +392,19 @@ fn sync_raytracing_meshes(
         commands
             .entity(entity)
             .insert((RaytracingMesh3d(mesh_handle.0.clone()), SolariMesh));
+        joined += 1;
         if start.elapsed().as_millis() > 6 {
             break;
         }
     }
+    // The ones still without a decision (left for the next frame, or waiting
+    // for their mesh or material to load).
+    let pending = candidates
+        .iter()
+        .filter(|(entity, ..)| !state.rejected.contains(entity))
+        .count()
+        .saturating_sub(joined);
+    progress.set_if_neq(SolariSceneProgress { pending });
 }
 
 /// A material that emits light: a light source for Solari.

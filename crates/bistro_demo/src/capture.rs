@@ -47,15 +47,16 @@ use bevy::{
     },
 };
 use bevy_render_targets::{
-    LightingReasons, LightingTechnique, RenderFeatures, RendererCapabilities,
-    SolariDenoiserReasons, UpscalerReasons,
+    LightingReasons, LightingTechnique, ReadinessOutcome, RenderFeatures, RenderReadiness,
+    RendererCapabilities, SolariDenoiserReasons, UpscalerReasons,
 };
 use serde_json::{Value, json};
 
-use crate::bench::{self, FramePhases, SceneReady, Upscaling};
+use crate::bench::{self, FramePhases, Upscaling};
 use crate::capture_plan::{self, Action, Capture, ExposureMode, Plan, Set, Settle};
 use crate::clouds::Clouds;
 use crate::display::{DebugView, Presentation};
+use crate::loading::LoadingScreen;
 use crate::settings::{CAMERA_NAMES, SettingsRoot, ShownCamera, go_to_camera, select_denoiser};
 use crate::solari_reference::ReferenceAccumulation;
 use crate::tour::Tour;
@@ -458,7 +459,8 @@ struct WindowControl<'w, 's> {
 struct Readings<'w> {
     time: Res<'w, Time<Real>>,
     phases: Res<'w, FramePhases>,
-    scene: Res<'w, SceneReady>,
+    readiness: Res<'w, RenderReadiness>,
+    loading: Option<Res<'w, LoadingScreen>>,
     diagnostics: Res<'w, DiagnosticsStore>,
     adapter: Option<Res<'w, RenderAdapterInfo>>,
     probe: Option<Res<'w, street_probe::Capture>>,
@@ -546,8 +548,19 @@ fn step(
                 info!("plan: window {}", run.window_mode);
                 window_set = true;
             }
-            if window_set && readings.scene.ready() {
-                info!("plan: scene ready");
+            // The plan never starts on a picture that is still loading, and
+            // never waits for it forever: past the readiness timeout
+            // (`BISTRO_READY_TIMEOUT`) it stops with what was still pending.
+            if let Some(ReadinessOutcome::TimedOut { at, pending }) = readings.readiness.outcome() {
+                return Err(format!(
+                    "the scene was not ready to render after {:.0} s, still pending: {pending}",
+                    at.as_secs_f32()
+                ));
+            }
+            let handed_off = readings.readiness.ready()
+                && readings.loading.as_ref().is_none_or(|screen| screen.gone());
+            if window_set && handed_off {
+                info!("plan: scene ready to render");
                 RunPhase::Sizing {
                     until: now + Duration::from_secs(10),
                 }
@@ -2081,7 +2094,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<DiagnosticsStore>()
             .init_resource::<FramePhases>()
-            .insert_resource(SceneReady::loaded())
+            .insert_resource(RenderReadiness::already_ready())
             .insert_resource(RendererCapabilities::default())
             .init_resource::<SolariDenoiserReasons>()
             .init_resource::<LightingReasons>()
@@ -2747,6 +2760,43 @@ capture = { name = \"a\" }",
         // The bar at the street's exposure: dark, not blank.
         assert!(!blank_frame(&grid(&|x, _| 4 + (x / 8) as u8)));
         assert!(!blank_frame(&grid(&|x, y| ((x * 3 + y * 5) % 200) as u8)));
+    }
+
+    /// A plan waits for the render readiness before its first step, and a
+    /// readiness that times out stops it with exit code 3: it never hangs.
+    #[test]
+    fn a_plan_waits_for_readiness_and_stops_when_it_times_out() {
+        let folder = test_folder("not-ready");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            [[step]]
+            capture = { name = "a", frames = 1 }
+            "#,
+            &folder,
+        );
+        let mut readiness = RenderReadiness::new(Duration::from_secs(1), 2);
+        readiness.require(crate::loading::SCENE, "Scene placed");
+        app.insert_resource(readiness);
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(app.should_exit().is_none(), "the plan did not wait");
+        assert!(matches!(
+            app.world().resource::<PlanRun>().phase,
+            RunPhase::Loading { .. }
+        ));
+        app.world_mut()
+            .resource_mut::<RenderReadiness>()
+            .advance(Duration::from_secs(2));
+        assert_eq!(run_to_exit(&mut app), AppExit::from_code(3));
+        assert!(
+            !folder.join("plan.jsonl").is_file() || {
+                let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+                text.is_empty()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

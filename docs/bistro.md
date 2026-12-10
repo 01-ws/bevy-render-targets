@@ -572,8 +572,9 @@ Used by `scripts/bench_bistro.ps1` / `bench_matrix.ps1`:
 
 | Variable | Effect |
 | --- | --- |
-| `BISTRO_BENCH_SECONDS=n` | Measure `n` seconds once both scenes and their lights are in, write one JSON line, exit |
-| `BISTRO_BENCH_WARMUP=n` | Warm-up seconds before measuring (default 12) |
+| `BISTRO_BENCH_SECONDS=n` | Measure `n` seconds once the scene is ready to render (see "Loading screen") and the warm-up is over, write one JSON line, exit. A scene not ready within `BISTRO_READY_TIMEOUT` exits 3 with what was pending, and writes no line |
+| `BISTRO_BENCH_WARMUP=n` | Warm-up seconds before measuring, counted from the handoff (default 12) |
+| `BISTRO_READY_TIMEOUT=n` | Seconds the loading screen waits for the scene to be ready to render (default 120); see "Loading screen" |
 | `BISTRO_BENCH_FRAMES=1` | Adds every measured frame time to the line (`frame_ms`), for stutter |
 | `BISTRO_BENCH_OUT=path` | JSONL output (default `bistro_bench.jsonl`) |
 | `BISTRO_BENCH_LABEL=text` | Cell label copied into the line |
@@ -652,6 +653,48 @@ powershell -ExecutionPolicy Bypass -File scripts\bench_bistro.ps1 -Adapter AMD -
 have their own spans (`cortao`, `cacao`, `hbao`, `fsr3_upscale`). DLSS, FSR 4 and
 XeSS run on their own command lists and are not timed.
 
+## Loading screen
+
+The demo starts behind an opaque loading screen (the project's name, a bar,
+and each condition with how far it is) and hands off to the scene only when
+it is ready to look right. The scene renders underneath all along: that is
+what compiles its pipelines, draws its shadow maps and takes the street's
+cubemaps. The readiness is `bevy_render_targets::RenderReadiness`
+(`crates/bevy_render_targets/src/readiness.rs`), usable by any app; the
+screen and the demo's own conditions are `crates/bistro_demo/src/loading.rs`.
+
+| Condition | Met when | Bevy 0.20 API |
+| --- | --- | --- |
+| `assets` | The glTF files (and the environment maps without the atmosphere) and everything they depend on are loaded. A failed file is listed and not waited for | `AssetServer::get_recursive_dependency_load_state` on each `Handle<Gltf>` (its `#Scene0` does not list the textures) |
+| `uploads` | Every texture, mesh and `StandardMaterial` extracted to the render world has its GPU version, including those Bevy deferred to later frames (upload budget, a material waiting for its textures) | `ExtractedAssets<A>` before and `RenderAssets<A>` / `ErasedRenderAssets` after `prepare_assets::<A>`, in the render world, reported to the main world |
+| `pipelines` | No pipeline is queued or compiling. A pipeline that failed is counted, not waited for | `PipelineCache::waiting_pipelines` and `pipelines()`, after the queue is processed (`RenderSystems::Cleanup`) |
+| `scene` | Every glTF scene is instanced and the lamps' lights are placed | `WorldInstanceReady` (bench.rs `SceneReady`) |
+| `reflections` | The street's cubemap has been taken and filtered twice (not with Solari, nor without the street probe) | `street_probe::Capture::settled`, the same signal a plan's settle waits for |
+| `raytraced_scene` | Under Solari: no mesh is left to convert for ray tracing | `SolariSceneProgress` |
+
+When all hold, 10 more frames must pass with every condition still met, no
+new texture, mesh or material uploaded (one that changes and is prepared
+again, such as a lamp material at dusk, does not count) and no pipeline
+added. Shadow maps have no signal of their own: they are drawn every frame once their pipelines exist, so
+"pipelines compiled, then 10 frames" covers them. The overlay then fades out
+(0.4 s) and one line is logged, of this form (the times are made up, not
+measured):
+
+```
+render ready after 21.4 s (assets 6.2 s, uploads 9.8 s, scene 10.1 s, pipelines 14.6 s, reflections 21.2 s; then 10 stable frames)
+```
+
+Each time is when that condition was last met (a condition can be met, then
+unmet again by a later stage: uploads go pending again when the scene's
+materials are fixed at instancing). If the scene is not ready within
+`BISTRO_READY_TIMEOUT` seconds (120 by default), the screen says what is
+still pending for 5 s and shows the scene anyway, and the log has
+`render not ready after 120.0 s, still pending: ...`. A capture plan and a
+scripted benchmark stop there with exit code 3 and that list instead: their
+pictures and timings never include the loading screen or a scene still
+loading. A plan's `warmup_seconds` and `BISTRO_BENCH_WARMUP` count from the
+handoff.
+
 ## Assets
 
 The Bistro assets are **part of the project**, in `assets/bistro/` and
@@ -686,6 +729,43 @@ The preparation script:
    backup of the next step). `ATTRIBUTION.md` is a committed file: after a
    change to these steps, change it too.
 5. Runs `bistro_texprep` (below) to give every texture a full mip chain.
+
+### Scene textures live on the GPU only
+
+The scene's textures are 1.75 GB of BC7 (`assets/bistro/Textures`, with their mip
+chains). Bevy's glTF loader keeps a copy of every texture in the main world
+by default (`GltfLoaderSettings::load_materials` is
+`RenderAssetUsages::default()`, both worlds, and the loader hands it to each
+texture as its `asset_usage`), so the demo held those 1.75 GB twice: once in
+VRAM and once in ordinary memory. On a GPU that shares its memory with the
+CPU (Apple silicon, AMD APUs, Intel integrated graphics) both copies come out
+of the same pool, so the copy cost as much graphics memory as the textures
+themselves.
+
+The demo loads the three glTF files with `load_materials =
+RenderAssetUsages::RENDER_WORLD` (`gpu_only_textures` in `main.rs`): Bevy
+uploads each texture and drops its pixels from the main world, which keeps
+only the image's size and format. Nothing reads scene texels on the CPU:
+
+- The material fixes at load (`fix_scene_materials`, `stage_lamps`,
+  `stage_translucency`) change `StandardMaterial` parameters and texture
+  handles, never images. A changed material is prepared again from the
+  textures already in the render world; no texture is uploaded again.
+- Solari reads meshes on the CPU, not textures. The only `Assets<Image>`
+  users in the workspace (`clouds.rs`, `street_probe.rs`,
+  `spawn_interior_probe`, Bevy's `GeneratedEnvironmentMapLight` for the
+  street cubemap) work on images of their own, or read only an image's size.
+- The prefiltered environment maps (`BISTRO_NO_ATMOSPHERE=1`) are loaded the
+  same way (`ImageLoaderSettings::asset_usage`): only the GPU reads them.
+
+The meshes keep their main-world copy (`load_meshes` stays at both worlds,
+~241 MB): Solari reads them on the CPU and rewrites their vertex layout
+(`make_mesh_raytraceable`).
+
+A texture without a main-world copy cannot be uploaded again. Bevy's
+renderer recovery (`RenderErrorPolicy::Recover`, which re-extracts every
+asset after a lost device) would lose the scene's textures; the demo does not
+use it (a lost device ends the run).
 
 ### Texture mip chains (`bistro_texprep`)
 
@@ -1107,7 +1187,8 @@ removed. The two inside are at eye height for the scene (it is built about
   copy, and reports "runtime not found" elsewhere.
 - The scene is about 3.7M triangles and ~745 MB of assets (1.8 GB of BC7
   textures once `bistro_texprep` has added mips); expect a slow first load and
-  several GB of VRAM.
+  several GB of VRAM. The textures are held on the GPU only (see "Scene
+  textures live on the GPU only" above); the meshes are in memory twice.
 - **DX12 used to be 2-4x slower than Vulkan** because Bevy turned bindless
   materials off on DX12. The workspace patches Bevy for that
   (`patches/README.md`): AMD DX12 went from 35 to 70 FPS. The Iris Xe on DX12
