@@ -932,7 +932,7 @@ pub fn derive_as_bind_group(ast: syn::DeriveInput) -> Result<TokenStream> {
     // https://github.com/bevyengine/bevy/issues/16988.
     let bindless_count_syntax = match attr_bindless_count {
         Some(BindlessSlabResourceLimitAttr::Auto) => {
-            // CORTAO patch: the device decides; see `auto_bindless_slab_resource_limit`.
+            // bevy-render-targets patch: the device decides; see `auto_bindless_slab_resource_limit`.
             quote! { #render_path::render_resource::auto_bindless_slab_resource_limit() }
         }
         Some(BindlessSlabResourceLimitAttr::Limit(ref count)) => {

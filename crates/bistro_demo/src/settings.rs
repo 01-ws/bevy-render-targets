@@ -457,7 +457,9 @@ impl SelectorKind {
             Self::LampRange => {
                 Choice::Flag(state.detail.is_none_or(|detail| detail.lamp_range_full))
             }
-            Self::CloudQuality => Choice::Flag(state.detail.is_none_or(|detail| detail.clouds_high)),
+            Self::CloudQuality => {
+                Choice::Flag(state.detail.is_none_or(|detail| detail.clouds_high))
+            }
             Self::Lamps => Choice::Flag(state.knobs.practical_lights),
             Self::Translucency => Choice::Flag(state.knobs.translucency),
             Self::Clouds => Choice::Flag(state.clouds),
@@ -617,12 +619,9 @@ impl SelectorKind {
                 if high { "High" } else { "Low" }.into()
             }
             (Self::LampRange, Choice::Flag(full)) => if full { "Full" } else { "Half" }.into(),
-            (Self::WindowMode, Choice::Flag(fullscreen)) => if fullscreen {
-                "Fullscreen"
-            } else {
-                "Windowed"
+            (Self::WindowMode, Choice::Flag(fullscreen)) => {
+                if fullscreen { "Fullscreen" } else { "Windowed" }.into()
             }
-            .into(),
             (_, Choice::Mode(CameraMode::Static)) => "Static".into(),
             (_, Choice::Mode(CameraMode::Walk)) => "Walk".into(),
             (_, Choice::Mode(CameraMode::Fly)) => "Fly".into(),
@@ -807,11 +806,7 @@ struct MenuSettingsRead<'w, 's> {
 }
 
 /// A heading was pressed: open its menu, or close it if it is open.
-fn on_menu_header(
-    activate: On<Activate>,
-    headers: Query<&MenuHeader>,
-    mut open: ResMut<OpenMenu>,
-) {
+fn on_menu_header(activate: On<Activate>, headers: Query<&MenuHeader>, mut open: ResMut<OpenMenu>) {
     let Ok(header) = headers.get(activate.entity) else {
         return;
     };
@@ -1332,7 +1327,10 @@ fn spawn_settings(
                  on integrated GPUs.",
             );
             panel.spawn(selector_row(SelectorKind::CloudQuality));
-            hint(panel, "Ray steps through the clouds: 28 at High, 16 at Low.");
+            hint(
+                panel,
+                "Ray steps through the clouds: 28 at High, 16 at Low.",
+            );
             panel.spawn(selector_row(SelectorKind::Translucency));
             panel.spawn(param_slider_bundle(spec(ParamKind::ReflectionResolution)));
             panel.spawn(param_slider_bundle(spec(ParamKind::Bloom)));
@@ -2424,8 +2422,14 @@ mod tests {
             .into_iter()
             .map(|choice| SelectorKind::FpsLimit.text(choice))
             .collect();
-        assert_eq!(limits, ["Off", "30", "60", "90", "120", "144", "165", "240"]);
-        assert_eq!(SelectorKind::WindowMode.text(Choice::Flag(true)), "Fullscreen");
+        assert_eq!(
+            limits,
+            ["Off", "30", "60", "90", "120", "144", "165", "240"]
+        );
+        assert_eq!(
+            SelectorKind::WindowMode.text(Choice::Flag(true)),
+            "Fullscreen"
+        );
         assert_eq!(SelectorKind::ShadowQuality.text(Choice::Flag(false)), "Low");
         assert_eq!(SelectorKind::LampRange.text(Choice::Flag(false)), "Half");
     }

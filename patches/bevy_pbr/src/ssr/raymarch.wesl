@@ -62,7 +62,7 @@ fn depth_sample_bilinear_clamped(uv: vec2<f32>, tex_size: vec2<f32>) -> f32 {
     return mix(d0, d1, frac.y);
 }
 
-// CORTAO patch: `uv` is over the view, which draws into the top-left corner
+// bevy-render-targets patch: `uv` is over the view, which draws into the top-left corner
 // of its textures when it renders below their size (`MainPassResolutionOverride`,
 // under an upscaler). Read the depth there, and never past that corner. When
 // the view fills its textures this is the texture's own UV.
@@ -512,7 +512,7 @@ fn depth_ray_march_march(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarc
     let ray_end_uv = ndc_to_uv((*raymarch).ray_end_cs.xy);
 
     let ray_uv_delta = ray_end_uv - ray_start_uv;
-    // CORTAO patch: in the view's pixels (see `depth_uv`).
+    // bevy-render-targets patch: in the view's pixels (see `depth_uv`).
     let ray_len_px = ray_uv_delta * view.viewport.zw;
 
     let min_px_per_step = 1u;

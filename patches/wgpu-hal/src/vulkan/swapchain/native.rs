@@ -396,7 +396,7 @@ impl Swapchain for NativeSwapchain {
         }
 
         // We cannot take this by value, as the function returns `self`.
-        // CORTAO patch: upstream panics here when a surface texture still holds a semaphore.
+        // bevy-render-targets patch: upstream panics here when a surface texture still holds a semaphore.
         // That happens after a device loss: wgpu-core keeps the acquired texture, because
         // neither presenting nor discarding it gets past its device check, and then drops the
         // surface with it. The semaphores it holds are left to go with the lost device.

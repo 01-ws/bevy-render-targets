@@ -103,7 +103,12 @@ pub(crate) fn find(dll: &Dll) -> Result<PathBuf, FrameGenError> {
 
 /// -> the value of `name`, else of `legacy` (warning once that it is renamed).
 pub(crate) fn override_path(name: &str, legacy: &'static str) -> Option<OsString> {
-    pick(std::env::var_os(name), std::env::var_os(legacy), name, legacy)
+    pick(
+        std::env::var_os(name),
+        std::env::var_os(legacy),
+        name,
+        legacy,
+    )
 }
 
 fn pick(
@@ -251,10 +256,8 @@ mod provisioned {
 
         #[test]
         fn only_the_pinned_file_is_taken_and_it_stays_unwritable() {
-            let dir = std::env::temp_dir().join(format!(
-                "bevy_upscalers-provisioned-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("bevy_upscalers-provisioned-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let good = dir.join("good.dll");
             let bad = dir.join("bad.dll");
@@ -295,7 +298,11 @@ mod tests {
             variable: "BEVY_RENDER_TARGETS_XESS_DLL",
         });
         assert!(missing.runtime_missing);
-        assert!(missing.reason.starts_with("XeSS runtime not found: deploy libxess.dll"));
+        assert!(
+            missing
+                .reason
+                .starts_with("XeSS runtime not found: deploy libxess.dll")
+        );
         let refused = Unavailable::from(FrameGenError::Native("unsupported device".into()));
         assert!(!refused.runtime_missing);
         assert_eq!(refused.reason, "unsupported device");
@@ -315,7 +322,10 @@ mod tests {
             provisioned: &crate::runtime_pins::XESS,
         };
         let path = find(&dll).unwrap();
-        assert!(path.ends_with("vendor-runtimes/XeSS_SDK_3.0.2/libxess.dll"), "{path:?}");
+        assert!(
+            path.ends_with("vendor-runtimes/XeSS_SDK_3.0.2/libxess.dll"),
+            "{path:?}"
+        );
     }
 
     #[test]

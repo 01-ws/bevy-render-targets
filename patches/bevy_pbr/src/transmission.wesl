@@ -47,7 +47,7 @@ fn specular_transmissive_light(world_position: vec4<f32>, frag_coord: vec3<f32>,
     let viewport_origin = view_bindings::view.viewport.xy;
     let viewport_size = view_bindings::view.viewport.zw;
     let full_size = vec2<f32>(textureDimensions(view_bindings::view_transmission_texture));
-    // CORTAO patch: kept inside what the view drew (see `clamp_to_view`).
+    // bevy-render-targets patch: kept inside what the view drew (see `clamp_to_view`).
     let offset_position = clamp_to_view((subview_position * viewport_size + viewport_origin) / full_size);
 
     // Fetch background color
@@ -73,7 +73,7 @@ fn specular_transmissive_light(world_position: vec4<f32>, frag_coord: vec3<f32>,
     return F * specular_transmissive_color * mix(transmitted_environment_light_specular, background_color.rgb, background_color.a);
 }
 
-// CORTAO patch: under an upscaler (`MainPassResolutionOverride`) the view draws
+// bevy-render-targets patch: under an upscaler (`MainPassResolutionOverride`) the view draws
 // into the top-left corner of its textures, and the rest of them holds no part
 // of this frame. A refracted or blurred tap stays on the view's own pixels, as
 // it stays on the texture's edge when the view fills it.
@@ -84,7 +84,7 @@ fn clamp_to_view(position: vec2<f32>) -> vec2<f32> {
     return clamp(position * full_size, origin + vec2(0.5), origin + size - vec2(0.5)) / full_size;
 }
 
-// CORTAO patch: the view's size as a share of its textures' (1 when it fills them).
+// bevy-render-targets patch: the view's size as a share of its textures' (1 when it fills them).
 fn view_share() -> vec2<f32> {
     return view_bindings::view.viewport.zw / vec2<f32>(textureDimensions(view_bindings::view_transmission_texture));
 }
@@ -99,7 +99,7 @@ fn fetch_transmissive_background_non_rough(offset_position: vec2<f32>, frag_coor
 
     @if(DEPTH_PREPASS && !WEBGL2)
     // Use depth prepass data to reject values that are in front of the current fragment
-    // CORTAO patch: `offset_position` is over the whole texture; the viewport's size gave the
+    // bevy-render-targets patch: `offset_position` is over the whole texture; the viewport's size gave the
     // right pixel only when the view fills its textures (not under an upscaler).
     if prepass_utils::prepass_depth(vec4<f32>(offset_position * vec2<f32>(textureDimensions(view_bindings::view_transmission_texture)), 0.0, 0.0), 0u) > frag_coord.z {
         background_color.a = 0.0;
@@ -185,7 +185,7 @@ fn fetch_transmissive_background(offset_position: vec2<f32>, frag_coord: vec3<f3
         let rotated_spiral_offset = (rotation_matrix * spiral_offset) * vec2(1.0, aspect);
 
         // Calculate final offset position, with blur and spiral offset
-        // CORTAO patch: the blur is a share of the view, not of the texture the
+        // bevy-render-targets patch: the blur is a share of the view, not of the texture the
         // view draws into (a corner of it under an upscaler), and no tap leaves
         // what the view drew.
         let modified_offset_position = clamp_to_view(offset_position + rotated_spiral_offset * blur_intensity * view_share() * (1.0 - f32(pixel_checkboard) * 0.1));
@@ -200,7 +200,7 @@ fn fetch_transmissive_background(offset_position: vec2<f32>, frag_coord: vec3<f3
 
         @if(DEPTH_PREPASS && !WEBGL2)
         // Use depth prepass data to reject values that are in front of the current fragment
-        // CORTAO patch: as in `fetch_transmissive_background_non_rough`.
+        // bevy-render-targets patch: as in `fetch_transmissive_background_non_rough`.
         if prepass_utils::prepass_depth(vec4<f32>(modified_offset_position * vec2<f32>(textureDimensions(view_bindings::view_transmission_texture)), 0.0, 0.0), 0u) > frag_coord.z {
             sample = vec4<f32>(0.0);
         }

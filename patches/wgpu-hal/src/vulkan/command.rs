@@ -5,7 +5,7 @@ use core::{mem, ops::Range};
 use hashbrown::hash_map::Entry;
 
 const ALLOCATION_GRANULARITY: u32 = 16;
-/// CORTAO patch: command buffers of a recording that come from the encoder's own pool; the rest come from a
+/// bevy-render-targets patch: command buffers of a recording that come from the encoder's own pool; the rest come from a
 /// `BigCommandPool`.
 const MAX_KEPT_COMMAND_BUFFERS: usize = 64;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
@@ -123,7 +123,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
-        // CORTAO patch: see `BigCommandPool`.
+        // bevy-render-targets patch: see `BigCommandPool`.
         self.begun += 1;
         if self.begun > MAX_KEPT_COMMAND_BUFFERS && self.big.is_none() {
             let pooled = self.device.big_command_pools.lock().pop();
@@ -211,7 +211,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         I: Iterator<Item = super::CommandBuffer>,
     {
         self.temp.clear();
-        // CORTAO patch: what the big pool lent goes back with it.
+        // bevy-render-targets patch: what the big pool lent goes back with it.
         let lent = self.big.as_ref().map(|big| &big.lent);
         let own = |raw: &vk::CommandBuffer| !lent.is_some_and(|lent| lent.contains(raw));
         self.free

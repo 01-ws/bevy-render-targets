@@ -29,7 +29,7 @@ impl From<wgpu::Device> for RenderDevice {
 
 impl RenderDevice {
     pub fn new(device: wgpu::Device) -> Self {
-        // CORTAO patch: bindless slabs that fit this device's sampler limit.
+        // bevy-render-targets patch: bindless slabs that fit this device's sampler limit.
         crate::render_resource::fit_auto_bindless_slab_resource_limit(
             device
                 .limits()

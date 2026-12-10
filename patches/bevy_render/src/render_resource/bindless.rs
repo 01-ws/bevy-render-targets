@@ -31,7 +31,7 @@ pub const AUTO_BINDLESS_SLAB_RESOURCE_LIMIT: u32 = 64;
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub const AUTO_BINDLESS_SLAB_RESOURCE_LIMIT: u32 = 2048;
 
-/// CORTAO patch: the slab size `BindlessSlabResourceLimit::Auto` resolves to
+/// bevy-render-targets patch: the slab size `BindlessSlabResourceLimit::Auto` resolves to
 /// on the current device. See `patches/README.md`.
 ///
 /// A bindless material needs `(textures + samplers) * limit` sampler slots

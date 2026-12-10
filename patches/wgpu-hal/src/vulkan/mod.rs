@@ -531,7 +531,7 @@ struct DeviceShared {
 
     empty_descriptor_set_layout: vk::DescriptorSetLayout,
 
-    /// CORTAO patch: command pools of long recordings, lent out while one is recorded; see
+    /// bevy-render-targets patch: command pools of long recordings, lent out while one is recorded; see
     /// `CommandEncoder::reset_all`.
     big_command_pools: Mutex<Vec<BigCommandPool>>,
 
@@ -542,7 +542,7 @@ struct DeviceShared {
 
 impl Drop for DeviceShared {
     fn drop(&mut self) {
-        // CORTAO patch: their command buffers went with the encoders that recorded them.
+        // bevy-render-targets patch: their command buffers went with the encoders that recorded them.
         for pool in self.big_command_pools.get_mut().drain(..) {
             unsafe { self.raw.destroy_command_pool(pool.raw, None) };
         }
@@ -1050,7 +1050,7 @@ struct TempTextureViewKey {
     depth_slice: u32,
 }
 
-/// CORTAO patch: a command pool for the command buffers of recordings longer than encoders keep,
+/// bevy-render-targets patch: a command pool for the command buffers of recordings longer than encoders keep,
 /// shared by all encoders so that only as many of them keep that many as record one at a time.
 ///
 /// wgpu-core records a command buffer per pass and pools its encoders. A long recording (FidelityFX
@@ -1064,7 +1064,7 @@ struct BigCommandPool {
     free: Vec<vk::CommandBuffer>,
 }
 
-/// CORTAO patch: a big pool lent to an encoder, with what it handed out since.
+/// bevy-render-targets patch: a big pool lent to an encoder, with what it handed out since.
 struct BigCommandPoolLoan {
     pool: BigCommandPool,
     lent: HashSet<vk::CommandBuffer>,
@@ -1115,9 +1115,9 @@ pub struct CommandEncoder {
 
     current_pipeline_is_multiview: bool,
 
-    /// CORTAO patch: command buffers begun since the last reset.
+    /// bevy-render-targets patch: command buffers begun since the last reset.
     begun: usize,
-    /// CORTAO patch: where command buffers come from after the first `MAX_KEPT_COMMAND_BUFFERS` of a recording.
+    /// bevy-render-targets patch: where command buffers come from after the first `MAX_KEPT_COMMAND_BUFFERS` of a recording.
     big: Option<BigCommandPoolLoan>,
 }
 
@@ -1138,7 +1138,7 @@ impl Drop for CommandEncoder {
             // `vkFreeCommandBuffers` on `cmd_encoder`'s `free` and `discarded`
             // fields.
             self.device.raw.destroy_command_pool(self.raw, None);
-            // CORTAO patch: a loan that was never given back.
+            // bevy-render-targets patch: a loan that was never given back.
             if let Some(big) = self.big.take() {
                 self.device.raw.destroy_command_pool(big.pool.raw, None);
             }

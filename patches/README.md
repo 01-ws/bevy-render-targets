@@ -2,7 +2,7 @@
 
 The workspace `Cargo.toml` replaces these crates through `[patch.crates-io]`.
 Each one is a copy of the published crate with the changes listed here, marked
-`CORTAO patch` in the source. To drop the patch, delete both folders and their
+`bevy-render-targets patch` in the source. To drop the patch, delete both folders and their
 `[patch.crates-io]` lines.
 
 ## `wgpu-hal` 30.0.2: core Vulkan features for XeSS

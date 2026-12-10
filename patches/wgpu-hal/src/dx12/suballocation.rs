@@ -31,12 +31,12 @@ enum AllocationInner {
     /// This is only used for Intel Xe drivers, which have a bug that
     /// prevents suballocation from working correctly.
     Committed { size: u64 },
-    /// CORTAO patch: a committed upload buffer that goes back to the
+    /// bevy-render-targets patch: a committed upload buffer that goes back to the
     /// [`UploadPool`] when it is freed. `size` is the size of its pool class.
     Pooled { size: u64 },
 }
 
-/// CORTAO patch: committed upload buffers kept for reuse.
+/// bevy-render-targets patch: committed upload buffers kept for reuse.
 ///
 /// Without suballocation (Intel Iris Xe) every buffer is a committed resource,
 /// and creating or releasing one costs the driver close to 0.1 ms. wgpu-core
@@ -153,7 +153,7 @@ impl Allocation {
 #[derive(Clone)]
 pub(crate) struct Allocator {
     inner: Arc<Mutex<gpu_allocator::d3d12::Allocator>>,
-    /// CORTAO patch: see [`UploadPool`].
+    /// bevy-render-targets patch: see [`UploadPool`].
     upload_pool: Arc<Mutex<UploadPool>>,
     device_memblock_size: u64,
     host_memblock_size: u64,
@@ -273,7 +273,7 @@ impl<'a> DeviceAllocationContext<'a> {
 
         let mut raw_desc = conv::map_buffer_descriptor(desc);
 
-        // CORTAO patch: without suballocation, wgpu-core's staging buffers are
+        // bevy-render-targets patch: without suballocation, wgpu-core's staging buffers are
         // reused instead of created and destroyed every frame (`UploadPool`).
         let pool_class = (!self.shared.private_caps.suballocation_supported
             && location == MemoryLocation::CpuToGpu
@@ -388,7 +388,7 @@ impl<'a> DeviceAllocationContext<'a> {
         counter.sub(allocation.size() as isize);
 
         match allocation.inner {
-            // CORTAO patch: an upload buffer goes back to the pool. What the
+            // bevy-render-targets patch: an upload buffer goes back to the pool. What the
             // pool does not keep is released here, outside its lock.
             AllocationInner::Pooled { size } => {
                 let released = self.mem_allocator.upload_pool.lock().put(resource, size);

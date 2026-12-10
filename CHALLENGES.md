@@ -55,7 +55,7 @@ not listed here.
 ### 1. Local patches to dependencies
 
 The workspace replaces four crates through `[patch.crates-io]`. Each change is
-marked `CORTAO patch` in the source. Detail and tables are in
+marked `bevy-render-targets patch` in the source. Detail and tables are in
 `patches/README.md`.
 
 #### P1. Bindless materials are off on every DX12 device

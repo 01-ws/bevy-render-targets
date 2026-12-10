@@ -977,9 +977,7 @@ pub(crate) fn with_lighting_running(
     let lighting = if raytraced { "Solari" } else { "Raster" };
     let mut line = with_field(line, "lighting_running", json_str(lighting));
     // Why the lighting asked for does not run, as for the denoiser.
-    if let Some(reason) =
-        features.and_then(|features| lighting_reasons.reason(features.lighting))
-    {
+    if let Some(reason) = features.and_then(|features| lighting_reasons.reason(features.lighting)) {
         line = with_field(&line, "lighting_unavailable", json_str(reason));
     }
     let denoiser = features.map_or(SolariDenoiser::None, |features| features.solari_denoiser);

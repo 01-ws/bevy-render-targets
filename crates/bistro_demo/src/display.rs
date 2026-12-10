@@ -181,7 +181,9 @@ fn switch_bloom(
             commands.entity(camera).remove::<Bloom>();
         }
         (true, None) => {
-            commands.entity(camera).insert(kept.take().unwrap_or_default());
+            commands
+                .entity(camera)
+                .insert(kept.take().unwrap_or_default());
         }
         _ => {}
     }

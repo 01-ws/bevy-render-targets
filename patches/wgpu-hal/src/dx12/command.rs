@@ -386,7 +386,7 @@ impl super::CommandEncoder {
 }
 
 impl super::CommandEncoder {
-    /// CORTAO patch: lists recorded on the encoder's own allocator before a
+    /// bevy-render-targets patch: lists recorded on the encoder's own allocator before a
     /// recording moves to a big one (see `CommandPools`).
     const MAX_LISTS_PER_ALLOCATOR: usize = 64;
 }
@@ -463,7 +463,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for cmd_buf in command_buffers {
             self.command_pools.push_list(cmd_buf.raw);
         }
-        // CORTAO patch: see `CommandPools`.
+        // bevy-render-targets patch: see `CommandPools`.
         self.lists_begun = 0;
         if let Some(big) = self.big_allocator.take() {
             match unsafe { big.Reset() } {

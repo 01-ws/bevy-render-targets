@@ -341,7 +341,8 @@ fn update_clouds(
             )
         })
     });
-    let (steps, light_steps) = clouds.steps_for(detail.map_or(ScaleProfile::Full, |detail| detail.cloud_profile()));
+    let (steps, light_steps) =
+        clouds.steps_for(detail.map_or(ScaleProfile::Full, |detail| detail.cloud_profile()));
 
     material.uniform = CloudUniform {
         sun_direction: sun_direction.extend(if temporal { 1.0 } else { 0.0 }),

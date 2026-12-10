@@ -354,8 +354,11 @@ impl SceneDetail {
 
     /// Practical-light reach; `BISTRO_LIGHT_RANGE_SCALE` wins.
     fn light_range_scale(self) -> f32 {
-        env_parse::<f32>("BISTRO_LIGHT_RANGE_SCALE")
-            .unwrap_or(if self.lamp_range_full { 1.0 } else { 0.5 })
+        env_parse::<f32>("BISTRO_LIGHT_RANGE_SCALE").unwrap_or(if self.lamp_range_full {
+            1.0
+        } else {
+            0.5
+        })
     }
 }
 
@@ -2115,7 +2118,9 @@ fn add_pending_scene_lights(
     detail: Option<Res<SceneDetail>>,
     knobs: Option<Res<PerfKnobs>>,
 ) {
-    let detail = detail.map_or(SceneDetail::for_profile(ScaleProfile::Full), |detail| *detail);
+    let detail = detail.map_or(SceneDetail::for_profile(ScaleProfile::Full), |detail| {
+        *detail
+    });
     let shown = if knobs.is_none_or(|knobs| knobs.practical_lights) {
         Visibility::Inherited
     } else {
@@ -2291,8 +2296,12 @@ fn finish(name: &str) -> Option<(f32, f32)> {
     } else if any(&["master_bronze"]) {
         // Weathered statue bronze.
         (0.55, 1.0)
-    } else if any(&["antenna_metal", "metal_worn", "master_metal", "ceiling_lamp"])
-        && !any(&["metal_pipe"])
+    } else if any(&[
+        "antenna_metal",
+        "metal_worn",
+        "master_metal",
+        "ceiling_lamp",
+    ]) && !any(&["metal_pipe"])
     {
         (0.6, 1.0)
     } else if any(&[
@@ -2319,8 +2328,7 @@ fn finish(name: &str) -> Option<(f32, f32)> {
         // Cement tiles: satin, not glazed. Glossier, the sheen at a low
         // angle hid their pattern.
         (0.55, 0.0)
-    } else if any(&["wood_polished", "interior_01_wood", "table_03", "bartrim"])
-        && !any(&["stuco"])
+    } else if any(&["wood_polished", "interior_01_wood", "table_03", "bartrim"]) && !any(&["stuco"])
     {
         // Worn varnish.
         (0.45, 0.0)
@@ -2343,7 +2351,14 @@ fn finish(name: &str) -> Option<(f32, f32)> {
     ]) {
         // Gloss paint and enamel.
         (0.45, 0.0)
-    } else if any(&["plastic", "caps", "napkinholder", "ashtray", "cashregister", "barstool"]) {
+    } else if any(&[
+        "plastic",
+        "caps",
+        "napkinholder",
+        "ashtray",
+        "cashregister",
+        "barstool",
+    ]) {
         (0.4, 0.0)
     } else if any(&["_wet"]) {
         // Cobbles and ground that the scene calls wet.
@@ -2358,8 +2373,18 @@ fn finish(name: &str) -> Option<(f32, f32)> {
     ]) {
         (0.9, 0.0)
     } else if any(&[
-        "concrete", "plaster", "brick", "pavement", "cobble", "curbstone", "roofing", "stuco",
-        "trim", "cornice", "balcony", "plantpots",
+        "concrete",
+        "plaster",
+        "brick",
+        "pavement",
+        "cobble",
+        "curbstone",
+        "roofing",
+        "stuco",
+        "trim",
+        "cornice",
+        "balcony",
+        "plantpots",
     ]) {
         // Stone, render and terracotta.
         (0.85, 0.0)
@@ -2467,7 +2492,9 @@ fn fix_scene_materials(
                     });
                 // `try_`: `drop_interior_shell` may have despawned it (see
                 // `scene_observer_tests`).
-                commands.entity(entity).try_insert(bevy::light::NotShadowCaster);
+                commands
+                    .entity(entity)
+                    .try_insert(bevy::light::NotShadowCaster);
             }
 
             // Drinks. The scene's wine, beer and ice are alpha-blended, and
@@ -2512,7 +2539,6 @@ fn fix_scene_materials(
                 }
             }
 
-
             match material.alpha_mode {
                 AlphaMode::Mask(_) => {
                     // `stage_translucency` gives leaves and curtains theirs.
@@ -2525,7 +2551,9 @@ fn fix_scene_materials(
                     material.double_sided = true;
                     material.cull_mode = None;
                     material.thickness = 0.2;
-                    commands.entity(entity).try_insert(TransmittedShadowReceiver);
+                    commands
+                        .entity(entity)
+                        .try_insert(TransmittedShadowReceiver);
                 }
                 AlphaMode::Opaque => {
                     material.double_sided = false;
@@ -2592,9 +2620,7 @@ mod scene_observer_tests {
             world.add_observer(drop_interior_shell);
         }
         let root = world.spawn(InteriorScene).id();
-        let shell = world
-            .spawn((Name::new(INTERIOR_SHELL), ChildOf(root)))
-            .id();
+        let shell = world.spawn((Name::new(INTERIOR_SHELL), ChildOf(root))).id();
         world.spawn((MeshMaterial3d(glass.clone()), ChildOf(shell)));
         world.spawn((MeshMaterial3d(leaf), ChildOf(shell)));
         let pane = world.spawn((MeshMaterial3d(glass), ChildOf(root))).id();
@@ -2631,10 +2657,20 @@ mod finish_tests {
 
     #[test]
     fn dark_metals_are_paint_and_bright_ones_metal() {
-        for painted in ["MASTER_Black_Metal", "Banner_Metal", "Streetlight_Metal", "Bollards"] {
+        for painted in [
+            "MASTER_Black_Metal",
+            "Banner_Metal",
+            "Streetlight_Metal",
+            "Bollards",
+        ] {
             assert_eq!(of(painted).map(|f| f.1), Some(0.0), "{painted}");
         }
-        for metal in ["Metal_Chrome1", "Cutlery_chrome", "Metal_Bronze_01", "MASTER_Metal"] {
+        for metal in [
+            "Metal_Chrome1",
+            "Cutlery_chrome",
+            "Metal_Bronze_01",
+            "MASTER_Metal",
+        ] {
             assert_eq!(of(metal).map(|f| f.1), Some(1.0), "{metal}");
         }
         // The pipe is not `MASTER_Metal`.
@@ -2645,7 +2681,10 @@ mod finish_tests {
     fn names_that_share_words_get_their_own_finish() {
         // Cobbles with leaves on them are stone, wet ones are smoother.
         assert_eq!(of("Pavement_Cobble_Leaves_BLENDSHADER"), Some((0.85, 0.0)));
-        assert_eq!(of("Pavement_Cobblestone_Wet_Leaves_BLENDSHADER"), Some((0.4, 0.0)));
+        assert_eq!(
+            of("Pavement_Cobblestone_Wet_Leaves_BLENDSHADER"),
+            Some((0.4, 0.0))
+        );
         assert_eq!(of("Foliage_Leaves.DoubleSided"), Some((0.55, 0.0)));
         // Stucco is not varnished wood.
         assert_eq!(of("MASTER_Interior_01_Wooden_stuco"), Some((0.85, 0.0)));
@@ -2862,13 +2901,22 @@ mod backend_tests {
     fn a_backend_the_build_lacks_is_refused_with_a_reason() {
         let built = Backends::VULKAN | Backends::DX12;
         let refusal = backend_refusal(Some(Backends::GL), built).expect("refused");
-        assert!(refusal.contains("GL") && refusal.contains("B49"), "{refusal}");
+        assert!(
+            refusal.contains("GL") && refusal.contains("B49"),
+            "{refusal}"
+        );
         assert!(!refusal.contains("  "), "no runs of spaces: {refusal}");
         // another missing backend is refused without the OpenGL note
         let metal = backend_refusal(Some(Backends::METAL), built).expect("refused");
-        assert!(metal.contains("METAL") && !metal.contains("OpenGL"), "{metal}");
+        assert!(
+            metal.contains("METAL") && !metal.contains("OpenGL"),
+            "{metal}"
+        );
         assert_eq!(backend_refusal(Some(Backends::VULKAN), built), None);
-        assert_eq!(backend_refusal(Some(Backends::GL | Backends::VULKAN), built), None);
+        assert_eq!(
+            backend_refusal(Some(Backends::GL | Backends::VULKAN), built),
+            None
+        );
         assert_eq!(backend_refusal(None, built), None);
     }
 }

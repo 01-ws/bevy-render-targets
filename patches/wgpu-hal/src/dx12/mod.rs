@@ -770,7 +770,7 @@ pub struct Device {
     options: wgt::Dx12BackendOptions,
     // CPU only pools
     rtv_pool: Arc<Mutex<descriptor::CpuPool>>,
-    /// CORTAO patch: closed command lists and big allocators, for any encoder
+    /// bevy-render-targets patch: closed command lists and big allocators, for any encoder
     /// (see `CommandPools`).
     command_pools: Arc<CommandPools>,
     dsv_pool: Mutex<descriptor::CpuPool>,
@@ -995,11 +995,11 @@ pub struct CommandEncoder {
 
     null_rtv_handle: descriptor::Handle,
     list: Option<Direct3D12::ID3D12GraphicsCommandList>,
-    /// CORTAO patch: see `CommandPools`.
+    /// bevy-render-targets patch: see `CommandPools`.
     command_pools: Arc<CommandPools>,
-    /// CORTAO patch: lists begun since the last reset.
+    /// bevy-render-targets patch: lists begun since the last reset.
     lists_begun: usize,
-    /// CORTAO patch: where lists past `MAX_LISTS_PER_ALLOCATOR` are recorded
+    /// bevy-render-targets patch: where lists past `MAX_LISTS_PER_ALLOCATOR` are recorded
     /// until the next reset (see `CommandPools`).
     big_allocator: Option<Direct3D12::ID3D12CommandAllocator>,
     pass: PassState,
@@ -1777,7 +1777,7 @@ impl crate::Surface for Surface {
     }
 }
 
-/// CORTAO patch: what the device's command encoders share.
+/// bevy-render-targets patch: what the device's command encoders share.
 ///
 /// wgpu-core opens a command list per pass (and one more for the barriers
 /// before it), and pools its encoders (~95 here). Upstream keeps each

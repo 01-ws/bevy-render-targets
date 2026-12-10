@@ -153,7 +153,7 @@ impl PhysicalDeviceFeatures {
         self.core
     }
 
-    /// CORTAO patch: the Vulkan 1.0 features, to switch more on.
+    /// bevy-render-targets patch: the Vulkan 1.0 features, to switch more on.
     ///
     /// `CreateDeviceCallbackArgs::device_features` says a callback may enable
     /// features, but `core` was private and `add_to_device_create` overwrites

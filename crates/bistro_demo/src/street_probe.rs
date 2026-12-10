@@ -484,7 +484,10 @@ fn follow_resolution(
     if side == captured.side || state.queued > 0 || state.filter > 0 {
         return;
     }
-    info!("street probe: cubemap faces {} -> {side} pixels", captured.side);
+    info!(
+        "street probe: cubemap faces {} -> {side} pixels",
+        captured.side
+    );
     *captured = capture_images(&mut images, side);
     for mut target in &mut cameras {
         *target = RenderTarget::from(captured.face.clone());
@@ -504,10 +507,7 @@ fn follow_resolution(
     state.ready = state.ready.min(0.5);
 }
 
-fn capture_clouds(
-    clouds: Res<Clouds>,
-    mut cameras: Query<&mut RenderLayers, With<CaptureCamera>>,
-) {
+fn capture_clouds(clouds: Res<Clouds>, mut cameras: Query<&mut RenderLayers, With<CaptureCamera>>) {
     let wanted = capture_layers(clouds.shading());
     for mut layers in &mut cameras {
         if *layers != wanted {

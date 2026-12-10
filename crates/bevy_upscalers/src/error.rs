@@ -69,7 +69,11 @@ impl fmt::Display for FrameGenError {
             Self::Dlss { what, code, reason } => write!(f, "{what}: {reason} ({code:#010x})"),
             Self::Fsr { what, message } => write!(f, "FSR, {what}: {message}"),
             Self::Native(message) => write!(f, "{message}"),
-            Self::RuntimeMissing { what, dll, variable } => write!(
+            Self::RuntimeMissing {
+                what,
+                dll,
+                variable,
+            } => write!(
                 f,
                 "{what} runtime not found: deploy {dll} next to the executable or set {variable} \
                  (a build with bevy_upscalers' `auto-install` feature provisions it)"

@@ -322,7 +322,7 @@ fn extract_screenshots(
 fn prepare_screenshots(
     targets: Res<RenderScreenshotTargets>,
     mut prepared: ResMut<RenderScreenshotsPrepared>,
-    // CORTAO patch: every window, not only those with a surface of Bevy's.
+    // bevy-render-targets patch: every window, not only those with a surface of Bevy's.
     windows: Query<(MainEntity, &ExtractedWindow, Option<&SurfaceData>)>,
     render_device: Res<RenderDevice>,
     screenshot_pipeline: Res<ScreenshotToScreenPipeline>,
@@ -354,7 +354,7 @@ fn prepare_screenshots(
                             ..default()
                         },
                     ),
-                    // CORTAO patch: a window presented by something else (frame generation in
+                    // bevy-render-targets patch: a window presented by something else (frame generation in
                     // `bevy_upscalers`) has no surface here, only the view it names.
                     None => {
                         let Some(format) = extracted.swap_chain_texture_view_format else {

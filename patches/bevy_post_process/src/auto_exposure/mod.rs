@@ -57,7 +57,7 @@ impl Plugin for AutoExposurePlugin {
             .unwrap();
 
         app.add_plugins(ExtractComponentPlugin::<AutoExposure>::default());
-        // CORTAO patch: what auto exposure reached, for the main world.
+        // bevy-render-targets patch: what auto exposure reached, for the main world.
         let readings = AutoExposureReadings::default();
         app.insert_resource(readings.clone());
 
@@ -91,7 +91,7 @@ impl Plugin for AutoExposurePlugin {
     }
 }
 
-/// CORTAO patch: the exposure auto exposure has reached for each camera
+/// bevy-render-targets patch: the exposure auto exposure has reached for each camera
 /// (main-world entity), in stops added to the camera's exposure: the camera
 /// shows the same picture with `Exposure::ev100` lowered by it and auto
 /// exposure off. Read back from the GPU a frame or two late; kept after
@@ -118,7 +118,7 @@ impl AutoExposureReadings {
     }
 }
 
-/// CORTAO patch: maps the copies the node made this frame, after they are
+/// bevy-render-targets patch: maps the copies the node made this frame, after they are
 /// submitted (as `gpu_readback` does).
 fn map_readbacks(buffers: Res<AutoExposureBuffers>, readings: Res<AutoExposureReadings>) {
     use std::sync::atomic::Ordering;
@@ -179,7 +179,7 @@ fn queue_view_auto_exposure_pipelines(
     view_targets: Query<(Entity, &AutoExposure)>,
     stale: Query<Entity, (With<ViewAutoExposurePipeline>, Without<AutoExposure>)>,
 ) {
-    // CORTAO patch: a view whose `AutoExposure` was removed keeps its render
+    // bevy-render-targets patch: a view whose `AutoExposure` was removed keeps its render
     // entity, and with it this component; the node ran on for it.
     for entity in &stale {
         commands.entity(entity).remove::<ViewAutoExposurePipeline>();
@@ -289,7 +289,7 @@ fn auto_exposure(
         compute_pass.dispatch_workgroups(1, 1, 1);
     }
 
-    // CORTAO patch: copy the exposure out for `AutoExposureReadings`, unless
+    // bevy-render-targets patch: copy the exposure out for `AutoExposureReadings`, unless
     // the last copy is still being read.
     if let Some(state) = auto_exposure_buffer.state.buffer()
         && auto_exposure_buffer

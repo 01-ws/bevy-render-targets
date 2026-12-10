@@ -19,7 +19,7 @@ pub(super) struct AutoExposureBuffers {
 pub(super) struct AutoExposureBuffer {
     pub(super) state: StorageBuffer<f32>,
     pub(super) settings: UniformBuffer<AutoExposureUniform>,
-    // CORTAO patch: `state` is copied here and read back for
+    // bevy-render-targets patch: `state` is copied here and read back for
     // `AutoExposureReadings`; `readback_state` is one of the `READBACK_*`.
     pub(super) readback: Buffer,
     pub(super) readback_state: Arc<AtomicU8>,
@@ -49,7 +49,7 @@ pub(super) fn extract_buffers(
             .iter()
             .map(|(entity, camera, settings)| (entity, camera, settings.clone()))
             .collect(),
-        // CORTAO patch: the buffers are kept by render entity, and
+        // bevy-render-targets patch: the buffers are kept by render entity, and
         // `RemovedComponents` gives main-world entities: upstream removed
         // nothing, and auto exposure went on after `AutoExposure` was taken
         // off the camera. A camera that was despawned has no render entity
@@ -93,7 +93,7 @@ pub(super) fn prepare_buffers(
             }
             Entry::Vacant(entry) => {
                 let mut state = StorageBuffer::from(initial_state);
-                // CORTAO patch: copied out for the read-back.
+                // bevy-render-targets patch: copied out for the read-back.
                 state.add_usages(BufferUsages::COPY_SRC);
                 let value = entry.insert(AutoExposureBuffer {
                     state,
@@ -119,7 +119,7 @@ pub(super) fn prepare_buffers(
     }
 }
 
-// CORTAO patch: the removal reaches the render entity's buffer.
+// bevy-render-targets patch: the removal reaches the render entity's buffer.
 #[cfg(test)]
 mod tests {
     use super::*;

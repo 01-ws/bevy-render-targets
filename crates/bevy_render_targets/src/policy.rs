@@ -201,7 +201,11 @@ impl RenderTargetPolicy {
     /// menu) report `reason` for it instead of [`RenderTargetPolicy::REASON`].
     /// For a decision the player should understand, e.g. a technique that runs
     /// on a platform but too slowly to offer there.
-    pub fn lock_because(mut self, target: impl Into<RenderTarget>, reason: impl Into<String>) -> Self {
+    pub fn lock_because(
+        mut self,
+        target: impl Into<RenderTarget>,
+        reason: impl Into<String>,
+    ) -> Self {
         let target = target.into();
         self.set_locked(target, true);
         if target.is_lockable() {
@@ -413,17 +417,31 @@ mod tests {
         let policy = RenderTargetPolicy::default()
             .lock(UpscalerTechnique::Dlss)
             .lock_because(LightingTechnique::Solari, "too slow on this platform");
-        assert_eq!(policy.reason(LightingTechnique::Solari), "too slow on this platform");
-        assert_eq!(policy.reason(UpscalerTechnique::Dlss), RenderTargetPolicy::REASON);
+        assert_eq!(
+            policy.reason(LightingTechnique::Solari),
+            "too slow on this platform"
+        );
+        assert_eq!(
+            policy.reason(UpscalerTechnique::Dlss),
+            RenderTargetPolicy::REASON
+        );
         // a merge keeps the reasons of both sides
         let merged = RenderTargetPolicy::default()
             .lock(UpscalerTechnique::Xess)
             .merged(&policy);
         assert!(merged.is_locked(LightingTechnique::Solari));
-        assert_eq!(merged.reason(LightingTechnique::Solari), "too slow on this platform");
+        assert_eq!(
+            merged.reason(LightingTechnique::Solari),
+            "too slow on this platform"
+        );
         // unlocking forgets the reason; locking again without one is generic
-        let again = merged.unlock(LightingTechnique::Solari).lock(LightingTechnique::Solari);
-        assert_eq!(again.reason(LightingTechnique::Solari), RenderTargetPolicy::REASON);
+        let again = merged
+            .unlock(LightingTechnique::Solari)
+            .lock(LightingTechnique::Solari);
+        assert_eq!(
+            again.reason(LightingTechnique::Solari),
+            RenderTargetPolicy::REASON
+        );
     }
 
     #[test]

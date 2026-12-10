@@ -53,7 +53,7 @@ Telefonica S.A., SIL Open Font License 1.1).
 of the published crates with local changes, used through
 `[patch.crates-io]`. All four are MIT OR Apache-2.0; each folder keeps its upstream licence files. The changes
 are listed in [`patches/README.md`](patches/README.md) and marked
-`CORTAO patch` in the source.
+`bevy-render-targets patch` in the source.
 
 wgpu: <https://github.com/gfx-rs/wgpu>
 
