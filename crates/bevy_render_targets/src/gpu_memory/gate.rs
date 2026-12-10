@@ -465,6 +465,65 @@ pub(crate) fn decide(
     }
 }
 
+/// A set of changes that does not fit, as [`price`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceRefusal {
+    /// The first part of the set that does not fit.
+    pub change: Change,
+    /// "needs about 1.6 GB of GPU memory; 0.4 GB free".
+    pub reason: String,
+}
+
+impl std::fmt::Display for PriceRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.change.label(), self.reason)
+    }
+}
+
+/// Prices a whole set of changes at once: a camera that runs `running` at
+/// `running_output` pixels and is to run `to` at `output_pixels`. It is the
+/// walk [`decide`] makes the frame after the set is applied, so what this
+/// takes the gate takes, and what this refuses the gate would refuse: the
+/// parts are priced one after the other against the same room, and what one
+/// part switches on is not free for the next. A larger output (a window made
+/// fullscreen) first takes what the running setup grows by.
+///
+/// `Ok` is the bytes the set takes; `Err` the first part that does not fit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn price(
+    to: &RenderFeatures,
+    running: Setup,
+    running_output: u64,
+    runnable: &Runnable,
+    output_pixels: u64,
+    room: Room,
+    was_refused: &dyn Fn(Change) -> bool,
+) -> Result<u64, PriceRefusal> {
+    let growth = running
+        .bytes(output_pixels)
+        .saturating_sub(running.bytes(running_output));
+    let room = Room {
+        free: room.free.saturating_sub(growth),
+        ..room
+    };
+    let decision = decide(
+        to,
+        running,
+        Setup::of(to, runnable, None),
+        runnable,
+        output_pixels,
+        room,
+        was_refused,
+    );
+    match decision.refused.iter().find(|refused| refused.requested) {
+        Some(refused) => Err(PriceRefusal {
+            change: refused.change,
+            reason: reason(refused.need, decision.free),
+        }),
+        None => Ok(decision.taken + growth),
+    }
+}
+
 /// "1.6 GB", rounded up (a need) or down (what is free) to a tenth.
 pub(crate) fn gigabytes(bytes: u64, up: bool) -> String {
     let tenths = bytes as f64 / (1u64 << 30) as f64 * 10.0;
@@ -758,6 +817,76 @@ mod tests {
         // While it runs, DLSS is in use and never refused.
         let decision = decide_for(&rr, &rr, 0);
         assert!(refused(&decision, DLSS).is_none());
+    }
+
+    #[test]
+    fn a_set_is_priced_whole_not_part_by_part() {
+        // From TAA at full resolution: FSR 3.1 fits alone, frame generation
+        // fits alone, both together do not.
+        let taa = RenderFeatures {
+            upscaler_quality: UpscalerQuality::NativeAa,
+            ..default()
+        };
+        let fsr = RenderFeatures {
+            upscaler: UpscalerTechnique::Fsr31,
+            ..taa.clone()
+        };
+        let both = RenderFeatures {
+            frame_generation: true,
+            ..fsr.clone()
+        };
+        let runnable = everything();
+        let running = Setup::of(&taa, &runnable, None);
+        let cost = |features: &RenderFeatures| {
+            Setup::of(features, &runnable, None).bytes(WUXGA) - running.bytes(WUXGA)
+        };
+        let fsr_alone = cost(&fsr);
+        let free = 256 * MIB + fsr_alone + 50 * MIB;
+        let price_of = |to: &RenderFeatures, output: u64| {
+            price(to, running, WUXGA, &runnable, output, room(free), &|_| {
+                false
+            })
+        };
+        assert_eq!(price_of(&fsr, WUXGA), Ok(fsr_alone));
+        let refusal = price_of(&both, WUXGA).expect_err("the set does not fit");
+        assert_eq!(
+            refusal.change,
+            Change::Target(RenderTarget::FrameGeneration)
+        );
+        assert!(refusal
+            .to_string()
+            .starts_with("Frame generation: needs about"));
+        // Switching off is free: from the set back to TAA always fits.
+        let all_on = Setup::of(&both, &runnable, None);
+        assert!(price(&taa, all_on, WUXGA, &runnable, WUXGA, room(0), &|_| false).is_ok());
+    }
+
+    #[test]
+    fn a_larger_output_takes_room_before_the_set() {
+        // The same switch fits in the window and not once the window is 4K:
+        // the running view grows first.
+        let taa = RenderFeatures::default();
+        let fsr = RenderFeatures {
+            upscaler: UpscalerTechnique::Fsr31,
+            ..default()
+        };
+        let runnable = everything();
+        let running = Setup::of(&taa, &runnable, None);
+        let need = Setup::of(&fsr, &runnable, None).bytes(UHD) - running.bytes(UHD);
+        let growth = running.bytes(UHD) - running.bytes(WUXGA);
+        let price_with =
+            |free: u64| price(&fsr, running, WUXGA, &runnable, UHD, room(free), &|_| false);
+        // Enough for the switch at 4K, not for the view growing to 4K too.
+        assert!(price_with(256 * MIB + need + MIB).is_err());
+        assert_eq!(
+            price_with(256 * MIB + need + growth + MIB),
+            Ok(need + growth)
+        );
+        // Only growing takes room but is never refused: nothing is switched on.
+        assert_eq!(
+            price(&taa, running, WUXGA, &runnable, UHD, room(0), &|_| false),
+            Ok(growth)
+        );
     }
 
     #[test]

@@ -47,7 +47,7 @@ use crate::{
     SolariDenoiser, SolariDenoiserReasons, UpscalerQuality, UpscalerReasons, UpscalerTechnique,
 };
 use costs::{Setup, MIB};
-use gate::{Change, Room, Runnable};
+use gate::{Change, PriceRefusal, Room, Runnable};
 
 /// How often the render world reads the budget.
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -158,6 +158,12 @@ pub struct GpuMemoryGate {
     /// they count besides the driver's figures.
     reservations: Vec<(f64, u64)>,
     margin: u64,
+    /// What the last decision had free (less what was just switched on),
+    /// its hysteresis, and what could run apart from memory: for
+    /// [`Self::price`].
+    free: u64,
+    hysteresis: u64,
+    could_run: Option<Runnable>,
 }
 
 impl GpuMemoryGate {
@@ -197,6 +203,44 @@ impl GpuMemoryGate {
     /// Bytes switched on recently and counted as spoken for.
     pub fn reserved(&self) -> u64 {
         self.reservations.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Prices switching `camera` to `to` in one go, every part at once, as
+    /// a settings menu's Apply does: the walk the gate makes the frame after,
+    /// against the memory free at the last decision. `output_pixels` is the
+    /// output the camera will have (a window going fullscreen), `None` for
+    /// the one it has.
+    ///
+    /// `Ok` is the bytes the set takes; `Ok(0)` too where the gate knows
+    /// nothing to price against (no budget on this backend, the gate off, a
+    /// camera it has not seen yet). `Err` names the first part that does not
+    /// fit, and why.
+    pub fn price(
+        &self,
+        camera: Entity,
+        to: &RenderFeatures,
+        output_pixels: Option<u64>,
+    ) -> Result<u64, PriceRefusal> {
+        let (Some(runnable), Some(&(running, output))) =
+            (self.could_run, self.running.get(&camera))
+        else {
+            return Ok(0);
+        };
+        let was_refused =
+            |change: Change| self.refusals.iter().any(|refusal| refusal.change == change);
+        gate::price(
+            to,
+            running,
+            output,
+            &runnable,
+            output_pixels.unwrap_or(output),
+            Room {
+                free: self.free,
+                margin: self.margin,
+                hysteresis: self.hysteresis,
+            },
+            &was_refused,
+        )
     }
 
     /// Takes the refused targets out of `capabilities` and gives them their
@@ -652,6 +696,9 @@ fn decide(
 
     let state = state.as_mut();
     state.margin = margin;
+    state.free = room.free;
+    state.hysteresis = room.hysteresis;
+    state.could_run = Some(could_run);
     state.running = running_now;
     if state.held != held {
         state.held = held;
@@ -680,6 +727,60 @@ impl From<&GpuMemoryGate> for RenderTargetPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_prices_its_whole_pending_set_against_the_last_decision() {
+        let camera = Entity::from_raw_u32(7).expect("an entity");
+        // Nothing decided yet (no budget on this backend, the gate off):
+        // nothing to price against, and nothing is refused.
+        let unknown = GpuMemoryGate::default();
+        let solari = RenderFeatures {
+            lighting: crate::LightingTechnique::Solari,
+            upscaler: UpscalerTechnique::Fsr31,
+            frame_generation: true,
+            ..default()
+        };
+        assert_eq!(unknown.price(camera, &solari, None), Ok(0));
+
+        let runnable = Runnable {
+            capabilities: RendererCapabilities {
+                upscaler_fsr31: true,
+                frame_generation_fsr: true,
+                lighting_solari: true,
+                ..default()
+            },
+            dlss_ray_reconstruction: false,
+            metalfx_denoiser: false,
+            svgf: true,
+        };
+        let taa = RenderFeatures::default();
+        let output = 1920 * 1200;
+        let mut gate = GpuMemoryGate {
+            margin: 256 * MIB,
+            hysteresis: 64 * MIB,
+            could_run: Some(runnable),
+            ..default()
+        };
+        gate.running
+            .insert(camera, (Setup::of(&taa, &runnable, None), output));
+        // FSR 3.1 alone fits in 600 MiB less the margin; with Solari and
+        // frame generation the set does not, and Solari is named first.
+        gate.free = 600 * MIB;
+        let fsr = RenderFeatures {
+            upscaler: UpscalerTechnique::Fsr31,
+            ..default()
+        };
+        assert!(gate.price(camera, &fsr, None).is_ok_and(|bytes| bytes > 0));
+        let refusal = gate.price(camera, &solari, None).expect_err("too much");
+        assert_eq!(
+            refusal.change,
+            Change::Target(RenderTarget::Lighting(crate::LightingTechnique::Solari))
+        );
+        assert!(refusal.reason.starts_with("needs about"), "{refusal}");
+        // A camera the gate has not seen is not priced.
+        let other = Entity::from_raw_u32(8).expect("an entity");
+        assert_eq!(gate.price(other, &solari, None), Ok(0));
+    }
 
     #[test]
     fn solari_is_not_offered_on_a_small_discrete_gpu() {

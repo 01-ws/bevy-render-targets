@@ -44,7 +44,7 @@ pub use bevy_upscalers;
 pub use cacao::{Cacao, CacaoQuality};
 pub use denoiser::{active_solari_denoiser, SolariDenoiser, SolariDenoiserReasons};
 pub use gpu_memory::{
-    GpuLocalMemory, GpuMemoryBudget, GpuMemoryGate, GpuMemoryGateSettings,
+    gate::PriceRefusal, GpuLocalMemory, GpuMemoryBudget, GpuMemoryGate, GpuMemoryGateSettings,
     Refusal as GpuMemoryRefusal,
 };
 pub use hbao::{Hbao, HbaoQuality};
