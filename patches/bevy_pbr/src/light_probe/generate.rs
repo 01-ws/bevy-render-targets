@@ -1125,5 +1125,9 @@ pub fn generate_environment_map_light(
 }
 
 impl SyncComponent<RenderApp, EnvironmentMapGenerationPlugin> for GeneratedEnvironmentMapLight {
-    type Target = RenderEnvironmentMap;
+    // bevy-render-targets patch: the intermediate cubemap and the bind groups go with the map.
+    // They were left on the render entity and kept the intermediate texture (256 MiB at a face
+    // of 2048), the source cubemap and the last filtered maps alive after the component was
+    // removed.
+    type Target = (RenderEnvironmentMap, IntermediateTextures, GeneratorBindGroups);
 }
