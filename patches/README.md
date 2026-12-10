@@ -159,6 +159,29 @@ build):
 | Iris Xe | device lost after 5-10 s | 13.2 FPS rendered, 60 s clean |
 | RX 6850M XT | 59.7 FPS rendered | 59.2 FPS rendered (v-sync bound) |
 
+### Memory given back now and then (`src/vulkan/command.rs`, `mod.rs`, `device.rs`)
+
+A reset without `RELEASE_RESOURCES` keeps the memory behind a pool's command
+buffers for the next recording, so each pool held the memory of the biggest
+recording it had had, for the rest of the run: an encoder's own pool that of
+up to 64 command buffers, a big pool that of the longest recording. After a
+heavy stretch (frame generation switched off, a burst of street-probe faces)
+nothing came back.
+
+- Each pool counts its resets (`resets`, on `CommandEncoder` and on
+  `BigCommandPool`), and every 256th (`RELEASE_EVERY`) passes
+  `RELEASE_RESOURCES`. The command buffers stay allocated, in the initial
+  state, as after any reset.
+- wgpu-core resets an encoder when its submission is done and hands out the
+  last one released first, so the encoders in use are reset every frame or
+  few: their memory comes back every few seconds, for one regrowth each
+  time. An encoder no longer handed out keeps what its last recording took;
+  the total stays bounded by the encoder pool's depth.
+
+Not measured on a GPU yet. Watch the process's private bytes after frame
+generation is switched off, and the frame time for a spike every few seconds
+(none is expected: one pool in 256 resets regrows).
+
 ## `wgpu-hal` 30.0.2: Vulkan swapchain after a device loss
 
 After a device loss, dropping a surface panicked in `release_resources`
@@ -364,6 +387,40 @@ A broken SSAO shader does not fail loudly: the AO texture stays at zero and
 the picture reads as "occludes everything". After a change here, look for
 `failed to create shader module` in the log. A change to a `.wesl` file alone
 may not make cargo rebuild `bevy_pbr`: check that the binary carries it.
+
+## `bevy_pbr` and `bevy_post_process` 0.20.1: textures that outlived their component
+
+Bevy keeps a view's render entity from frame to frame. A render system that
+inserts a component holding a texture, and then skips the view, leaves the
+component, and with it the texture, after the texture cache has let it go.
+Three such cases held GPU memory after the demo had switched the feature off
+(CHALLENGES.md, P15 to P17).
+
+### Generated environment maps (`src/light_probe/generate.rs`)
+
+The `SyncComponent` target of `GeneratedEnvironmentMapLight` was
+`RenderEnvironmentMap` alone. `IntermediateTextures` (the intermediate
+cubemap with its mips: 256 MiB at a face of 2048) and `GeneratorBindGroups`
+(which hold the source cubemap and the filtered maps) stayed on the render
+entity after the component was removed. The street probe removes it a few
+frames after each cubemap, and on a resolution change the old set stayed
+with them. Both are in the target now. The P12 `FilterCursor` is dropped as
+before.
+
+### Screen-space transmission (`src/transmission/texture.rs`, `mod.rs`)
+
+`prepare_core_3d_transmission_textures` skips a view with 0 steps or no
+transmissive mesh in view but left the `ViewTransmissionTexture` inserted
+before: a copy of the main texture, 66 MiB at 4K in `Rgba16Float`. A skipped
+view now loses it, and the texture is part of `ScreenSpaceTransmission`'s
+sync target. Nothing reads it in those cases: the transmissive pass copies
+into it only with steps and items, and the view bind group falls back to a
+placeholder without it.
+
+### Bloom (`bevy_post_process`, `src/bloom/settings.rs`)
+
+`Bloom`'s sync target adds `BloomTexture` and `BloomBindGroups`: the mip chain
+(a few MiB at 4K) stayed after bloom was switched off.
 
 ## `bevy_post_process` 0.20.1: auto exposure that stays off
 

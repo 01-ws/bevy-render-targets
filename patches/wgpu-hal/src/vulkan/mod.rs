@@ -1062,6 +1062,8 @@ struct BigCommandPool {
     raw: vk::CommandPool,
     /// In the Vulkan "initial" state.
     free: Vec<vk::CommandBuffer>,
+    /// Resets so far; see `command::RELEASE_EVERY`.
+    resets: u32,
 }
 
 /// bevy-render-targets patch: a big pool lent to an encoder, with what it handed out since.
@@ -1119,6 +1121,8 @@ pub struct CommandEncoder {
     begun: usize,
     /// bevy-render-targets patch: where command buffers come from after the first `MAX_KEPT_COMMAND_BUFFERS` of a recording.
     big: Option<BigCommandPoolLoan>,
+    /// bevy-render-targets patch: resets of `raw` so far; see `command::RELEASE_EVERY`.
+    resets: u32,
 }
 
 impl Drop for CommandEncoder {

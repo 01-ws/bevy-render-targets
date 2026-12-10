@@ -24,12 +24,38 @@
 //! Where the GPU or the graphics API has no ray queries, the selection is
 //! kept, the camera renders with the rasterised lighting, and
 //! [`LightingReasons::solari`] says why.
+//!
+//! # What the first use costs for good
+//!
+//! Switching Solari off gives back what belongs to the camera (its prepasses,
+//! its lighting pass and their textures, the deferred materials) but not the
+//! raytraced scene's geometry. The first time a camera uses Solari:
+//!
+//! - each mesh that joins the scene is converted in place to Solari's layout:
+//!   tangents are generated, 16-bit indices widened to 32 bits, a second UV
+//!   set dropped. The rasterised lighting draws the converted mesh from then
+//!   on; the mesh is not converted back.
+//! - `bevy_solari` builds a bottom-level acceleration structure (BLAS) for
+//!   every mesh with that layout, whether or not anything traces it, and
+//!   keeps it until the mesh changes or is dropped. A mesh that has the
+//!   layout when it loads gets its BLAS then, with or without Solari.
+//! - the top-level structure's instance buffers keep the size of the most
+//!   instances they held.
+//!
+//! So the first activation adds a fixed amount of GPU memory (the BLASes,
+//! wider index buffers, tangents) for the rest of the run, and is logged with
+//! the size of the converted geometry; a later activation adds only meshes
+//! not seen before, and switching off returns to that level. The conversion
+//! is lazy on purpose: converting at load would charge every run on a
+//! ray-query GPU for a lighting most never select, and converting back on
+//! each switch would upload every mesh and rebuild every BLAS each time.
 
 use bevy::{
     camera::CameraMainTextureUsages,
     core_pipeline::prepass::{
-        DeferredPrepass, DeferredPrepassDoubleBuffer, DepthPrepassDoubleBuffer,
+        DeferredPrepass, DeferredPrepassDoubleBuffer, DepthPrepassDoubleBuffer, MotionVectorPrepass,
     },
+    ecs::world::EntityWorldMut,
     mesh::Indices,
     pbr::DefaultOpaqueRendererMethod,
     platform::collections::{HashMap, HashSet},
@@ -54,6 +80,10 @@ pub struct SolariCamera {
     previous_usages: Option<TextureUsages>,
     /// The camera had its own deferred prepass.
     had_deferred_prepass: bool,
+    /// The camera had its own motion-vector prepass. `SolariLighting`
+    /// requires one; without this it stayed after Solari, with its texture
+    /// and its pass, on a camera nothing else asked it of.
+    had_motion_vector_prepass: bool,
     previous_msaa: Option<Msaa>,
 }
 
@@ -179,6 +209,7 @@ fn sync_lighting(
             Option<&CameraMainTextureUsages>,
             Option<&Msaa>,
             Has<DeferredPrepass>,
+            Has<MotionVectorPrepass>,
             Has<SolariLightingOff>,
         ),
         With<Camera3d>,
@@ -188,7 +219,9 @@ fn sync_lighting(
     mut deferred: Local<bool>,
 ) {
     let mut any = false;
-    for (entity, features, lighting, ours, usages, msaa, has_deferred, pass_off) in &mut cameras {
+    for (entity, features, lighting, ours, usages, msaa, has_deferred, has_motion, pass_off) in
+        &mut cameras
+    {
         let wanted = solari_wanted(features, &capabilities);
         any |= wanted;
         let lighting_pass = || SolariLighting {
@@ -216,6 +249,7 @@ fn sync_lighting(
                     SolariCamera {
                         previous_usages: usages.map(|usages| usages.0),
                         had_deferred_prepass: has_deferred,
+                        had_motion_vector_prepass: has_motion,
                         previous_msaa: msaa.copied(),
                     },
                 ));
@@ -241,6 +275,16 @@ fn sync_lighting(
                 if !ours.had_deferred_prepass {
                     camera.remove::<DeferredPrepass>();
                 }
+                if !ours.had_motion_vector_prepass {
+                    // Decided when the command is applied: a temporal
+                    // technique another system inserts this frame
+                    // (`sync_upscaler`, an application's TAA) still needs it.
+                    camera.queue(|mut camera: EntityWorldMut| {
+                        if !needs_motion_vectors(&camera) {
+                            camera.remove::<MotionVectorPrepass>();
+                        }
+                    });
+                }
                 match ours.previous_usages {
                     Some(usages) => camera.insert(CameraMainTextureUsages(usages)),
                     None => camera.remove::<CameraMainTextureUsages>(),
@@ -260,9 +304,27 @@ fn sync_lighting(
         } else {
             DefaultOpaqueRendererMethod::forward()
         };
-        // Materials pick the method up when they are prepared again.
+        // Materials pick the method up when they are prepared again. Each
+        // switch prepares every material again; the pipelines of each method
+        // are specialised the first time only (the pipeline cache keeps
+        // them). Bevy 0.20 has no stable alternative: a deferred material is
+        // drawn on no view without a deferred prepass (the forward opaque
+        // phases skip it), and a forward one is missing from the G-buffer
+        // Solari lights.
         for _ in materials.iter_mut() {}
     }
+}
+
+/// Whether something other than Solari on this camera reads the
+/// motion-vector prepass: TAA, an upscaler or frame generation, which each
+/// require it.
+fn needs_motion_vectors(camera: &EntityWorldMut) -> bool {
+    #[cfg(feature = "upscaling")]
+    let temporal = camera.contains::<bevy_upscalers::Upscaling>()
+        || camera.contains::<bevy_upscalers::FrameGeneration>();
+    #[cfg(not(feature = "upscaling"))]
+    let temporal = false;
+    temporal || camera.contains::<bevy::anti_alias::taa::TemporalAntiAliasing>()
 }
 
 /// Which meshes join the raytraced scene.
@@ -275,7 +337,9 @@ pub struct SolariSceneRules {
     pub masked_block_rays: bool,
     /// Keep the scene in the acceleration structure while no camera is lit by
     /// Solari, for an application's own raytraced pass. Off by default: the
-    /// meshes are taken back, and the structure costs nothing.
+    /// meshes leave the top-level structure, so nothing is traced or rebuilt.
+    /// The meshes keep Solari's layout and their BLASes, and the top-level
+    /// buffers keep their size (see the module documentation).
     pub keep_without_camera: bool,
 }
 
@@ -289,6 +353,26 @@ struct SceneState {
     /// Entities looked at and left out; looked at again when a material or
     /// the rules change.
     rejected: HashSet<Entity>,
+    /// Meshes converted to Solari's layout this run, for the log.
+    converted: Converted,
+}
+
+/// What converting meshes to Solari's layout added, for good (see the module
+/// documentation).
+#[derive(Default)]
+struct Converted {
+    meshes: usize,
+    triangles: usize,
+    /// Vertex and index bytes before and after.
+    before: usize,
+    after: usize,
+    /// `meshes` when it was last logged.
+    logged: usize,
+}
+
+/// A mesh's vertex and index data, in bytes.
+fn geometry_bytes(mesh: &Mesh) -> usize {
+    mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
 }
 
 /// How many meshes [`sync_raytracing_meshes`] has still to look at, while a
@@ -373,9 +457,18 @@ fn sync_raytracing_meshes(
                 let triangles = triangle_count(mesh);
                 let usable = fits
                     && (ready
-                        || meshes
-                            .get_mut(id)
-                            .is_some_and(|mut mesh| make_ready(&mut mesh)));
+                        || meshes.get_mut(id).is_some_and(|mut mesh| {
+                            let before = geometry_bytes(&mesh);
+                            let made = make_ready(&mut mesh);
+                            if made {
+                                let converted = &mut state.converted;
+                                converted.meshes += 1;
+                                converted.triangles += triangles;
+                                converted.before += before;
+                                converted.after += geometry_bytes(&mesh);
+                            }
+                            made
+                        }));
                 if !usable {
                     state.unusable.insert(id);
                     state.rejected.insert(entity);
@@ -405,6 +498,20 @@ fn sync_raytracing_meshes(
         .count()
         .saturating_sub(joined);
     progress.set_if_neq(SolariSceneProgress { pending });
+    let converted = &mut state.converted;
+    if pending == 0 && converted.meshes > converted.logged {
+        converted.logged = converted.meshes;
+        const MIB: f64 = 1024.0 * 1024.0;
+        info!(
+            "solari: {} meshes ({} triangles) converted to the raytracing layout, \
+             {:.1} -> {:.1} MiB of vertex and index data; they keep it, and their BLASes, \
+             until the app exits",
+            converted.meshes,
+            converted.triangles,
+            converted.before as f64 / MIB,
+            converted.after as f64 / MIB,
+        );
+    }
 }
 
 /// A material that emits light: a light source for Solari.
@@ -655,6 +762,56 @@ mod tests {
         let entity = app.world().entity(camera);
         assert!(entity.get::<SolariLighting>().is_none());
         assert!(entity.get::<SolariCamera>().is_some());
+    }
+
+    /// What the camera has after Solari was on and off again: motion
+    /// vectors, `SolariCamera`, a deferred prepass.
+    fn solari_on_then_off(at_spawn: impl Bundle, while_on: impl Bundle) -> (bool, bool, bool) {
+        let mut app = App::new();
+        app.insert_resource(RendererCapabilities {
+            lighting_solari: true,
+            ..default()
+        })
+        .insert_resource(DefaultOpaqueRendererMethod::forward())
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, sync_lighting);
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                RenderFeatures {
+                    lighting: LightingTechnique::Solari,
+                    ..default()
+                },
+                at_spawn,
+            ))
+            .id();
+        app.update();
+        let mut entity = app.world_mut().entity_mut(camera);
+        assert!(entity.contains::<MotionVectorPrepass>());
+        entity.insert(while_on);
+        entity.get_mut::<RenderFeatures>().unwrap().lighting = LightingTechnique::default();
+        app.update();
+        let camera = app.world().entity(camera);
+        (
+            camera.contains::<MotionVectorPrepass>(),
+            camera.contains::<SolariCamera>(),
+            camera.contains::<DeferredPrepass>(),
+        )
+    }
+
+    #[test]
+    fn solari_takes_its_motion_vectors_with_it() {
+        assert_eq!(solari_on_then_off((), ()), (false, false, false));
+    }
+
+    #[test]
+    fn motion_vectors_stay_for_taa_or_a_camera_that_had_them() {
+        // TAA switched on while Solari ran (it requires motion vectors,
+        // which Solari had added already).
+        let taa = bevy::anti_alias::taa::TemporalAntiAliasing::default();
+        assert!(solari_on_then_off((), taa).0);
+        assert!(solari_on_then_off(MotionVectorPrepass, ()).0);
     }
 
     #[test]

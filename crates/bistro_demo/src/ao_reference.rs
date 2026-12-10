@@ -200,7 +200,7 @@ fn ao_reference(
     pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
     render_device: Res<RenderDevice>,
-    mut pipeline: Local<Option<ReferencePipeline>>,
+    mut pipelines: Local<Vec<ReferencePipeline>>,
     mut history: Local<History>,
     mut ctx: RenderContext,
 ) {
@@ -232,7 +232,11 @@ fn ao_reference(
         return;
     }
 
-    if pipeline.as_ref().is_none_or(|made| made.format != format) {
+    // One pipeline per occlusion format, kept: the pipeline cache never drops
+    // one, so queueing a new one at each change of format (CACAO and HBAO
+    // write R16Float, Bevy's slot is R32Float where R16Float cannot be a
+    // storage texture) only added to it.
+    if !pipelines.iter().any(|made| made.format == format) {
         let layout = BindGroupLayoutDescriptor::new(
             "ao_reference_layout",
             &BindGroupLayoutEntries::sequential(
@@ -258,9 +262,9 @@ fn ao_reference(
             },
             ..default()
         });
-        *pipeline = Some(ReferencePipeline { format, layout, id });
+        pipelines.push(ReferencePipeline { format, layout, id });
     }
-    let Some(made) = pipeline.as_ref() else {
+    let Some(made) = pipelines.iter().find(|made| made.format == format) else {
         return;
     };
     let Some(compute) = pipeline_cache.get_compute_pipeline(made.id) else {

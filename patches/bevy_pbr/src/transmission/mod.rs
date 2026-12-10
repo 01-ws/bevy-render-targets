@@ -59,6 +59,8 @@ impl Plugin for ScreenSpaceTransmissionPlugin {
 /// Configures transmission behavior, offering a trade-off between performance and visual fidelity.
 #[derive(Component, Reflect, Clone, ExtractComponent)]
 #[reflect(Component, Default, Clone)]
+// bevy-render-targets patch: the texture goes with the component.
+#[extract_component_sync_target((Self, ViewTransmissionTexture))]
 #[extract_app(RenderApp)]
 pub struct ScreenSpaceTransmission {
     /// How many individual steps should be performed in the `Transmissive3d` pass.

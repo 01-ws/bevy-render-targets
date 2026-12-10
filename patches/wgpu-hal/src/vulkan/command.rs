@@ -8,7 +8,26 @@ const ALLOCATION_GRANULARITY: u32 = 16;
 /// bevy-render-targets patch: command buffers of a recording that come from the encoder's own pool; the rest come from a
 /// `BigCommandPool`.
 const MAX_KEPT_COMMAND_BUFFERS: usize = 64;
+/// bevy-render-targets patch: one reset in this many gives the pool's memory back to the driver.
+/// The others keep it for the next recording, as upstream does, so a pool holds the memory of the
+/// biggest recording it has had until then; after a heavy stretch (frame generation switched
+/// off, a capture burst) it would hold it for the rest of the run. wgpu-core resets an encoder
+/// when its submission is done and hands out the last one released first, so the encoders in
+/// use are reset every frame or few: this gives their memory back every few seconds, at the cost
+/// of one regrowth. An encoder that is no longer handed out keeps what its last recording took.
+const RELEASE_EVERY: u32 = 256;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+
+/// bevy-render-targets patch: counts a pool's resets, and asks every `RELEASE_EVERY`th to release
+/// its resources. The command buffers stay allocated, in the initial state, as after any reset.
+fn reset_flags(resets: &mut u32) -> vk::CommandPoolResetFlags {
+    *resets = resets.wrapping_add(1);
+    if *resets % RELEASE_EVERY == 0 {
+        vk::CommandPoolResetFlags::RELEASE_RESOURCES
+    } else {
+        vk::CommandPoolResetFlags::empty()
+    }
+}
 
 impl super::Texture {
     fn map_buffer_copies<T>(&self, regions: T) -> impl Iterator<Item = vk::BufferImageCopy>
@@ -138,6 +157,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     super::BigCommandPool {
                         raw,
                         free: alloc::vec::Vec::new(),
+                        resets: 0,
                     }
                 }
             };
@@ -221,18 +241,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for (_, framebuffer) in self.framebuffers.drain() {
             unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
         }
-        let _ = unsafe {
-            self.device
-                .raw
-                .reset_command_pool(self.raw, vk::CommandPoolResetFlags::default())
-        };
+        // bevy-render-targets patch: now and then the memory goes back too (`RELEASE_EVERY`).
+        let flags = reset_flags(&mut self.resets);
+        let _ = unsafe { self.device.raw.reset_command_pool(self.raw, flags) };
         self.begun = 0;
         if let Some(mut big) = self.big.take() {
-            let _ = unsafe {
-                self.device
-                    .raw
-                    .reset_command_pool(big.pool.raw, vk::CommandPoolResetFlags::default())
-            };
+            let flags = reset_flags(&mut big.pool.resets);
+            let _ = unsafe { self.device.raw.reset_command_pool(big.pool.raw, flags) };
             big.pool.free.extend(big.lent.drain());
             self.device.big_command_pools.lock().push(big.pool);
         }

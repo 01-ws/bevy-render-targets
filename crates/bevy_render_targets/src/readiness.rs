@@ -45,8 +45,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::RenderFeatures;
 use bevy::asset::{RecursiveDependencyLoadState, UntypedAssetId};
-use bevy::platform::collections::HashSet;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::{
     erased_render_asset::{
@@ -96,7 +97,13 @@ pub struct ReadinessSystems;
 impl Plugin for RenderReadinessPlugin {
     fn build(&self, app: &mut App) {
         let mut readiness = RenderReadiness::new(self.timeout, self.stable_frames);
-        app.add_systems(Last, evaluate.in_set(ReadinessSystems));
+        app.add_systems(
+            Last,
+            (
+                evaluate.in_set(ReadinessSystems),
+                log_pipeline_count.after(ReadinessSystems),
+            ),
+        );
         if app.get_sub_app(RenderApp).is_some() {
             readiness.require(UPLOADS, "Textures and meshes on the GPU");
             readiness.require(PIPELINES, "Shaders compiled");
@@ -680,6 +687,88 @@ fn note_pipelines(cache: Res<PipelineCache>, side: Res<RenderSide>) {
     status.frames.fetch_add(1, Ordering::Release);
 }
 
+/// Frames the pipeline count has to hold before [`log_pipeline_count`]
+/// reports it.
+const PIPELINES_SETTLE_FRAMES: u32 = 30;
+
+/// What [`log_pipeline_count`] remembers between frames.
+#[derive(Default)]
+struct PipelineWatch {
+    /// The count last reported; `None` until the scene is first ready.
+    reported: Option<usize>,
+    /// The count last frame, and how many frames it has held.
+    last: usize,
+    held: u32,
+    /// A camera's [`RenderFeatures`] changed since the last report.
+    changed: bool,
+    features: HashMap<Entity, RenderFeatures>,
+}
+
+/// Logs (at debug level) how many pipelines Bevy's `PipelineCache` holds
+/// once compiling has settled after a change of a camera's
+/// [`RenderFeatures`], or after any growth, with the change since the last
+/// report. The cache never drops a pipeline: each new combination of a view's
+/// settings compiles another set, which stays in memory for the rest of the
+/// run. Going back to a combination seen before compiles nothing, so a count
+/// that keeps rising over toggles between the same settings is a leak.
+fn log_pipeline_count(
+    readiness: Res<RenderReadiness>,
+    side: Option<Res<RenderSide>>,
+    cameras: Query<(Entity, &RenderFeatures), Changed<RenderFeatures>>,
+    mut watch: Local<PipelineWatch>,
+) {
+    let Some(side) = side else {
+        return;
+    };
+    for (entity, features) in &cameras {
+        if watch.features.get(&entity) != Some(features) {
+            watch.features.insert(entity, features.clone());
+            watch.changed = true;
+        }
+    }
+    if !readiness.finished() {
+        return;
+    }
+    let status = &side.0;
+    let total = status.pipelines_total.load(Ordering::Relaxed);
+    let waiting = status.pipelines_waiting.load(Ordering::Relaxed);
+    if let Some(report) = watch.observe(total, waiting) {
+        debug!("{report}");
+    }
+}
+
+impl PipelineWatch {
+    /// One frame's count, once the scene is ready: what to report, if
+    /// anything.
+    fn observe(&mut self, total: usize, waiting: usize) -> Option<String> {
+        if total == self.last && waiting == 0 {
+            self.held = self.held.saturating_add(1);
+        } else {
+            self.last = total;
+            self.held = 0;
+        }
+        let Some(reported) = self.reported else {
+            self.reported = Some(total);
+            self.changed = false;
+            return Some(format!("pipelines: {total} once the scene was ready"));
+        };
+        if self.held < PIPELINES_SETTLE_FRAMES || !(self.changed || total != reported) {
+            return None;
+        }
+        let cause = if self.changed {
+            "after a settings change"
+        } else {
+            "with no settings change"
+        };
+        self.reported = Some(total);
+        self.changed = false;
+        Some(format!(
+            "pipelines: {total} ({:+} {cause})",
+            total as i64 - reported as i64
+        ))
+    }
+}
+
 /// What the main world saw of the render world last frame.
 #[derive(Default)]
 struct Seen {
@@ -875,6 +964,40 @@ mod tests {
         assert_eq!(
             readiness.summary(),
             "render ready after 0.8 s (assets 0.0 s, scene 0.2 s, reflections 0.5 s; then 3 stable frames)"
+        );
+    }
+
+    #[test]
+    fn the_pipeline_count_is_reported_once_it_settles_after_a_change() {
+        let mut watch = PipelineWatch::default();
+        let settle = |watch: &mut PipelineWatch, total, waiting| {
+            (0..=PIPELINES_SETTLE_FRAMES)
+                .filter_map(|_| watch.observe(total, waiting))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            watch.observe(100, 0).as_deref(),
+            Some("pipelines: 100 once the scene was ready")
+        );
+        // Nothing changed: nothing to say.
+        assert!(settle(&mut watch, 100, 0).is_empty());
+        // A settings change, compiling: nothing until it settles.
+        watch.changed = true;
+        assert!(settle(&mut watch, 120, 3).is_empty());
+        assert_eq!(
+            settle(&mut watch, 130, 0),
+            ["pipelines: 130 (+30 after a settings change)"]
+        );
+        // Back to settings seen before: reported, with nothing added.
+        watch.changed = true;
+        assert_eq!(
+            settle(&mut watch, 130, 0),
+            ["pipelines: 130 (+0 after a settings change)"]
+        );
+        // Growth with no change of `RenderFeatures` is reported too.
+        assert_eq!(
+            settle(&mut watch, 131, 0),
+            ["pipelines: 131 (+1 with no settings change)"]
         );
     }
 

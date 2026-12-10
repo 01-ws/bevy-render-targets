@@ -1402,6 +1402,7 @@ impl crate::Device for super::Device {
             current_pipeline_is_multiview: false,
             begun: 0,
             big: None,
+            resets: 0,
         })
     }
 
