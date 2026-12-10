@@ -12,6 +12,23 @@ readme = "README.md"
 bevy = "0.20.1"
 bevy_cortao = { path = "../bevy_cortao" }
 bevy_upscalers = { path = "../bevy_upscalers", optional = true, default-features = false, features = ["fsr", "ui"] }
+# The GPU memory budget (src/gpu_memory/query.rs) is read through wgpu-hal:
+# wgpu 30 has no safe API for it. The backends named per target below are the
+# ones Bevy's renderer already builds wgpu with, so nothing is added to it.
+wgpu = { version = "30", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan"] }
+ash = { version = "0.38", default-features = false, features = ["std"] }
+windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+
+[target.'cfg(all(not(windows), not(target_vendor = "apple"), not(target_arch = "wasm32")))'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+ash = { version = "0.38", default-features = false, features = ["std"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["metal"] }
+objc2-metal = "0.3"
 
 [features]
 default = []

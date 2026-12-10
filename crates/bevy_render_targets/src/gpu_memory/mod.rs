@@ -1,0 +1,704 @@
+//! GPU memory: what the device has free, and a gate that refuses a heavy
+//! feature that would not fit.
+//!
+//! A settings change must never crash the application or the player's GPU.
+//! Switching on Solari, a Solari denoiser, an upscaler, frame generation or a
+//! quality that renders more pixels allocates hundreds of MB to GBs at once;
+//! where that is more than is free, wgpu reports `OutOfMemory` (Bevy quits),
+//! a vendor SDK fails to create its context, or the driver hangs the GPU.
+//!
+//! 1. The render world reads the device's local memory twice a second
+//!    ([`query`]) and publishes it to the main world as
+//!    [`GpuMemoryBudget`]. A backend that does not say (GL, WebGPU) publishes
+//!    nothing, and the gate does nothing there.
+//! 2. Each heavy feature has an estimated cost at the camera's output size
+//!    ([`costs`], one table).
+//! 3. Every frame, [`GpuMemoryGate`] prices what each camera asks for and
+//!    every choice a menu could make, against what is free less a margin
+//!    (`max(256 MiB, 10% of the budget)`), crediting what a change replaces.
+//!    What does not fit is locked like a [`RenderTargetPolicy`] lock, with
+//!    its reason ("needs about 1.6 GB of GPU memory; 0.4 GB free"): a menu
+//!    does not offer it, a camera that asks for it runs without it, and the
+//!    reasons resources say why. A refused quality holds the camera at the
+//!    quality it runs at. When memory frees up, the lock goes.
+//! 4. On a discrete GPU with less than
+//!    [`GpuMemoryGateSettings::solari_min_local_memory`] (5 GiB), Solari is
+//!    not offered at all: its working set and the scene do not fit beside
+//!    each other there (docs/gpu-memory.md).
+//!
+//! `BEVY_RENDER_TARGETS_MEMORY_GATE=off` switches the gate and the Solari
+//! rule off, to reproduce a failure.
+
+pub mod costs;
+pub mod gate;
+pub mod query;
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use bevy::platform::collections::HashMap;
+use bevy::platform::time::Instant;
+use bevy::prelude::*;
+use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice};
+use bevy::render::{Render, RenderApp, RenderSystems};
+
+use crate::{
+    LightingReasons, RenderFeatures, RenderTarget, RenderTargetPolicy, RendererCapabilities,
+    SolariDenoiser, SolariDenoiserReasons, UpscalerQuality, UpscalerReasons, UpscalerTechnique,
+};
+use costs::{Setup, MIB};
+use gate::{Change, Room, Runnable};
+
+/// How often the render world reads the budget.
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// A change of the budget or the use smaller than this is not logged.
+const LOG_STEP: u64 = 64 * MIB;
+
+/// The device's local memory as the driver last reported it, in bytes. In
+/// the main world, where the backend reports it (Vulkan with
+/// `VK_EXT_memory_budget`, DirectX 12, Metal); absent elsewhere.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuMemoryBudget {
+    /// What this process has allocated.
+    pub used: u64,
+    /// What the driver lets this process use (the total less what the
+    /// system and other processes hold).
+    pub budget: u64,
+    /// `budget - used`.
+    pub available: u64,
+    /// The query the figures come from.
+    pub source: &'static str,
+}
+
+impl GpuMemoryBudget {
+    fn new(reading: query::Reading, source: &'static str) -> Self {
+        Self {
+            used: reading.used,
+            budget: reading.budget,
+            available: reading.budget.saturating_sub(reading.used),
+            source,
+        }
+    }
+}
+
+/// The size of the device's local memory, read once when the renderer is up;
+/// absent where the backend does not say.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuLocalMemory {
+    pub total: u64,
+    /// Shared with the system (Apple silicon, an integrated GPU).
+    pub unified: bool,
+}
+
+/// How the gate decides. Insert it before [`crate::RenderExtrasPlugin`] is
+/// built to change it.
+#[derive(Resource, Clone, Debug)]
+pub struct GpuMemoryGateSettings {
+    /// The gate and the Solari rule run. `BEVY_RENDER_TARGETS_MEMORY_GATE=off`
+    /// turns this off.
+    pub enabled: bool,
+    /// The margin kept free is the larger of this and
+    /// [`Self::margin_fraction`] of the budget.
+    pub margin_min: u64,
+    pub margin_fraction: f32,
+    /// A discrete GPU with less local memory than this is not offered Solari.
+    pub solari_min_local_memory: u64,
+    /// How long what was just switched on is counted as spoken for, besides
+    /// what the driver reports: its allocations (Solari's scene, an SDK's
+    /// context) take a few frames to a few seconds to show.
+    pub settle: Duration,
+    /// Extra room a refused change needs before it is offered again.
+    pub hysteresis: u64,
+}
+
+impl GpuMemoryGateSettings {
+    /// `off`, `0` or `false` turns the gate off.
+    pub const ENV: &'static str = "BEVY_RENDER_TARGETS_MEMORY_GATE";
+
+    /// The margin kept free under `budget`.
+    pub fn margin(&self, budget: u64) -> u64 {
+        gate::margin(budget, self.margin_min, self.margin_fraction)
+    }
+}
+
+impl Default for GpuMemoryGateSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            margin_min: 256 * MIB,
+            margin_fraction: 0.1,
+            solari_min_local_memory: 5 << 30,
+            settle: Duration::from_secs(8),
+            hysteresis: 64 * MIB,
+        }
+    }
+}
+
+/// A change the gate refuses, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub change: Change,
+    /// "needs about 1.6 GB of GPU memory; 0.4 GB free".
+    pub reason: String,
+    /// A camera asks for it (otherwise a menu is not offered it).
+    pub requested: bool,
+}
+
+/// What the gate refuses now. Read by the capability systems (a refused
+/// target is unavailable with its reason) and by settings menus (a refused
+/// quality is not offered).
+#[derive(Resource, Debug, Default)]
+pub struct GpuMemoryGate {
+    refusals: Vec<Refusal>,
+    held: HashMap<Entity, UpscalerQuality>,
+    /// What each camera ran at the last decision, and at which output size.
+    running: HashMap<Entity, (Setup, u64)>,
+    /// Bytes switched on recently, and until when (seconds of real time)
+    /// they count besides the driver's figures.
+    reservations: Vec<(f64, u64)>,
+    margin: u64,
+}
+
+impl GpuMemoryGate {
+    /// Everything refused, in the order it was decided.
+    pub fn refusals(&self) -> &[Refusal] {
+        &self.refusals
+    }
+
+    /// Why `target` is refused; `None` when it fits (or nothing is known).
+    pub fn reason(&self, target: impl Into<RenderTarget>) -> Option<&str> {
+        let change = Change::Target(target.into());
+        self.refusals
+            .iter()
+            .find(|refusal| refusal.change == change)
+            .map(|refusal| refusal.reason.as_str())
+    }
+
+    /// Why `quality` is not offered: it renders more pixels than fit.
+    pub fn quality_reason(&self, quality: UpscalerQuality) -> Option<&str> {
+        let change = Change::Quality(quality);
+        self.refusals
+            .iter()
+            .find(|refusal| refusal.change == change)
+            .map(|refusal| refusal.reason.as_str())
+    }
+
+    /// The quality `camera` is held at, when the one it asks for does not fit.
+    pub fn held_quality(&self, camera: Entity) -> Option<UpscalerQuality> {
+        self.held.get(&camera).copied()
+    }
+
+    /// The margin the last decision kept free.
+    pub fn margin(&self) -> u64 {
+        self.margin
+    }
+
+    /// Bytes switched on recently and counted as spoken for.
+    pub fn reserved(&self) -> u64 {
+        self.reservations.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Takes the refused targets out of `capabilities` and gives them their
+    /// reason, where nothing else stands in their way already (a GPU that
+    /// cannot run it keeps its own reason).
+    pub(crate) fn apply(
+        &self,
+        capabilities: &mut RendererCapabilities,
+        reasons: &mut UpscalerReasons,
+        solari: &mut Option<String>,
+    ) {
+        for refusal in &self.refusals {
+            let Change::Target(target) = refusal.change else {
+                continue;
+            };
+            let reason = || Some(refusal.reason.clone());
+            match target {
+                RenderTarget::Upscaler(technique) => {
+                    if !capabilities.supports_upscaler(technique) {
+                        continue;
+                    }
+                    let (available, slot) = match technique {
+                        UpscalerTechnique::Off => continue,
+                        UpscalerTechnique::Fsr31 => {
+                            capabilities.frame_generation_fsr = false;
+                            (&mut capabilities.upscaler_fsr31, &mut reasons.fsr31)
+                        }
+                        UpscalerTechnique::Fsr4 => {
+                            (&mut capabilities.upscaler_fsr4, &mut reasons.fsr4)
+                        }
+                        UpscalerTechnique::Dlss => {
+                            capabilities.frame_generation_dlss = false;
+                            (&mut capabilities.upscaler_dlss, &mut reasons.dlss)
+                        }
+                        UpscalerTechnique::Xess => {
+                            (&mut capabilities.upscaler_xess, &mut reasons.xess)
+                        }
+                        UpscalerTechnique::Fsr1 => {
+                            (&mut capabilities.upscaler_fsr1, &mut reasons.fsr1)
+                        }
+                        UpscalerTechnique::MetalFx => {
+                            (&mut capabilities.upscaler_metalfx, &mut reasons.metalfx)
+                        }
+                    };
+                    *available = false;
+                    *slot = reason();
+                }
+                RenderTarget::Lighting(crate::LightingTechnique::Solari) => {
+                    if capabilities.lighting_solari && solari.is_none() {
+                        capabilities.lighting_solari = false;
+                        *solari = reason();
+                    }
+                }
+                RenderTarget::FrameGeneration => {
+                    capabilities.frame_generation_fsr = false;
+                    capabilities.frame_generation_dlss = false;
+                }
+                // Denoisers: `sync_denoiser_reasons` (denoiser.rs).
+                RenderTarget::Denoiser(_) | RenderTarget::Ao(_) | RenderTarget::Lighting(_) => {}
+            }
+        }
+    }
+
+    /// Gives a refused denoiser its reason, where it could run otherwise.
+    pub(crate) fn apply_denoisers(&self, reasons: &mut SolariDenoiserReasons) {
+        for denoiser in [
+            SolariDenoiser::DlssRayReconstruction,
+            SolariDenoiser::MetalFxDenoiser,
+            SolariDenoiser::Svgf,
+        ] {
+            let Some(reason) = self.reason(denoiser) else {
+                continue;
+            };
+            let slot = match denoiser {
+                SolariDenoiser::DlssRayReconstruction => &mut reasons.dlss_ray_reconstruction,
+                SolariDenoiser::MetalFxDenoiser => &mut reasons.metalfx_denoiser,
+                _ => &mut reasons.svgf,
+            };
+            if slot.is_none() {
+                *slot = Some(reason.to_string());
+            }
+        }
+    }
+}
+
+/// What could run apart from the gate: the capabilities and the denoisers
+/// before its locks, kept by the capability systems for the next decision.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub(crate) struct BeforeGate {
+    pub capabilities: Option<RendererCapabilities>,
+    pub denoisers: Option<[bool; 3]>,
+}
+
+impl BeforeGate {
+    pub(crate) fn set_denoisers(&mut self, reasons: &SolariDenoiserReasons) {
+        let next = Some([
+            reasons.supports(SolariDenoiser::DlssRayReconstruction),
+            reasons.supports(SolariDenoiser::MetalFxDenoiser),
+            reasons.supports(SolariDenoiser::Svgf),
+        ]);
+        if self.denoisers != next {
+            self.denoisers = next;
+        }
+    }
+}
+
+/// The render world's last reading, for the main world.
+#[derive(Resource, Clone, Default)]
+struct Shared(Arc<Mutex<Polled>>);
+
+#[derive(Default)]
+struct Polled {
+    /// The render world has asked at least once.
+    asked: bool,
+    reading: Option<(query::Reading, &'static str)>,
+}
+
+pub(crate) fn build(app: &mut App) {
+    let mut settings = app
+        .world()
+        .get_resource::<GpuMemoryGateSettings>()
+        .cloned()
+        .unwrap_or_default();
+    if let Ok(value) = std::env::var(GpuMemoryGateSettings::ENV) {
+        if matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no"
+        ) {
+            settings.enabled = false;
+            warn!(
+                "{}={value}: the GPU memory gate is off; a feature that does not fit is not refused",
+                GpuMemoryGateSettings::ENV
+            );
+        }
+    }
+    app.insert_resource(settings)
+        .init_resource::<GpuMemoryGate>()
+        .init_resource::<BeforeGate>()
+        .add_systems(PreUpdate, publish)
+        .add_systems(Update, decide.before(crate::sync_capabilities));
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        let shared = Shared::default();
+        render_app
+            .insert_resource(shared.clone())
+            .add_systems(Render, poll.in_set(RenderSystems::Cleanup));
+        app.insert_resource(shared);
+    }
+}
+
+/// Reads the device's local memory once, and on a small discrete GPU takes
+/// Solari out of what the device can do. Runs in the plugin's `finish`,
+/// before what the device can do is decided for good.
+pub(crate) fn finish(app: &mut App) {
+    let Some(render_app) = app.get_sub_app(RenderApp) else {
+        return;
+    };
+    let world = render_app.world();
+    let (Some(device), Some(adapter), Some(info)) = (
+        world.get_resource::<RenderDevice>(),
+        world.get_resource::<RenderAdapter>(),
+        world.get_resource::<RenderAdapterInfo>(),
+    ) else {
+        return;
+    };
+    let adapter: &wgpu::Adapter = &adapter;
+    let integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
+    let Some(local) = query::local_memory(device.wgpu_device(), adapter, integrated) else {
+        info!("GPU memory: the size of the device's memory is not reported on this backend");
+        return;
+    };
+    let discrete = info.device_type == wgpu::DeviceType::DiscreteGpu;
+    info!(
+        "GPU memory: {} of {} memory",
+        gate::gigabytes(local.total, false),
+        if local.unified { "shared" } else { "local" }
+    );
+    app.insert_resource(GpuLocalMemory {
+        total: local.total,
+        unified: local.unified,
+    });
+
+    let settings = app.world().resource::<GpuMemoryGateSettings>().clone();
+    if let Some(reason) = solari_too_small(&settings, local.total, discrete) {
+        let mut capabilities = *app.world().resource::<RendererCapabilities>();
+        if capabilities.lighting_solari {
+            capabilities.lighting_solari = false;
+            app.insert_resource(capabilities);
+            info!("GPU memory: Solari is not offered: {reason}");
+            app.world_mut().resource_mut::<LightingReasons>().solari = Some(reason);
+        }
+    }
+}
+
+/// Why Solari is not offered on a discrete GPU with `total` bytes of local
+/// memory; `None` where it may be (the budget gate still decides).
+///
+/// Solari needs its working set (about 1 GB at 1920x1200, 1.8 GB at 4K), its
+/// scene's acceleration structures (a few hundred MB) and the rasterised
+/// scene beside it (the Bistro: about 2.4 GB on the RTX 3050 Ti), and the
+/// driver keeps some of the memory for itself: about 4 GB at the least. A
+/// 4 GB GPU cannot hold it; a 6 GB one can, at moderate sizes. The line is
+/// between the two.
+pub fn solari_too_small(
+    settings: &GpuMemoryGateSettings,
+    total: u64,
+    discrete: bool,
+) -> Option<String> {
+    (settings.enabled && discrete && total < settings.solari_min_local_memory).then(|| {
+        format!(
+            "needs a GPU with at least {} of memory; this one has {}",
+            gate::gigabytes(settings.solari_min_local_memory, false),
+            gate::gigabytes(total, false),
+        )
+    })
+}
+
+/// Render world: reads the budget every [`POLL_INTERVAL`].
+fn poll(
+    device: Res<RenderDevice>,
+    adapter: Res<RenderAdapter>,
+    shared: Res<Shared>,
+    mut last: Local<Option<Instant>>,
+) {
+    let now = Instant::now();
+    if last.is_some_and(|last| now.duration_since(last) < POLL_INTERVAL) {
+        return;
+    }
+    *last = Some(now);
+    let adapter: &wgpu::Adapter = &adapter;
+    let reading = query::budget(device.wgpu_device(), adapter);
+    let mut polled = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    polled.asked = true;
+    polled.reading = reading;
+}
+
+/// Main world: publishes the render world's reading as [`GpuMemoryBudget`].
+fn publish(
+    mut commands: Commands,
+    shared: Option<Res<Shared>>,
+    budget: Option<ResMut<GpuMemoryBudget>>,
+    mut told: Local<bool>,
+) {
+    let Some(shared) = shared else {
+        return;
+    };
+    let (asked, reading) = {
+        let polled = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (polled.asked, polled.reading)
+    };
+    if !asked {
+        return;
+    }
+    let Some((reading, source)) = reading else {
+        if !*told {
+            *told = true;
+            info!("GPU memory: this backend does not report a budget; the memory gate is off");
+        }
+        if budget.is_some() {
+            commands.remove_resource::<GpuMemoryBudget>();
+        }
+        return;
+    };
+    let next = GpuMemoryBudget::new(reading, source);
+    let gb = |bytes: u64| gate::gigabytes(bytes, false);
+    match budget {
+        None => {
+            info!(
+                "GPU memory ({source}): {} used of a {} budget, {} available",
+                gb(next.used),
+                gb(next.budget),
+                gb(next.available)
+            );
+            commands.insert_resource(next);
+        }
+        Some(mut budget) => {
+            let moved = |a: u64, b: u64| a.abs_diff(b) > LOG_STEP;
+            if moved(budget.used, next.used) || moved(budget.budget, next.budget) {
+                debug!(
+                    "GPU memory: {} MiB used of {} MiB, {} MiB available",
+                    next.used / MIB,
+                    next.budget / MIB,
+                    next.available / MIB
+                );
+                *budget = next;
+            } else {
+                // Kept up to date, logged only in steps.
+                budget.bypass_change_detection().clone_from(&next);
+            }
+        }
+    }
+}
+
+/// Main world: decides what fits, every frame (see [`gate`]).
+#[allow(clippy::too_many_arguments)]
+fn decide(
+    settings: Res<GpuMemoryGateSettings>,
+    budget: Option<Res<GpuMemoryBudget>>,
+    time: Res<Time<Real>>,
+    capabilities: Res<RendererCapabilities>,
+    denoisers: Option<Res<SolariDenoiserReasons>>,
+    before: Res<BeforeGate>,
+    cameras: Query<(Entity, &RenderFeatures, &Camera)>,
+    mut state: ResMut<GpuMemoryGate>,
+) {
+    let (Some(budget), true) = (budget, settings.enabled) else {
+        if !state.refusals.is_empty() || !state.held.is_empty() {
+            for refusal in &state.refusals {
+                info!(
+                    "GPU memory: {} no longer refused: the memory gate is off",
+                    refusal.change.label()
+                );
+            }
+            *state = GpuMemoryGate::default();
+        }
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    state.reservations.retain(|(until, _)| *until > now);
+    let margin = settings.margin(budget.budget);
+
+    let denoiser_support = |reasons: Option<&SolariDenoiserReasons>| {
+        let supports = |denoiser| reasons.is_some_and(|reasons| reasons.supports(denoiser));
+        [
+            supports(SolariDenoiser::DlssRayReconstruction),
+            supports(SolariDenoiser::MetalFxDenoiser),
+            supports(SolariDenoiser::Svgf),
+        ]
+    };
+    let runnable = |capabilities: RendererCapabilities, [rr, metalfx, svgf]: [bool; 3]| Runnable {
+        capabilities,
+        dlss_ray_reconstruction: rr,
+        metalfx_denoiser: metalfx,
+        svgf,
+    };
+    let now_support = denoiser_support(denoisers.as_deref());
+    let runs = runnable(*capabilities, now_support);
+    let could_run = runnable(
+        before.capabilities.unwrap_or(*capabilities),
+        before.denoisers.unwrap_or(now_support),
+    );
+
+    let previous: Vec<Change> = state
+        .refusals
+        .iter()
+        .map(|refusal| refusal.change)
+        .collect();
+    // What each camera runs; what was switched on since the last decision
+    // counts as spoken for until the driver's figures can show it.
+    let mut running_now = HashMap::default();
+    let mut switched_on = 0;
+    for (entity, features, camera) in &cameras {
+        let Some(size) = camera.physical_target_size() else {
+            continue;
+        };
+        let output = u64::from(size.x) * u64::from(size.y);
+        let running = Setup::of(features, &runs, state.held.get(&entity).copied());
+        if let Some((before, before_output)) = state.running.get(&entity) {
+            if running != *before {
+                switched_on += running
+                    .bytes(output)
+                    .saturating_sub(before.bytes(*before_output));
+            }
+        }
+        running_now.insert(entity, (running, output));
+    }
+    if switched_on > 0 {
+        state
+            .reservations
+            .push((now + settings.settle.as_secs_f64(), switched_on));
+    }
+    let room = Room {
+        free: budget.available.saturating_sub(state.reserved()),
+        margin,
+        hysteresis: settings.hysteresis,
+    };
+
+    let mut refusals: Vec<Refusal> = Vec::new();
+    let mut in_use: Vec<Setup> = Vec::new();
+    let mut held = HashMap::default();
+    // Bytes the cameras decided on before take room from the next ones.
+    let mut taken = 0;
+    for (entity, features, _) in &cameras {
+        let Some(&(running, output)) = running_now.get(&entity) else {
+            continue;
+        };
+        let requested = Setup::of(features, &could_run, None);
+        let decision = gate::decide(
+            features,
+            running,
+            requested,
+            &could_run,
+            output,
+            Room {
+                free: room.free.saturating_sub(taken),
+                ..room
+            },
+            &|change| previous.contains(&change),
+        );
+        taken += decision.taken;
+        in_use.push(running);
+        in_use.push(decision.planned);
+        if let Some(quality) = decision.held_quality {
+            held.insert(entity, quality);
+        }
+        for refused in decision.refused {
+            if refusals
+                .iter()
+                .any(|refusal| refusal.change == refused.change)
+            {
+                continue;
+            }
+            refusals.push(Refusal {
+                change: refused.change,
+                reason: gate::reason(refused.need, decision.free),
+                requested: refused.requested,
+            });
+        }
+    }
+    // A target one camera runs is not refused for another.
+    refusals.retain(|refusal| match refusal.change {
+        Change::Target(target) => !in_use.iter().any(|setup| setup.in_use(target)),
+        Change::Quality(_) => true,
+    });
+    // Log what changed.
+    let free = room.free.saturating_sub(margin);
+    for refusal in &refusals {
+        if previous.contains(&refusal.change) {
+            continue;
+        }
+        if refusal.requested {
+            warn!(
+                "GPU memory: {} refused: {}",
+                refusal.change.label(),
+                refusal.reason
+            );
+        } else {
+            info!(
+                "GPU memory: {} not offered: {}",
+                refusal.change.label(),
+                refusal.reason
+            );
+        }
+    }
+    for change in &previous {
+        if !refusals.iter().any(|refusal| refusal.change == *change) {
+            info!(
+                "GPU memory: {} fits again ({} free)",
+                change.label(),
+                gate::gigabytes(free, false)
+            );
+        }
+    }
+
+    let state = state.as_mut();
+    state.margin = margin;
+    state.running = running_now;
+    if state.held != held {
+        state.held = held;
+    }
+    if state.refusals != refusals {
+        state.refusals = refusals;
+    }
+}
+
+/// The policy of what the gate refuses, as [`RenderTargetPolicy`] locks with
+/// their reasons, for code that reads policies.
+impl From<&GpuMemoryGate> for RenderTargetPolicy {
+    fn from(gate: &GpuMemoryGate) -> Self {
+        gate.refusals
+            .iter()
+            .filter_map(|refusal| match refusal.change {
+                Change::Target(target) => Some((target, refusal.reason.clone())),
+                Change::Quality(_) => None,
+            })
+            .fold(RenderTargetPolicy::default(), |policy, (target, reason)| {
+                policy.lock_because(target, reason)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solari_is_not_offered_on_a_small_discrete_gpu() {
+        let settings = GpuMemoryGateSettings::default();
+        // The RTX 3050 Ti laptop: 4 GB.
+        let reason = solari_too_small(&settings, 4 << 30, true).expect("refused");
+        assert_eq!(
+            reason,
+            "needs a GPU with at least 5.0 GB of memory; this one has 4.0 GB"
+        );
+        // 6 GB and up: the budget decides.
+        assert_eq!(solari_too_small(&settings, 6 << 30, true), None);
+        // Shared memory is not counted this way.
+        assert_eq!(solari_too_small(&settings, 2 << 30, false), None);
+        // Off is off.
+        let off = GpuMemoryGateSettings {
+            enabled: false,
+            ..default()
+        };
+        assert_eq!(solari_too_small(&off, 4 << 30, true), None);
+    }
+}

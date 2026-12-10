@@ -296,6 +296,8 @@ pub(crate) fn sync_denoiser_reasons(
     #[cfg(feature = "upscaling")] status: Option<Res<bevy_upscalers::UpscalerStatus>>,
     policy: Option<Res<crate::RenderTargetPolicy>>,
     environment: Option<Res<crate::policy::EnvironmentPolicy>>,
+    memory: Option<Res<crate::GpuMemoryGate>>,
+    before_gate: Option<ResMut<crate::gpu_memory::BeforeGate>>,
     mut reasons: ResMut<SolariDenoiserReasons>,
 ) {
     #[cfg(feature = "upscaling")]
@@ -312,32 +314,47 @@ pub(crate) fn sync_denoiser_reasons(
     #[cfg(not(feature = "upscaling"))]
     let (ray_reconstruction, metalfx_denoiser) =
         (None, Some("built without the `upscaling` feature"));
-    let mut next = SolariDenoiserReasons {
-        dlss_ray_reconstruction: ray_reconstruction_reason(
-            &capabilities,
-            &upscalers,
-            &lighting,
-            ray_reconstruction,
-        ),
-        metalfx_denoiser: metalfx_denoiser_reason(
-            &capabilities,
-            &upscalers,
-            &lighting,
-            metalfx_denoiser,
-        ),
-        svgf: svgf_reason(&capabilities, &lighting),
-    };
-    // What the application locks is unavailable, whatever could run.
     let policy = crate::effective_policy(policy.as_deref(), environment.as_deref());
-    let locked = |denoiser: SolariDenoiser| Some(policy.reason(denoiser));
-    if policy.is_locked(SolariDenoiser::DlssRayReconstruction) {
-        next.dlss_ray_reconstruction = locked(SolariDenoiser::DlssRayReconstruction);
+    let reasons_with = |capabilities: &RendererCapabilities| {
+        let mut next = SolariDenoiserReasons {
+            dlss_ray_reconstruction: ray_reconstruction_reason(
+                capabilities,
+                &upscalers,
+                &lighting,
+                ray_reconstruction,
+            ),
+            metalfx_denoiser: metalfx_denoiser_reason(
+                capabilities,
+                &upscalers,
+                &lighting,
+                metalfx_denoiser,
+            ),
+            svgf: svgf_reason(capabilities, &lighting),
+        };
+        // What the application locks is unavailable, whatever could run.
+        let locked = |denoiser: SolariDenoiser| Some(policy.reason(denoiser));
+        if policy.is_locked(SolariDenoiser::DlssRayReconstruction) {
+            next.dlss_ray_reconstruction = locked(SolariDenoiser::DlssRayReconstruction);
+        }
+        if policy.is_locked(SolariDenoiser::MetalFxDenoiser) {
+            next.metalfx_denoiser = locked(SolariDenoiser::MetalFxDenoiser);
+        }
+        if policy.is_locked(SolariDenoiser::Svgf) {
+            next.svgf = locked(SolariDenoiser::Svgf);
+        }
+        next
+    };
+    let mut next = reasons_with(&capabilities);
+    // The GPU memory gate: what it refuses is unavailable, with its reason;
+    // what could run without it is kept for its next decision.
+    if let Some(mut before) = before_gate {
+        let without_gate = before
+            .capabilities
+            .map_or_else(|| next.clone(), |capabilities| reasons_with(&capabilities));
+        before.set_denoisers(&without_gate);
     }
-    if policy.is_locked(SolariDenoiser::MetalFxDenoiser) {
-        next.metalfx_denoiser = locked(SolariDenoiser::MetalFxDenoiser);
-    }
-    if policy.is_locked(SolariDenoiser::Svgf) {
-        next.svgf = locked(SolariDenoiser::Svgf);
+    if let Some(memory) = memory {
+        memory.apply_denoisers(&mut next);
     }
     if *reasons != next {
         *reasons = next;

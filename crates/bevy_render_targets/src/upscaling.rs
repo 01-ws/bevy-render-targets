@@ -27,6 +27,7 @@ pub(crate) fn sync_upscaler(
     mut commands: Commands,
     capabilities: Res<RendererCapabilities>,
     denoisers: Option<Res<crate::SolariDenoiserReasons>>,
+    memory: Option<Res<crate::GpuMemoryGate>>,
     cameras: Query<(
         Entity,
         &RenderFeatures,
@@ -42,6 +43,12 @@ pub(crate) fn sync_upscaler(
         // upscaler's place while it runs.
         let (effective, quality, ray_reconstruction) =
             crate::denoiser::effective_upscaler(features, &capabilities, denoisers.as_deref());
+        // A quality that renders more pixels than fit in the GPU's memory is
+        // not taken: the camera stays at the one it runs at (gpu_memory).
+        let quality = memory
+            .as_ref()
+            .and_then(|memory| memory.held_quality(entity))
+            .unwrap_or(quality);
         if ray_reconstruction != has_ray_reconstruction {
             if ray_reconstruction {
                 commands.entity(entity).insert(RayReconstruction);

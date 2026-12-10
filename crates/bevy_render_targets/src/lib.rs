@@ -13,6 +13,7 @@
 mod ao;
 mod cacao;
 mod denoiser;
+pub mod gpu_memory;
 mod hbao;
 mod policy;
 pub mod readiness;
@@ -42,6 +43,10 @@ pub use ao::*;
 pub use bevy_upscalers;
 pub use cacao::{Cacao, CacaoQuality};
 pub use denoiser::{active_solari_denoiser, SolariDenoiser, SolariDenoiserReasons};
+pub use gpu_memory::{
+    GpuLocalMemory, GpuMemoryBudget, GpuMemoryGate, GpuMemoryGateSettings,
+    Refusal as GpuMemoryRefusal,
+};
 pub use hbao::{Hbao, HbaoQuality};
 use policy::{DeviceSupport, EnvironmentPolicy};
 pub use policy::{RenderTarget, RenderTargetPolicy};
@@ -614,6 +619,7 @@ impl Plugin for RenderExtrasPlugin {
         #[cfg(feature = "solari")]
         solari::build(app);
         denoiser::build(app);
+        gpu_memory::build(app);
     }
 
     fn finish(&self, app: &mut App) {
@@ -673,6 +679,8 @@ impl Plugin for RenderExtrasPlugin {
         app.insert_resource(compatibility);
         #[cfg(feature = "solari")]
         solari::finish(app);
+        // A discrete GPU too small for Solari is one that cannot run it.
+        gpu_memory::finish(app);
 
         // What the device can do is decided here, once; `sync_capabilities`
         // starts from it every frame and takes the locked targets out.
@@ -708,6 +716,8 @@ fn sync_capabilities(
     environment: Option<Res<EnvironmentPolicy>>,
     device: Option<Res<DeviceSupport>>,
     lighting_reasons: Option<ResMut<LightingReasons>>,
+    memory: Option<Res<GpuMemoryGate>>,
+    before_gate: Option<ResMut<gpu_memory::BeforeGate>>,
 ) {
     // AO and Solari support are decided once, from the adapter's storage
     // formats and the device's features, not from the upscaler features this
@@ -805,14 +815,26 @@ fn sync_capabilities(
     // What the application locks is unavailable, whatever could run.
     let policy = effective_policy(policy.as_deref(), environment.as_deref());
     policy.apply(&mut next, &mut next_reasons);
+    let mut solari = if policy.is_locked(LightingTechnique::Solari) {
+        Some(policy.reason(LightingTechnique::Solari))
+    } else if let Some(device) = &device {
+        device.solari.clone()
+    } else {
+        lighting_reasons
+            .as_ref()
+            .and_then(|reasons| reasons.solari.clone())
+    };
+    // What does not fit in the GPU's memory is unavailable as well, with
+    // its reason; what could run without that is kept for the gate.
+    if let Some(mut before) = before_gate {
+        if before.capabilities != Some(next) {
+            before.capabilities = Some(next);
+        }
+    }
+    if let Some(memory) = memory {
+        memory.apply(&mut next, &mut next_reasons, &mut solari);
+    }
     if let Some(mut lighting_reasons) = lighting_reasons {
-        let solari = if policy.is_locked(LightingTechnique::Solari) {
-            Some(policy.reason(LightingTechnique::Solari))
-        } else if let Some(device) = &device {
-            device.solari.clone()
-        } else {
-            lighting_reasons.solari.clone()
-        };
         if lighting_reasons.solari != solari {
             lighting_reasons.solari = solari;
         }
@@ -827,6 +849,7 @@ fn sync_capabilities(
 }
 
 #[cfg(not(feature = "upscaling"))]
+#[allow(clippy::too_many_arguments)]
 fn sync_capabilities(
     mut capabilities: ResMut<RendererCapabilities>,
     mut reasons: ResMut<UpscalerReasons>,
@@ -834,6 +857,8 @@ fn sync_capabilities(
     environment: Option<Res<EnvironmentPolicy>>,
     device: Option<Res<DeviceSupport>>,
     lighting_reasons: Option<ResMut<LightingReasons>>,
+    memory: Option<Res<GpuMemoryGate>>,
+    before_gate: Option<ResMut<gpu_memory::BeforeGate>>,
 ) {
     let decided = device
         .as_ref()
@@ -860,14 +885,26 @@ fn sync_capabilities(
     // What the application locks is unavailable, whatever could run.
     let policy = effective_policy(policy.as_deref(), environment.as_deref());
     policy.apply(&mut next, &mut next_reasons);
+    let mut solari = if policy.is_locked(LightingTechnique::Solari) {
+        Some(policy.reason(LightingTechnique::Solari))
+    } else if let Some(device) = &device {
+        device.solari.clone()
+    } else {
+        lighting_reasons
+            .as_ref()
+            .and_then(|reasons| reasons.solari.clone())
+    };
+    // What does not fit in the GPU's memory is unavailable as well, with
+    // its reason; what could run without that is kept for the gate.
+    if let Some(mut before) = before_gate {
+        if before.capabilities != Some(next) {
+            before.capabilities = Some(next);
+        }
+    }
+    if let Some(memory) = memory {
+        memory.apply(&mut next, &mut next_reasons, &mut solari);
+    }
     if let Some(mut lighting_reasons) = lighting_reasons {
-        let solari = if policy.is_locked(LightingTechnique::Solari) {
-            Some(policy.reason(LightingTechnique::Solari))
-        } else if let Some(device) = &device {
-            device.solari.clone()
-        } else {
-            lighting_reasons.solari.clone()
-        };
         if lighting_reasons.solari != solari {
             lighting_reasons.solari = solari;
         }

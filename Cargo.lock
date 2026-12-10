@@ -1637,10 +1637,14 @@ dependencies = [
 name = "bevy_render_targets"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bevy",
  "bevy_cortao",
  "bevy_upscalers",
  "naga",
+ "objc2-metal 0.3.2",
+ "wgpu",
+ "windows",
 ]
 
 [[package]]
