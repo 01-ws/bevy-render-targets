@@ -20,9 +20,15 @@
 use bevy::{
     asset::RenderAssetUsages,
     camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
-    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    core_pipeline::{
+        prepass::ViewPrepassTextures,
+        tonemapping::{DebandDither, Tonemapping},
+    },
     light::{GeneratedEnvironmentMapLight, NotShadowCaster, ParallaxCorrection},
-    pbr::AtmosphereSettings,
+    pbr::{
+        AtmosphereSettings, MeshViewBindGroup, ViewLightEntities, ViewShadowBindings,
+        ViewTransmissionTexture,
+    },
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
@@ -35,7 +41,9 @@ use bevy::{
             TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
         },
         renderer::{RenderDevice, RenderQueue},
+        sync_world::RenderEntity,
         texture::GpuImage,
+        view::{ViewDepthStencilTexture, ViewTarget},
     },
 };
 
@@ -99,6 +107,8 @@ impl Default for ReflectionResolution {
 /// its filtered copy; more would cost more than a 4K view can show.
 const FACE_MIN: u32 = 128;
 const FACE_MAX: u32 = 2048;
+/// Seconds a new view size has to hold before the cubemap follows it.
+const RESIZE_SETTLE: f32 = 1.0;
 
 /// The side of a face for a view `height` pixels high at `percent`.
 fn face_size(height: u32, percent: f32) -> u32 {
@@ -325,7 +335,7 @@ impl Plugin for StreetProbePlugin {
         };
         render_app
             .init_resource::<FaceToCopy>()
-            .add_systems(ExtractSchedule, extract_face)
+            .add_systems(ExtractSchedule, (extract_face, release_idle_capture_view))
             .add_systems(
                 Render,
                 copy_face
@@ -337,28 +347,32 @@ impl Plugin for StreetProbePlugin {
 
 /// The face the capture camera draws into and the cubemap it is copied to,
 /// `side` pixels across.
+///
+/// Both live on the GPU only and start uninitialised: the camera draws the
+/// whole face, and `copy_face` writes every texel of each cube face before the
+/// filter reads it. Made with `Image::new_fill`, they carried their zeroes on
+/// the CPU and uploaded them through a staging buffer: about 230 MB of each
+/// at a face of 2048, at the start and on every change of size.
 fn capture_images(images: &mut Assets<Image>, side: u32) -> CaptureImages {
     let size = Extent3d {
         width: side,
         height: side,
         depth_or_array_layers: 1,
     };
-    let mut face = Image::new_fill(
+    let mut face = Image::new_uninit(
         size,
         TextureDimension::D2,
-        &[0; 8],
         TextureFormat::Rgba16Float,
         RenderAssetUsages::RENDER_WORLD,
     );
     face.texture_descriptor.usage =
         TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING;
-    let mut cube = Image::new_fill(
+    let mut cube = Image::new_uninit(
         Extent3d {
             depth_or_array_layers: 6,
             ..size
         },
         TextureDimension::D2,
-        &[0; 8],
         TextureFormat::Rgba16Float,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -490,10 +504,15 @@ fn capture_layers(clouds: bool) -> RenderLayers {
 /// on; otherwise they are sky the player sees and nothing else.
 /// Keeps the cubemap's faces at [`ReflectionResolution`] of the player's view.
 /// A new size takes a new cubemap, the way the first one is taken; the street
-/// keeps its reflections until it is whole (`light_probes`).
+/// keeps its reflections until it is whole (`light_probes`), and the old
+/// cubemap and its filtered maps are released then. A size is followed once
+/// it has held for [`RESIZE_SETTLE`] seconds, so a window-mode switch that
+/// passes through other sizes builds one new set, not one for each.
 #[allow(clippy::too_many_arguments)]
 fn follow_resolution(
     mut commands: Commands,
+    time: Res<Time>,
+    mut settling: Local<Option<(u32, f32)>>,
     setting: Res<ReflectionResolution>,
     views: Query<&Camera, MainView>,
     mut captured: ResMut<CaptureImages>,
@@ -511,10 +530,20 @@ fn follow_resolution(
         return;
     };
     let side = face_size(height, setting.percent);
-    // Not while a cubemap is being taken: its faces go to the images it began with.
-    if side == captured.side || state.queued > 0 || state.filter > 0 {
+    if side == captured.side {
+        *settling = None;
         return;
     }
+    let held = match *settling {
+        Some((wanted, held)) if wanted == side => held + time.delta_secs(),
+        _ => 0.0,
+    };
+    *settling = Some((side, held));
+    // Not while a cubemap is being taken: its faces go to the images it began with.
+    if held < RESIZE_SETTLE || state.queued > 0 || state.filter > 0 {
+        return;
+    }
+    *settling = None;
     info!(
         "street probe: cubemap faces {} -> {side} pixels",
         captured.side
@@ -779,6 +808,51 @@ fn light_probes(
                     ..filtered.clone()
                 });
             }
+        }
+    }
+}
+
+/// What a view's render entity holds of the GPU's memory: its main and depth
+/// textures, its shadow maps, and the bind groups that refer to them.
+type ViewMemory = (
+    ViewTarget,
+    ViewDepthStencilTexture,
+    ViewPrepassTextures,
+    ViewTransmissionTexture,
+    ViewShadowBindings,
+    ViewLightEntities,
+    MeshViewBindGroup,
+);
+
+/// Takes the view's textures off the capture camera's render entity while the
+/// camera is off.
+///
+/// Bevy (`extract_cameras`) takes only the camera's own components off an
+/// inactive camera; what the render systems inserted for its view stays, and
+/// holds the textures (a face-sized main texture and depth, the view's shadow
+/// maps) after the texture cache has let them go. The camera is off between
+/// cubemaps, most of the time, so they were kept for nothing. The render
+/// systems insert all of it again on the first frame the camera draws.
+///
+/// This is preferred to a shorter [`FACE_GAP`]: the cache reuses a texture
+/// only up to two frames after its last use, which would also take the gap
+/// that keeps two slow frames apart, and it would not help between cubemaps.
+#[allow(clippy::type_complexity)]
+fn release_idle_capture_view(
+    mut commands: Commands,
+    cameras: Extract<Query<(RenderEntity, &Camera), With<CaptureCamera>>>,
+    holding: Query<
+        (),
+        Or<(
+            With<ViewTarget>,
+            With<ViewShadowBindings>,
+            With<MeshViewBindGroup>,
+        )>,
+    >,
+) {
+    for (entity, camera) in &cameras {
+        if !camera.is_active && holding.contains(entity) {
+            commands.entity(entity).remove::<ViewMemory>();
         }
     }
 }
