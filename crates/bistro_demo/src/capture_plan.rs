@@ -669,6 +669,45 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
     })
 }
 
+/// The keys of a `set`, the short names of Solari's included.
+pub(crate) const SET_KEYS: [&str; 12] = [
+    "camera",
+    "ao",
+    "upscaler",
+    "quality",
+    "lighting",
+    "solari_denoiser",
+    "denoiser",
+    "solari_restir",
+    "restir",
+    "present",
+    "auto_exposure",
+    "time_hours",
+];
+
+/// A `set` given as JSON (the dev API's `bistro.set`, `dev_api.rs`), with
+/// the keys, values and checks of a plan's.
+pub(crate) fn set_from_json(object: Map<String, Value>) -> Result<Set, String> {
+    let file: SetFile =
+        serde_json::from_value(Value::Object(object)).map_err(|error| error.to_string())?;
+    check_set(&file)
+}
+
+/// A `settle` given as JSON (the dev API's `bistro.settle`): what it leaves
+/// out is `defaults`'.
+pub(crate) fn settle_from_json(
+    params: Option<&Value>,
+    defaults: &Defaults,
+) -> Result<Settle, String> {
+    let file = match params {
+        None | Some(Value::Null) => SettleFile::default(),
+        Some(params) => {
+            serde_json::from_value(params.clone()).map_err(|error| error.to_string())?
+        }
+    };
+    settle_from(&file, defaults, None)
+}
+
 fn check_settle_values(at: &str, seconds: f32, max_seconds: f32, errors: &mut Vec<String>) {
     if !(seconds.is_finite() && seconds >= 0.0) {
         errors.push(format!("{at}: settle seconds must be 0 or more"));

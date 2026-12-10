@@ -44,3 +44,7 @@ solari = ["bevy_render_targets/solari"]
 # Writes a Chrome trace (trace-*.json, open in https://ui.perfetto.dev) of Bevy's systems and
 # wgpu-core/wgpu-hal calls. Build it into its own target dir; it is slower than a plain build.
 trace = ["bevy/trace_chrome", "dep:profiling"]
+# The live development control surface (`BISTRO_DEV_API`, docs/dev-api.md): the Bevy Remote
+# Protocol over HTTP on 127.0.0.1. A feature because `bevy_remote` brings an HTTP server
+# (hyper, async-io) and turns on Bevy's `serialize` everywhere, which rebuilds most of Bevy.
+dev-api = ["bevy/bevy_remote"]

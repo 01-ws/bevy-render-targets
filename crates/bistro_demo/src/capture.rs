@@ -360,10 +360,7 @@ enum RunPhase {
     /// Carry out the next action.
     Next,
     Settling {
-        settle: Settle,
-        frames: u32,
-        started: Instant,
-        stability: Stability,
+        wait: SettleWait,
         /// The reference's samples last logged (a power of two).
         logged: u32,
     },
@@ -625,10 +622,7 @@ fn step(
                     }
                     Action::Settle(settle) => {
                         break RunPhase::Settling {
-                            settle,
-                            frames: 0,
-                            started: now,
-                            stability: Stability::default(),
+                            wait: SettleWait::new(settle, now),
                             logged: 0,
                         };
                     }
@@ -655,24 +649,15 @@ fn step(
             }
         }
         RunPhase::Settling {
-            settle,
-            frames,
-            started,
-            mut stability,
+            mut wait,
             mut logged,
         } => {
-            let frames = frames + 1;
-            let waited = (now - started).as_secs_f32();
             // Current, not only settled: a new exposure can make a cubemap due that is
             // still waiting out its rest, and a capture taken before it lands would
             // differ from run to run (the metering fix, the same cause).
             let reflections = reflections_current(controls, readings);
-            if settle.until_stable {
-                stability.poll(now, settle.stable_threshold, &mut controls.commands);
-            }
-            let still = !settle.until_stable || stability.still();
-            let enough = frames >= settle.frames && waited >= settle.seconds;
-            let timed_out = waited >= settle.max_seconds;
+            let waited = wait.tick(now, &mut controls.commands);
+            let settle = wait.settle;
             // A path-traced reference: its average has the samples asked for,
             // or `reference_max_seconds` is up.
             let reference = settle.samples.map(|wanted| {
@@ -695,7 +680,7 @@ fn step(
             let traced = reference
                 .as_ref()
                 .is_none_or(|reference| reference.reached || reference.timed_out);
-            if enough && ((reflections && still) || timed_out) && traced {
+            if wait.done(waited, reflections) && traced {
                 if let Some(reference) = reference.as_ref().filter(|r| !r.reached) {
                     warn!(
                         "plan: the reference had {} of {} samples per pixel after {:.0} s",
@@ -708,44 +693,25 @@ fn step(
                         settle.max_seconds
                     );
                 }
-                if !still {
+                let settled = wait.finish(waited, reflections, reference);
+                if !settled.still {
                     warn!(
                         "plan: the picture was still changing after {:.0} s (last change {:.3} luma levels)",
                         settle.max_seconds,
-                        stability.changes.last().copied().unwrap_or(f32::NAN)
+                        settled
+                            .stability
+                            .changes
+                            .last()
+                            .copied()
+                            .unwrap_or(f32::NAN)
                     );
                 }
-                info!(
-                    "plan: settled in {frames} frames, {waited:.2} s{}",
-                    if settle.until_stable {
-                        format!(
-                            ", {} samples, changes {:?}",
-                            stability.changes.len() + 1,
-                            stability.changes
-                        )
-                    } else {
-                        String::new()
-                    }
-                );
-                run.settled = Some(Settled {
-                    frames,
-                    seconds: waited,
-                    reflections,
-                    until_stable: settle.until_stable,
-                    still,
-                    stability,
-                    reference,
-                });
+                info!("plan: {}", settled.summary());
+                run.settled = Some(settled);
                 run.next += 1;
                 RunPhase::Next
             } else {
-                RunPhase::Settling {
-                    settle,
-                    frames,
-                    started,
-                    stability,
-                    logged,
-                }
+                RunPhase::Settling { wait, logged }
             }
         }
         RunPhase::Measuring {
@@ -1229,62 +1195,15 @@ fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String>
         ));
     }
 
-    let capabilities = *controls.capabilities;
-    let mut wanted = features.clone();
-    if let Some(ao) = set.ao {
-        if !capabilities.supports_ao(ao) {
-            unavailable.push(format!("AO {} cannot run here", ao.label()));
-        }
-        wanted.ao = ao;
-    }
-    if let Some(upscaler) = set.upscaler {
-        if !capabilities.supports_upscaler(upscaler) {
-            unavailable.push(format!(
-                "upscaler {}: {}",
-                upscaler.label(),
-                controls
-                    .upscaler_reasons
-                    .reason(upscaler)
-                    .unwrap_or("not built in or not supported here")
-            ));
-        }
-        wanted.upscaler = upscaler;
-    }
-    if let Some(quality) = set.quality {
-        // One that renders more pixels than fit in GPU memory is held at the
-        // quality that runs; the line records that one.
-        if let Some(reason) = controls
-            .memory
-            .as_deref()
-            .and_then(|memory| memory.quality_reason(quality))
-        {
-            unavailable.push(format!("quality {}: {reason}", quality.label()));
-        }
-        wanted.upscaler_quality = quality;
-    }
-    if let Some(lighting) = set.lighting {
-        if !capabilities.supports_lighting(lighting) {
-            unavailable.push(format!(
-                "lighting {}: {}",
-                lighting.label(),
-                controls
-                    .lighting_reasons
-                    .reason(lighting)
-                    .unwrap_or("not supported here")
-            ));
-        }
-        wanted.lighting = lighting;
-    }
-    if let Some(denoiser) = set.solari_denoiser {
-        if let Some(reason) = controls.denoisers.reason(denoiser) {
-            unavailable.push(format!("denoiser {}: {reason}", denoiser.label()));
-        }
-        // The Denoiser row: ReSTIR follows, unless the plan sets it too.
-        select_denoiser(&mut wanted, denoiser);
-    }
-    if let Some(restir) = set.solari_restir {
-        wanted.solari_restir = restir;
-    }
+    let can_run = CanRun {
+        capabilities: &controls.capabilities,
+        upscaler_reasons: &controls.upscaler_reasons,
+        lighting_reasons: &controls.lighting_reasons,
+        denoisers: &controls.denoisers,
+        memory: controls.memory.as_deref(),
+    };
+    let (wanted, more) = wanted_features(set, &features, &can_run);
+    unavailable.extend(more);
     if strict && !unavailable.is_empty() {
         return Err(format!("strict plan: {}", unavailable.join("; ")));
     }
@@ -1310,6 +1229,85 @@ fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String>
     Ok(())
 }
 
+/// What says whether a setting can run here: the capability resources and
+/// the GPU memory gate.
+pub(crate) struct CanRun<'a> {
+    pub capabilities: &'a RendererCapabilities,
+    pub upscaler_reasons: &'a UpscalerReasons,
+    pub lighting_reasons: &'a LightingReasons,
+    pub denoisers: &'a SolariDenoiserReasons,
+    pub memory: Option<&'a GpuMemoryGate>,
+}
+
+/// The camera's features with the rendering settings of `set` (AO,
+/// upscaler, quality, lighting, denoiser, ReSTIR), as the keyboard and the
+/// menus write them, and why each that cannot run here does not. A plan
+/// (and the dev API) sets them all the same: what runs instead is what the
+/// line (the state) records.
+pub(crate) fn wanted_features(
+    set: &Set,
+    features: &RenderFeatures,
+    can_run: &CanRun,
+) -> (RenderFeatures, Vec<String>) {
+    let capabilities = can_run.capabilities;
+    let mut unavailable = Vec::new();
+    let mut wanted = features.clone();
+    if let Some(ao) = set.ao {
+        if !capabilities.supports_ao(ao) {
+            unavailable.push(format!("AO {} cannot run here", ao.label()));
+        }
+        wanted.ao = ao;
+    }
+    if let Some(upscaler) = set.upscaler {
+        if !capabilities.supports_upscaler(upscaler) {
+            unavailable.push(format!(
+                "upscaler {}: {}",
+                upscaler.label(),
+                can_run
+                    .upscaler_reasons
+                    .reason(upscaler)
+                    .unwrap_or("not built in or not supported here")
+            ));
+        }
+        wanted.upscaler = upscaler;
+    }
+    if let Some(quality) = set.quality {
+        // One that renders more pixels than fit in GPU memory is held at the
+        // quality that runs; the line records that one.
+        if let Some(reason) = can_run
+            .memory
+            .and_then(|memory| memory.quality_reason(quality))
+        {
+            unavailable.push(format!("quality {}: {reason}", quality.label()));
+        }
+        wanted.upscaler_quality = quality;
+    }
+    if let Some(lighting) = set.lighting {
+        if !capabilities.supports_lighting(lighting) {
+            unavailable.push(format!(
+                "lighting {}: {}",
+                lighting.label(),
+                can_run
+                    .lighting_reasons
+                    .reason(lighting)
+                    .unwrap_or("not supported here")
+            ));
+        }
+        wanted.lighting = lighting;
+    }
+    if let Some(denoiser) = set.solari_denoiser {
+        if let Some(reason) = can_run.denoisers.reason(denoiser) {
+            unavailable.push(format!("denoiser {}: {reason}", denoiser.label()));
+        }
+        // The Denoiser row: ReSTIR follows, unless the plan sets it too.
+        select_denoiser(&mut wanted, denoiser);
+    }
+    if let Some(restir) = set.solari_restir {
+        wanted.solari_restir = restir;
+    }
+    (wanted, unavailable)
+}
+
 /// The street's reflection cubemap is finished (or there is none to wait for,
 /// or Solari traces its reflections), and no new cubemap is due either: the light
 /// (or the exposure) is the one the cubemap was taken under. Metering puts
@@ -1317,17 +1315,26 @@ fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String>
 /// a new cubemap for that only once [`street_probe`]'s rest is over: until it
 /// is in, the picture is not the one to meter.
 fn reflections_current(controls: &Controls, readings: &Readings) -> bool {
-    solari_lit(controls) || readings.probe.as_ref().is_none_or(|probe| probe.current())
+    let features = controls
+        .cameras
+        .single()
+        .ok()
+        .map(|(_, features, ..)| features);
+    reflections_are_current(features, &controls.capabilities, readings.probe.as_deref())
 }
 
-/// The camera is lit by Solari (which this machine can run).
-fn solari_lit(controls: &Controls) -> bool {
-    controls.cameras.single().is_ok_and(|(_, features, ..)| {
+/// [`reflections_current`] for a camera with `features`.
+pub(crate) fn reflections_are_current(
+    features: Option<&RenderFeatures>,
+    capabilities: &RendererCapabilities,
+    probe: Option<&street_probe::Capture>,
+) -> bool {
+    // Lit by Solari (which this machine can run): it traces its reflections.
+    let solari_lit = features.is_some_and(|features| {
         features.lighting == LightingTechnique::Solari
-            && controls
-                .capabilities
-                .supports_lighting(LightingTechnique::Solari)
-    })
+            && capabilities.supports_lighting(LightingTechnique::Solari)
+    });
+    solari_lit || probe.is_none_or(|probe| probe.current())
 }
 
 fn window_size(window: &WindowControl) -> Option<[u32; 2]> {
@@ -1365,21 +1372,23 @@ fn capture_line(
             features.upscaler.label()
         ));
     }
-    let line = bench::report(
+    let can_run = CanRun {
+        capabilities: &controls.capabilities,
+        upscaler_reasons: &controls.upscaler_reasons,
+        lighting_reasons: &controls.lighting_reasons,
+        denoisers: &controls.denoisers,
+        memory: controls.memory.as_deref(),
+    };
+    let mut line = running_line(
         &capture.name,
         cpu_phases,
         frames,
         &readings.diagnostics,
         readings.adapter.as_deref(),
         view,
-        &controls.upscaler_reasons,
+        &can_run,
+        controls.gpu_memory.as_deref(),
         window.windows.single().ok(),
-    );
-    let mut line = bench::with_lighting_running(
-        &line,
-        features,
-        &controls.lighting_reasons,
-        &controls.denoisers,
     );
 
     let mut extra: Vec<(&str, Value)> = vec![
@@ -1409,44 +1418,8 @@ fn capture_line(
         extra.push(("settled", settled.to_json()));
         extra.push(("converged", settled.converged().into()));
     }
-    if let Some(features) = features {
-        let solari = features.lighting == LightingTechnique::Solari
-            && controls.lighting_reasons.solari.is_none();
-        if solari {
-            extra.push((
-                "ao_running",
-                "none (Solari traces its own occlusion)".into(),
-            ));
-        } else if !controls.capabilities.supports_ao(features.ao) {
-            extra.push(("ao_unavailable", "cannot run here".into()));
-        } else {
-            extra.push(("ao_running", capture_plan::ao_name(features.ao).into()));
-        }
-    }
     if let Some(knobs) = controls.knobs.as_deref() {
         extra.push(("auto_exposure", knobs.auto_exposure.into()));
-    }
-    // The GPU memory as the line is written, and what does not fit in it.
-    if let Some(budget) = controls.gpu_memory.as_deref() {
-        extra.push((
-            "gpu_memory_mib",
-            json!({
-                "used": budget.used >> 20,
-                "budget": budget.budget >> 20,
-                "available": budget.available >> 20,
-                "source": budget.source,
-            }),
-        ));
-    }
-    if let Some(memory) = controls.memory.as_deref()
-        && !memory.refusals().is_empty()
-    {
-        let refused: serde_json::Map<String, Value> = memory
-            .refusals()
-            .iter()
-            .map(|refusal| (refusal.change.label(), refusal.reason.clone().into()))
-            .collect();
-        extra.push(("gpu_memory_refused", Value::Object(refused)));
     }
     extra.push(("time_hours", controls.day_night.time_hours.into()));
     extra.push(("day_cycle", controls.day_night.enabled.into()));
@@ -1488,6 +1461,78 @@ fn capture_line(
         line = bench::with_field(&line, key, value.to_string());
     }
     Ok(line)
+}
+
+/// What a camera runs, as a capture line and the dev API's state
+/// (`dev_api.rs`) report it: `bench.rs`'s line for `label` over the measured
+/// `frames`, what lights and denoises the picture, its AO, and the GPU memory
+/// and what does not fit in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn running_line(
+    label: &str,
+    cpu_phases: &str,
+    frames: &[f32],
+    diagnostics: &DiagnosticsStore,
+    adapter: Option<&RenderAdapterInfo>,
+    view: Option<(&RenderFeatures, Option<&Upscaling>, &Camera)>,
+    can_run: &CanRun,
+    gpu_memory: Option<&GpuMemoryBudget>,
+    window: Option<&Window>,
+) -> String {
+    let features = view.map(|(features, ..)| features);
+    let line = bench::report(
+        label,
+        cpu_phases,
+        frames,
+        diagnostics,
+        adapter,
+        view,
+        can_run.upscaler_reasons,
+        window,
+    );
+    let mut line =
+        bench::with_lighting_running(&line, features, can_run.lighting_reasons, can_run.denoisers);
+    let mut extra: Vec<(&str, Value)> = Vec::new();
+    if let Some(features) = features {
+        let solari = features.lighting == LightingTechnique::Solari
+            && can_run.lighting_reasons.solari.is_none();
+        if solari {
+            extra.push((
+                "ao_running",
+                "none (Solari traces its own occlusion)".into(),
+            ));
+        } else if !can_run.capabilities.supports_ao(features.ao) {
+            extra.push(("ao_unavailable", "cannot run here".into()));
+        } else {
+            extra.push(("ao_running", capture_plan::ao_name(features.ao).into()));
+        }
+    }
+    // The GPU memory as the line is written, and what does not fit in it.
+    if let Some(budget) = gpu_memory {
+        extra.push((
+            "gpu_memory_mib",
+            json!({
+                "used": budget.used >> 20,
+                "budget": budget.budget >> 20,
+                "available": budget.available >> 20,
+                "source": budget.source,
+            }),
+        ));
+    }
+    if let Some(memory) = can_run.memory
+        && !memory.refusals().is_empty()
+    {
+        let refused: serde_json::Map<String, Value> = memory
+            .refusals()
+            .iter()
+            .map(|refusal| (refusal.change.label(), refusal.reason.clone().into()))
+            .collect();
+        extra.push(("gpu_memory_refused", Value::Object(refused)));
+    }
+    for (key, value) in extra {
+        line = bench::with_field(&line, key, value.to_string());
+    }
+    line
 }
 
 /// Metering reads auto exposure's target, not its exposure: the exposure
@@ -1574,7 +1619,7 @@ impl Metered<'_> {
 }
 
 /// Where a frame read back from the GPU leaves its block luma.
-type LumaSlot = Arc<Mutex<Option<Vec<f32>>>>;
+pub(crate) type LumaSlot = Arc<Mutex<Option<Vec<f32>>>>;
 
 /// How often a settle that waits for a still picture samples it.
 const SAMPLE_EVERY: Duration = Duration::from_millis(250);
@@ -1640,6 +1685,68 @@ impl Stability {
     }
 }
 
+/// A settle under way: a plan's `settle` step, and the dev API's
+/// `bistro.settle` (`dev_api.rs`).
+pub(crate) struct SettleWait {
+    pub settle: Settle,
+    frames: u32,
+    started: Instant,
+    stability: Stability,
+}
+
+impl SettleWait {
+    pub(crate) fn new(settle: Settle, now: Instant) -> Self {
+        Self {
+            settle,
+            frames: 0,
+            started: now,
+            stability: Stability::default(),
+        }
+    }
+
+    /// Counts a frame and, for a settle that waits for a still picture,
+    /// samples it; the seconds waited so far.
+    pub(crate) fn tick(&mut self, now: Instant, commands: &mut Commands) -> f32 {
+        self.frames += 1;
+        if self.settle.until_stable {
+            self.stability
+                .poll(now, self.settle.stable_threshold, commands);
+        }
+        (now - self.started).as_secs_f32()
+    }
+
+    /// The picture stopped changing, or the settle does not watch it.
+    fn still(&self) -> bool {
+        !self.settle.until_stable || self.stability.still()
+    }
+
+    /// The frames and seconds are in, and the street's reflections are
+    /// current (`reflections`) and the picture still, or `max_seconds` is up.
+    pub(crate) fn done(&self, waited: f32, reflections: bool) -> bool {
+        let enough = self.frames >= self.settle.frames && waited >= self.settle.seconds;
+        let timed_out = waited >= self.settle.max_seconds;
+        enough && ((reflections && self.still()) || timed_out)
+    }
+
+    /// What was waited for, once [`Self::done`].
+    pub(crate) fn finish(
+        self,
+        waited: f32,
+        reflections: bool,
+        reference: Option<ReferenceSettled>,
+    ) -> Settled {
+        Settled {
+            frames: self.frames,
+            seconds: waited,
+            reflections,
+            until_stable: self.settle.until_stable,
+            still: self.still(),
+            stability: self.stability,
+            reference,
+        }
+    }
+}
+
 /// What the last settle waited for.
 pub(crate) struct Settled {
     frames: u32,
@@ -1688,11 +1795,24 @@ pub(crate) struct ReferenceSettled {
 
 impl Settled {
     /// Everything waited for came: no `max_seconds` cut it short.
-    fn converged(&self) -> bool {
+    pub(crate) fn converged(&self) -> bool {
         self.reflections && self.still && self.reference.is_none_or(|r| r.reached)
     }
 
-    fn to_json(&self) -> Value {
+    /// "settled in 60 frames, 1.02 s, 5 samples, changes [...]", for the log.
+    pub(crate) fn summary(&self) -> String {
+        let mut line = format!("settled in {} frames, {:.2} s", self.frames, self.seconds);
+        if self.until_stable {
+            line.push_str(&format!(
+                ", {} samples, changes {:?}",
+                self.stability.changes.len() + 1,
+                self.stability.changes
+            ));
+        }
+        line
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
         let mut settled = json!({
             "frames": self.frames,
             "seconds": round3(self.seconds),
@@ -1724,7 +1844,7 @@ impl Settled {
     }
 }
 
-fn round3(value: f32) -> f64 {
+pub(crate) fn round3(value: f32) -> f64 {
     (f64::from(value) * 1000.0).round() / 1000.0
 }
 
@@ -1732,7 +1852,7 @@ fn round4(value: f32) -> f64 {
     (f64::from(value) * 10000.0).round() / 10000.0
 }
 
-fn mean(values: &[f32]) -> f32 {
+pub(crate) fn mean(values: &[f32]) -> f32 {
     values.iter().sum::<f32>() / values.len().max(1) as f32
 }
 
@@ -1800,7 +1920,10 @@ fn sample_luma(commands: &mut Commands) -> LumaSlot {
 
 /// The capture's screenshot, as F12 and the bench save it (Bevy's
 /// `save_to_disk`), and its block luma; the flag is set once it is written.
-fn take_screenshot(commands: &mut Commands, path: PathBuf) -> (Arc<AtomicBool>, LumaSlot) {
+pub(crate) fn take_screenshot(
+    commands: &mut Commands,
+    path: PathBuf,
+) -> (Arc<AtomicBool>, LumaSlot) {
     let saved = Arc::new(AtomicBool::new(false));
     let grid = Arc::new(Mutex::new(None));
     let (flag, slot) = (saved.clone(), grid.clone());

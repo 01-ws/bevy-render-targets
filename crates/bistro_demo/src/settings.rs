@@ -1995,71 +1995,179 @@ fn on_widget_button(
     }
 }
 
-/// An arrow of a selector was pressed: step to the next value that can run.
-/// A heavy row's value is staged, to be applied with the others
-/// (`apply.rs`); a light row's is made at once.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn on_selector_arrow(
-    activate: On<Activate>,
-    arrows: Query<&SelectorArrow>,
-    mut cameras: Query<
+/// What the selector rows read and write: the arrows (`on_selector_arrow`)
+/// and the dev API's `bistro.set` (`dev_api.rs`) change settings through it.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+pub(crate) struct MenuRows<'w, 's> {
+    cameras: Query<
+        'w,
+        's,
         (
             Entity,
-            &mut RenderFeatures,
-            &mut Cortao,
-            &mut Transform,
-            &mut FreeCameraState,
+            &'static mut RenderFeatures,
+            &'static mut Cortao,
+            &'static mut Transform,
+            &'static mut FreeCameraState,
         ),
         crate::MainView,
     >,
-    capabilities: Res<RendererCapabilities>,
-    denoisers: Res<SolariDenoiserReasons>,
-    memory: Option<Res<GpuMemoryGate>>,
-    mut mode: ResMut<CameraMode>,
-    mut day_night: ResMut<DayNight>,
-    mut menu: MenuSettings,
-    mut knobs: Option<ResMut<PerfKnobs>>,
-    mut clouds: ResMut<Clouds>,
-    mut shown_camera: ResMut<ShownCamera>,
-    mut commands: Commands,
-) {
+    capabilities: Res<'w, RendererCapabilities>,
+    denoisers: Res<'w, SolariDenoiserReasons>,
+    memory: Option<Res<'w, GpuMemoryGate>>,
+    mode: ResMut<'w, CameraMode>,
+    day_night: ResMut<'w, DayNight>,
+    menu: MenuSettings<'w, 's>,
+    knobs: Option<ResMut<'w, PerfKnobs>>,
+    clouds: ResMut<'w, Clouds>,
+    shown_camera: ResMut<'w, ShownCamera>,
+    commands: Commands<'w, 's>,
+}
+
+impl MenuRows<'_, '_> {
+    /// The settings as they run, as the rows read them; `None` before the
+    /// camera is there.
+    fn running(&self) -> Option<PanelState> {
+        let (camera, features, cortao, ..) = self.cameras.single().ok()?;
+        let memory = self.memory.as_deref();
+        Some(PanelState {
+            features: features.clone(),
+            capabilities: *self.capabilities,
+            denoisers: self.denoisers.clone(),
+            cortao_half: cortao.half_resolution,
+            mode: *self.mode,
+            day_cycle: self.day_night.enabled && self.day_night.running,
+            detail: self.menu.detail.as_deref().copied(),
+            knobs: self.knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
+            clouds: self.clouds.enabled,
+            cloud_shade: self.clouds.shade,
+            camera: self.shown_camera.0,
+            presentation: *self.menu.presentation,
+            fullscreen: self.menu.windows.single().is_ok_and(is_fullscreen),
+            debug: *self.menu.debug,
+            ao_view: cortao.display,
+            street_probe: crate::street_probe::enabled(),
+            quality_refused: refused_qualities(memory),
+            quality_held: memory.and_then(|memory| memory.held_quality(camera)),
+            reflection_percent: self
+                .menu
+                .reflection
+                .as_deref()
+                .map_or(100.0, |reflection| reflection.percent),
+        })
+    }
+
+    /// Makes a light row's `choice` at once, as its arrows do.
+    fn set_light(&mut self, kind: SelectorKind, choice: Choice) {
+        let Ok((camera, mut features, mut cortao, mut transform, mut free_camera)) =
+            self.cameras.single_mut()
+        else {
+            return;
+        };
+        let menu = &mut self.menu;
+        let knobs = &mut self.knobs;
+        match (kind, choice) {
+            (SelectorKind::VbaoQuality, Choice::VbaoQuality(value)) => {
+                features.gtao_quality = value;
+            }
+            (SelectorKind::CacaoQuality, Choice::CacaoQuality(value)) => {
+                features.cacao_quality = value;
+            }
+            (SelectorKind::HbaoQuality, Choice::HbaoQuality(value)) => {
+                features.hbao_quality = value;
+            }
+            (SelectorKind::ShadowQuality, Choice::Flag(value)) => {
+                if let Some(detail) = menu.detail.as_mut() {
+                    detail.shadows_high = value;
+                }
+            }
+            (SelectorKind::ContactShadows, Choice::Contact(value)) => {
+                if let Some(detail) = menu.detail.as_mut() {
+                    detail.contact_shadows = value;
+                }
+            }
+            (SelectorKind::LampRange, Choice::Flag(value)) => {
+                if let Some(detail) = menu.detail.as_mut() {
+                    detail.lamp_range_full = value;
+                }
+            }
+            (SelectorKind::CloudQuality, Choice::Flag(value)) => {
+                if let Some(detail) = menu.detail.as_mut() {
+                    detail.clouds_high = value;
+                }
+            }
+            (SelectorKind::FpsLimit, Choice::FpsLimit(value)) => {
+                menu.presentation.fps_limit = value;
+            }
+            (SelectorKind::Stats, Choice::Flag(value)) => menu.debug.stats = value,
+            (SelectorKind::PlaceReadout, Choice::Flag(value)) => menu.debug.place = value,
+            (SelectorKind::BloomPass, Choice::Flag(value)) => menu.debug.bloom = value,
+            (SelectorKind::TransmissionPass, Choice::Flag(value)) => {
+                menu.debug.transmission = value;
+            }
+            (SelectorKind::StreetReflections, Choice::Flag(value)) => {
+                menu.debug.street_reflections = value;
+            }
+            (SelectorKind::AoView, Choice::AoView(value)) => cortao.display = value,
+            (SelectorKind::SunShadows, Choice::Flag(value)) => {
+                if let Some(knobs) = knobs.as_mut() {
+                    knobs.sun_shadows = value;
+                }
+            }
+            (SelectorKind::Lamps, Choice::Flag(value)) => {
+                if let Some(knobs) = knobs.as_mut() {
+                    knobs.practical_lights = value;
+                }
+            }
+            (SelectorKind::Translucency, Choice::Flag(value)) => {
+                if let Some(knobs) = knobs.as_mut() {
+                    knobs.translucency = value;
+                }
+            }
+            (SelectorKind::Clouds, Choice::Flag(value)) => self.clouds.enabled = value,
+            (SelectorKind::CloudShade, Choice::Flag(value)) => self.clouds.shade = value,
+            (SelectorKind::DayCycle, Choice::Flag(_)) => {
+                self.day_night.request = Some(SkyRequest::ToggleCycle);
+            }
+            (SelectorKind::AutoExposure, Choice::Flag(value)) => {
+                if let Some(knobs) = knobs.as_mut() {
+                    knobs.auto_exposure = value;
+                }
+            }
+            (SelectorKind::Mode, Choice::Mode(value)) => {
+                *self.mode = value;
+                free_camera.enabled = value != CameraMode::Static;
+                free_camera.velocity = Vec3::ZERO;
+            }
+            (SelectorKind::StaticCamera, Choice::Camera(index)) => {
+                go_to_camera(
+                    index,
+                    camera,
+                    &mut transform,
+                    &mut free_camera,
+                    &mut self.mode,
+                    &mut self.shown_camera,
+                    &mut self.commands,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An arrow of a selector was pressed: step to the next value that can run.
+/// A heavy row's value is staged, to be applied with the others
+/// (`apply.rs`); a light row's is made at once.
+fn on_selector_arrow(activate: On<Activate>, arrows: Query<&SelectorArrow>, mut rows: MenuRows) {
     let Ok(arrow) = arrows.get(activate.entity) else {
         return;
     };
-    let Ok((camera, mut features, mut cortao, mut transform, mut free_camera)) =
-        cameras.single_mut()
-    else {
+    let Some(running) = rows.running() else {
         return;
-    };
-    let running = PanelState {
-        features: features.clone(),
-        capabilities: *capabilities,
-        denoisers: denoisers.clone(),
-        cortao_half: cortao.half_resolution,
-        mode: *mode,
-        day_cycle: day_night.enabled && day_night.running,
-        detail: menu.detail.as_deref().copied(),
-        knobs: knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
-        clouds: clouds.enabled,
-        cloud_shade: clouds.shade,
-        camera: shown_camera.0,
-        presentation: *menu.presentation,
-        fullscreen: menu.windows.single().is_ok_and(is_fullscreen),
-        debug: *menu.debug,
-        ao_view: cortao.display,
-        street_probe: crate::street_probe::enabled(),
-        quality_refused: refused_qualities(memory.as_deref()),
-        quality_held: memory
-            .as_deref()
-            .and_then(|memory| memory.held_quality(camera)),
-        reflection_percent: menu
-            .reflection
-            .as_deref()
-            .map_or(100.0, |reflection| reflection.percent),
     };
     // The arrows step on from what is staged.
     let running_heavy = running.heavy();
-    let staged_heavy = menu.staged.overlay(&running_heavy);
+    let staged_heavy = rows.menu.staged.overlay(&running_heavy);
     let state = running.with_heavy(&staged_heavy);
     let Some(choice) = arrow.kind.stepped(&state, arrow.delta) else {
         return;
@@ -2067,89 +2175,185 @@ fn on_selector_arrow(
     if arrow.kind.heavy() {
         let mut target = staged_heavy;
         arrow.kind.stage(choice, &mut target, &state);
-        menu.staged.stage(target, &running_heavy);
+        rows.menu.staged.stage(target, &running_heavy);
         return;
     }
+    rows.set_light(arrow.kind, choice);
+}
 
-    match (arrow.kind, choice) {
-        (SelectorKind::VbaoQuality, Choice::VbaoQuality(value)) => features.gtao_quality = value,
-        (SelectorKind::CacaoQuality, Choice::CacaoQuality(value)) => {
-            features.cacao_quality = value;
-        }
-        (SelectorKind::HbaoQuality, Choice::HbaoQuality(value)) => {
-            features.hbao_quality = value;
-        }
-        (SelectorKind::ShadowQuality, Choice::Flag(value)) => {
-            if let Some(detail) = menu.detail.as_mut() {
-                detail.shadows_high = value;
+/// The menu rows the dev API's `bistro.set` takes that a capture plan's
+/// `set` does not, by key (`docs/dev-api.md`).
+const ROW_KEYS: [(&str, SelectorKind); 24] = [
+    ("frame_generation", SelectorKind::FrameGen),
+    ("vbao_quality", SelectorKind::VbaoQuality),
+    ("cacao_quality", SelectorKind::CacaoQuality),
+    ("cacao_resolution", SelectorKind::CacaoResolution),
+    ("hbao_quality", SelectorKind::HbaoQuality),
+    ("hbao_resolution", SelectorKind::HbaoResolution),
+    ("cortao_resolution", SelectorKind::CortaoResolution),
+    ("sun_shadows", SelectorKind::SunShadows),
+    ("shadow_quality", SelectorKind::ShadowQuality),
+    ("contact_shadows", SelectorKind::ContactShadows),
+    ("lamps", SelectorKind::Lamps),
+    ("lamp_range", SelectorKind::LampRange),
+    ("clouds", SelectorKind::Clouds),
+    ("cloud_quality", SelectorKind::CloudQuality),
+    ("cloud_shade", SelectorKind::CloudShade),
+    ("translucency", SelectorKind::Translucency),
+    ("street_reflections", SelectorKind::StreetReflections),
+    ("window", SelectorKind::WindowMode),
+    ("fps_limit", SelectorKind::FpsLimit),
+    ("performance_overlay", SelectorKind::Stats),
+    ("position_readout", SelectorKind::PlaceReadout),
+    ("bloom", SelectorKind::BloomPass),
+    ("transmission", SelectorKind::TransmissionPass),
+    ("cortao_buffer", SelectorKind::AoView),
+];
+
+/// The keys of [`ROW_KEYS`].
+pub(crate) fn row_keys() -> impl Iterator<Item = &'static str> {
+    ROW_KEYS.iter().map(|(key, _)| *key)
+}
+
+/// A value of a menu row, as the dev API names it: the row's text in lower
+/// case with `_` for spaces ("sun_and_lamps", "bent_normals", "60").
+fn row_value_name(kind: SelectorKind, choice: Choice) -> String {
+    kind.text(choice)
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+}
+
+/// One menu row and the value the dev API sets it to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowChoice {
+    kind: SelectorKind,
+    choice: Choice,
+}
+
+impl RowChoice {
+    /// The row's change is staged in the menu (it rebuilds GPU resources):
+    /// the dev API prices it with the GPU memory gate before making it.
+    #[cfg(test)]
+    pub(crate) fn heavy(&self) -> bool {
+        self.kind.heavy()
+    }
+}
+
+/// Reads `key = value` as a menu row's value; `Ok(None)` when `key` is not
+/// one of [`ROW_KEYS`]. A value is one of the row's own (see
+/// [`row_value_name`]); an on/off row also takes `true` and `false`.
+pub(crate) fn parse_row(key: &str, value: &str) -> Result<Option<RowChoice>, String> {
+    let Some(&(_, kind)) = ROW_KEYS.iter().find(|(name, _)| *name == key) else {
+        return Ok(None);
+    };
+    let wanted = value.to_ascii_lowercase().replace([' ', '-'], "_");
+    let wanted = match wanted.as_str() {
+        "true" | "yes" | "1" => "on".to_string(),
+        "false" | "no" | "0" => "off".to_string(),
+        _ => wanted,
+    };
+    let choices = kind.choices();
+    choices
+        .iter()
+        .find(|choice| row_value_name(kind, **choice) == wanted)
+        .map(|choice| {
+            Some(RowChoice {
+                kind,
+                choice: *choice,
+            })
+        })
+        .ok_or_else(|| {
+            let known: Vec<String> = choices
+                .iter()
+                .map(|choice| row_value_name(kind, *choice))
+                .collect();
+            format!("unknown {key} `{value}` (known: {})", known.join(", "))
+        })
+}
+
+impl MenuRows<'_, '_> {
+    /// The heavy settings as they run; `None` before the camera is there.
+    pub(crate) fn running_heavy(&self) -> Option<Heavy> {
+        self.running().map(|state| state.heavy())
+    }
+
+    /// Takes the heavy rows of `rows` into `target`, as the rows stage them
+    /// (a denoiser brings its ReSTIR setting), and says which the menu would
+    /// not offer here now, and so may not run.
+    pub(crate) fn stage_rows(&self, rows: &[RowChoice], target: &mut Heavy) -> Vec<String> {
+        let Some(running) = self.running() else {
+            return Vec::new();
+        };
+        let mut not_offered = Vec::new();
+        for row in rows {
+            let state = running.with_heavy(target);
+            if !row.kind.offered(row.choice, &state) {
+                not_offered.push(format!(
+                    "{}: the menu does not offer {} here now",
+                    row.kind.label(),
+                    row.kind.text(row.choice)
+                ));
+            }
+            if row.kind.heavy() {
+                row.kind.stage(row.choice, target, &state);
             }
         }
-        (SelectorKind::ContactShadows, Choice::Contact(value)) => {
-            if let Some(detail) = menu.detail.as_mut() {
-                detail.contact_shadows = value;
-            }
+        not_offered
+    }
+
+    /// Makes the light rows of `rows` at once, as their arrows do.
+    pub(crate) fn set_light_rows(&mut self, rows: &[RowChoice]) {
+        for row in rows.iter().filter(|row| !row.kind.heavy()) {
+            self.set_light(row.kind, row.choice);
         }
-        (SelectorKind::LampRange, Choice::Flag(value)) => {
-            if let Some(detail) = menu.detail.as_mut() {
-                detail.lamp_range_full = value;
-            }
-        }
-        (SelectorKind::CloudQuality, Choice::Flag(value)) => {
-            if let Some(detail) = menu.detail.as_mut() {
-                detail.clouds_high = value;
-            }
-        }
-        (SelectorKind::FpsLimit, Choice::FpsLimit(value)) => menu.presentation.fps_limit = value,
-        (SelectorKind::Stats, Choice::Flag(value)) => menu.debug.stats = value,
-        (SelectorKind::PlaceReadout, Choice::Flag(value)) => menu.debug.place = value,
-        (SelectorKind::BloomPass, Choice::Flag(value)) => menu.debug.bloom = value,
-        (SelectorKind::TransmissionPass, Choice::Flag(value)) => menu.debug.transmission = value,
-        (SelectorKind::StreetReflections, Choice::Flag(value)) => {
-            menu.debug.street_reflections = value;
-        }
-        (SelectorKind::AoView, Choice::AoView(value)) => cortao.display = value,
-        (SelectorKind::SunShadows, Choice::Flag(value)) => {
-            if let Some(knobs) = knobs.as_mut() {
-                knobs.sun_shadows = value;
-            }
-        }
-        (SelectorKind::Lamps, Choice::Flag(value)) => {
-            if let Some(knobs) = knobs.as_mut() {
-                knobs.practical_lights = value;
-            }
-        }
-        (SelectorKind::Translucency, Choice::Flag(value)) => {
-            if let Some(knobs) = knobs.as_mut() {
-                knobs.translucency = value;
-            }
-        }
-        (SelectorKind::Clouds, Choice::Flag(value)) => clouds.enabled = value,
-        (SelectorKind::CloudShade, Choice::Flag(value)) => clouds.shade = value,
-        (SelectorKind::DayCycle, Choice::Flag(_)) => {
-            day_night.request = Some(SkyRequest::ToggleCycle);
-        }
-        (SelectorKind::AutoExposure, Choice::Flag(value)) => {
-            if let Some(knobs) = knobs.as_mut() {
-                knobs.auto_exposure = value;
-            }
-        }
-        (SelectorKind::Mode, Choice::Mode(value)) => {
-            *mode = value;
-            free_camera.enabled = value != CameraMode::Static;
-            free_camera.velocity = Vec3::ZERO;
-        }
-        (SelectorKind::StaticCamera, Choice::Camera(index)) => {
-            go_to_camera(
-                index,
-                camera,
-                &mut transform,
-                &mut free_camera,
-                &mut mode,
-                &mut shown_camera,
-                &mut commands,
-            );
-        }
-        _ => {}
+    }
+
+    /// Puts the view on static camera `index`, as the Static camera row does;
+    /// `false` when there is no such camera.
+    pub(crate) fn go_to_camera(&mut self, index: usize) -> bool {
+        let Ok((camera, _, _, mut transform, mut free_camera)) = self.cameras.single_mut() else {
+            return false;
+        };
+        go_to_camera(
+            index,
+            camera,
+            &mut transform,
+            &mut free_camera,
+            &mut self.mode,
+            &mut self.shown_camera,
+            &mut self.commands,
+        )
+    }
+
+    /// Presents as `BISTRO_PRESENT=name` would (a plan's `present`).
+    pub(crate) fn set_present(&mut self, name: &str) -> bool {
+        self.menu.presentation.set_present(name)
+    }
+
+    /// The Auto exposure row; `false` before the scene's switches are there.
+    pub(crate) fn set_auto_exposure(&mut self, on: bool) -> bool {
+        let Some(knobs) = self.knobs.as_mut() else {
+            return false;
+        };
+        knobs.auto_exposure = on;
+        true
+    }
+
+    /// Holds the sky at `hours`, the day clock stopped (a plan's `time_hours`).
+    pub(crate) fn hold_time(&mut self, hours: f32) {
+        self.day_night.hold_at(hours);
+    }
+
+    /// What the rows of [`ROW_KEYS`] are set to, by key, as `parse_row`
+    /// reads them.
+    pub(crate) fn row_values(&self) -> Vec<(&'static str, String)> {
+        let Some(state) = self.running() else {
+            return Vec::new();
+        };
+        ROW_KEYS
+            .iter()
+            .map(|(key, kind)| (*key, row_value_name(*kind, kind.current(&state))))
+            .collect()
     }
 }
 

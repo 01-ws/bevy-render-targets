@@ -1148,6 +1148,26 @@ pub(crate) fn json_str(value: &str) -> String {
     out
 }
 
+/// The frame-time statistics of a line, over `frames` (ms), as JSON numbers.
+pub(crate) fn frame_stats(frames: &[f32]) -> [(&'static str, String); 8] {
+    let mut sorted = frames.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mean = frames.iter().sum::<f32>() / frames.len().max(1) as f32;
+    [
+        ("frames", frames.len().to_string()),
+        ("mean_ms", format!("{mean:.3}")),
+        ("fps", format!("{:.2}", 1000.0 / mean.max(0.001))),
+        ("p50_ms", format!("{:.3}", percentile(&sorted, 0.5))),
+        ("p95_ms", format!("{:.3}", percentile(&sorted, 0.95))),
+        ("p99_ms", format!("{:.3}", percentile(&sorted, 0.99))),
+        ("fps_1pct_low", format!("{:.2}", low_fps(&sorted))),
+        (
+            "max_ms",
+            format!("{:.3}", sorted.last().copied().unwrap_or(0.0)),
+        ),
+    ]
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn report(
     label: &str,
@@ -1159,9 +1179,6 @@ pub(crate) fn report(
     reasons: &UpscalerReasons,
     window: Option<&Window>,
 ) -> String {
-    let mut sorted = frames.to_vec();
-    sorted.sort_by(f32::total_cmp);
-    let mean = frames.iter().sum::<f32>() / frames.len().max(1) as f32;
     let mut fields: Vec<String> = Vec::new();
     let mut push = |key: &str, value: String| fields.push(format!("{}:{value}", json_str(key)));
 
@@ -1224,17 +1241,9 @@ pub(crate) fn report(
     if let Some(provider) = &reasons.fsr4_provider {
         push("fsr_provider", json_str(provider));
     }
-    push("frames", frames.len().to_string());
-    push("mean_ms", format!("{mean:.3}"));
-    push("fps", format!("{:.2}", 1000.0 / mean.max(0.001)));
-    push("p50_ms", format!("{:.3}", percentile(&sorted, 0.5)));
-    push("p95_ms", format!("{:.3}", percentile(&sorted, 0.95)));
-    push("p99_ms", format!("{:.3}", percentile(&sorted, 0.99)));
-    push("fps_1pct_low", format!("{:.2}", low_fps(&sorted)));
-    push(
-        "max_ms",
-        format!("{:.3}", sorted.last().copied().unwrap_or(0.0)),
-    );
+    for (key, value) in frame_stats(frames) {
+        push(key, value);
+    }
     if std::env::var("BISTRO_BENCH_FRAMES").is_ok_and(|v| v == "1") {
         let times: Vec<String> = frames.iter().map(|ms| format!("{ms:.2}")).collect();
         push("frame_ms", format!("[{}]", times.join(",")));
