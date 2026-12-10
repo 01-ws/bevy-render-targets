@@ -1,9 +1,10 @@
 # Shipping notes: SDKs, features, and runtime files
 
-The `bevy_render_targets` default build must stay vendor-free. The demo's
-default feature set compiles the optional FSR 4/XeSS adapters, but they load
-their signed DLLs only at runtime; no vendor SDK is downloaded at build time.
-DLSS remains a separate build-time opt-in.
+The `bevy_render_targets` default build must stay vendor-free: no vendor SDK is
+compiled in and nothing is downloaded for a target that cannot use it. The demo's
+default feature set does install the pinned FSR 4/XeSS runtime DLLs on Windows x64
+(`auto-install`), which it loads at runtime; on any other platform those features
+are inert. DLSS remains a separate build-time opt-in.
 
 ## Feature matrix
 
@@ -52,10 +53,10 @@ Before shipping:
    - `nvngx_dlss.dll` (Super Resolution)
    - `nvngx_dlssg.dll` (Frame Generation, only if you ship FG)
    - `nvngx_dlssd.dll` (Ray Reconstruction, only if you ship Solari with the
-     DLSS RR denoiser). The build does not fetch this one yet and
-     `cargo xtask dist` does not package it (`solari-denoising.md`, "The
-     runtime library"); without it Ray Reconstruction runs where NVIDIA's
-     driver has its own copy and reports "runtime not found" elsewhere.
+     DLSS RR denoiser). The build does not fetch this one; put it in
+     `vendor/` and `cargo xtask dist` packages it (the DLL table below).
+     Without it Ray Reconstruction runs where NVIDIA's driver has its own
+     copy and reports "runtime not found" elsewhere.
 4. Do not redistribute the SDK archive, headers, import libraries, or samples.
 5. On DX12, set `RenderPlugin::render_creation` to
    `bevy_upscalers::render_creation` before `DefaultPlugins`.
