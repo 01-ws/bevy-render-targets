@@ -6,6 +6,9 @@
 //! runtime DLL is not shipped by this crate; with `auto-install` the build
 //! provisions it (see `runtime_dll` for where it is looked for).
 
+use std::mem::ManuallyDrop;
+use std::sync::Mutex;
+
 use bevy::log::info;
 use fsr_sdk::runtime::MovableRuntime;
 use fsr_sdk::upscaler::dx12::MovableUpscaler;
@@ -82,7 +85,8 @@ pub(crate) struct Fsr4UpscaleInputs {
 }
 
 pub(crate) struct Fsr4Upscaler {
-    upscaler: MovableUpscaler,
+    /// Destroyed in `drop`, once the GPU is done with it.
+    upscaler: ManuallyDrop<MovableUpscaler>,
     render_size: [u32; 2],
     output_size: [u32; 2],
     lists: Option<CommandLists>,
@@ -103,8 +107,14 @@ impl Fsr4Upscaler {
         };
         let raw_device = hal.raw_device();
 
-        let mut runtime = unsafe { MovableRuntime::load(&dll) }
-            .map_err(|error| FrameGenError::Native(format!("FSR 4 loader: {error}")))?;
+        let mut runtime = RUNTIME_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = match &mut *runtime {
+            Some(runtime) => runtime,
+            None => runtime.insert(
+                unsafe { MovableRuntime::load(&dll) }
+                    .map_err(|error| FrameGenError::Native(format!("FSR 4 loader: {error}")))?,
+            ),
+        };
         let mut setup = unsafe { runtime.upscaler_dx12(raw_device) };
         let mut options = UpscalerOptions::new(
             Dimensions::new(render_size[0], render_size[1])
@@ -135,7 +145,7 @@ impl Fsr4Upscaler {
             dll.display()
         );
         Ok(Self {
-            upscaler,
+            upscaler: ManuallyDrop::new(upscaler),
             render_size,
             output_size,
             lists: None,
@@ -237,9 +247,12 @@ impl Drop for Fsr4Upscaler {
         // The context's resources may still be in use by submitted frames: wait for them before
         // the fields go, the context first. Rebuilding on a quality change dropped it while the
         // GPU still ran it, and DirectX 12 then lost the device.
-        if let Some(lists) = &mut self.lists {
-            lists.wait();
+        if self.lists.as_mut().is_none_or(|lists| lists.wait()) {
+            // SAFETY: dropped once, here, and not used after.
+            unsafe { ManuallyDrop::drop(&mut self.upscaler) };
         }
+        // Otherwise the GPU may still run it: it stays, rather than the device lost. The command
+        // lists are kept by their own `drop`.
     }
 }
 
@@ -266,6 +279,12 @@ fn transition<'a>(
         .collect();
     encoder.transition_resources(std::iter::empty(), transitions.into_iter());
 }
+
+/// AMD's runtime, loaded once for the process. Every context keeps it loaded as long as it lives;
+/// it was loaded again for every context, which is every change of quality or size.
+///
+/// Behind a lock: the runtime is not `Sync`, and its calls are not to overlap.
+static RUNTIME_LIBRARY: Mutex<Option<MovableRuntime>> = Mutex::new(None);
 
 /// `amd_fidelityfx_upscaler_dx12.dll`, for `runtime_dll` to find.
 const RUNTIME: Dll = Dll {

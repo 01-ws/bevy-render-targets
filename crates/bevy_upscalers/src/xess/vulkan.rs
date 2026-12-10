@@ -16,7 +16,7 @@
 //! rather than a device that might not be created.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use ash::vk;
 use bevy::log::debug;
@@ -123,16 +123,11 @@ fn set(slot: &Mutex<Option<Result<(), String>>>, value: Result<(), String>) {
 
 /// Has Bevy create Vulkan devices with what XeSS needs, where they have it.
 pub(crate) fn register(vulkan: &mut RawVulkanInitSettings) -> Result<(), FrameGenError> {
-    let dll = super::find_dll()?;
-    // SAFETY: XeSS's runtime; it stays loaded while the callbacks may run.
-    let library = unsafe { libloading::Library::new(&dll) }.map_err(|error| {
-        FrameGenError::Native(format!("XeSS loader {}: {error}", dll.display()))
-    })?;
-    // SAFETY: as above.
-    let exports = unsafe { Exports::load(&library) }.ok_or_else(|| {
+    // The one the contexts use later; it stays loaded while the callbacks may run.
+    let library = super::library()?;
+    let exports = library.vulkan.ok_or_else(|| {
         FrameGenError::Native("the XeSS runtime has no Vulkan entry points".into())
     })?;
-    let library = Arc::new(library);
     let kept = library.clone();
     // SAFETY: only adds extensions the instance supports.
     unsafe {

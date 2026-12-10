@@ -234,6 +234,13 @@ impl Parameters {
         (result == ffi::SUCCESS).then_some(value)
     }
 
+    pub fn get_u64(&self, name: &CStr) -> Option<u64> {
+        let mut value = 0;
+        // SAFETY: see `set_u32`.
+        let result = unsafe { ffi::NVSDK_NGX_Parameter_GetULL(self.0, name.as_ptr(), &mut value) };
+        (result == ffi::SUCCESS).then_some(value)
+    }
+
     pub fn get_pointer(&self, name: &CStr) -> Option<*mut c_void> {
         let mut value = null_mut();
         // SAFETY: see `set_u32`.
@@ -319,6 +326,38 @@ struct State {
 // overlap; they do not, behind the mutex.
 unsafe impl Send for State {}
 
+impl State {
+    /// The video memory DLSS holds, as `NGX_DLSS_GET_STATS` answers it: all features, and
+    /// what NGX keeps cached of released ones. `None` where the library has no answer.
+    fn video_memory(&mut self) -> Option<u64> {
+        let callback = self.capabilities.get_pointer(params::GET_STATS_CALLBACK)?;
+        // SAFETY: NGX documents the parameter as a pointer to a function of this type, to be
+        // called with the capability parameters (`NGX_DLSS_GET_STATS_2`).
+        let result = unsafe {
+            let callback: ffi::GetStatsCallback = std::mem::transmute(callback);
+            callback(self.capabilities.raw())
+        };
+        if result != ffi::SUCCESS {
+            return None;
+        }
+        self.capabilities.get_u64(params::SIZE_IN_BYTES)
+    }
+
+    /// Logs [`Self::video_memory`] at debug level, after `event` (`"created"`, `"released"`).
+    fn log_video_memory(&mut self, what: &str, event: &str) {
+        if !bevy::log::tracing::enabled!(bevy::log::Level::DEBUG) {
+            return;
+        }
+        match self.video_memory() {
+            Some(bytes) => debug!(
+                "NGX video memory after {what} was {event}: {:.1} MiB ({bytes} bytes)",
+                bytes as f64 / (1024.0 * 1024.0)
+            ),
+            None => debug!("NGX video memory after {what} was {event}: no answer"),
+        }
+    }
+}
+
 impl Ngx {
     /// `vulkan` says whether the extensions DLSS needs were enabled; DirectX 12 has none.
     pub fn new(
@@ -373,9 +412,15 @@ impl Ngx {
             shut_down(api, device);
             return Err(error);
         }
+        let mut capabilities = Parameters(raw);
+        // Released features give their video memory back, instead of NGX keeping it for the next
+        // one until it is shut down: every change of quality, size or Ray Reconstruction makes a
+        // new feature, and the cache grew by gigabytes while settings were browsed. Each feature's
+        // parameters say so too, before it is released (`Feature::drop`).
+        capabilities.set_i32(params::FREE_MEM_ON_RELEASE, 1);
         Ok(Arc::new(Self {
             state: Mutex::new(State {
-                capabilities: Parameters(raw),
+                capabilities,
                 #[cfg(windows)]
                 lists: None,
             }),
@@ -452,6 +497,21 @@ impl Ngx {
         }
     }
 
+    /// The video memory DLSS holds, cache included (`NGX_DLSS_GET_STATS`).
+    #[cfg(test)]
+    pub(super) fn video_memory(&self) -> Option<u64> {
+        self.lock().video_memory()
+    }
+
+    /// Whether released features give their video memory back.
+    #[cfg(test)]
+    pub(super) fn frees_memory_on_release(&self) -> bool {
+        self.lock()
+            .capabilities
+            .get_i32(params::FREE_MEM_ON_RELEASE)
+            == Some(1)
+    }
+
     /// The resolution to render at for `output`, as the DLSS library wants it for a quality.
     pub fn optimal_render_size(
         &self,
@@ -500,12 +560,16 @@ impl Ngx {
 
 impl Drop for Ngx {
     fn drop(&mut self) {
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let done = crate::gpu_wait::wait_for_gpu(&self.device, "shutting NGX down");
         let _ngx = lock_ngx();
         let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
-        if let Some(lists) = &mut state.lists {
-            lists.wait();
+        let done = done && state.lists.as_mut().is_none_or(|lists| lists.wait());
+        if !done {
+            // NGX may still be at work on the GPU: it stays, rather than the device lost.
+            #[cfg(windows)]
+            std::mem::forget(state.lists.take());
+            return;
         }
         // SAFETY: initialised in `new`, and every feature holds an `Arc` of this.
         unsafe {
@@ -566,6 +630,8 @@ pub(super) type Evaluation<'a> = (Binding<'a>, Box<dyn Fn(&mut Parameters) + 'a>
 /// An instance of a DLSS feature, with its history.
 pub(super) struct Feature {
     ngx: Arc<Ngx>,
+    /// What it is, for the log.
+    what: &'static str,
     handle: *mut ffi::Handle,
     parameters: Parameters,
 }
@@ -598,10 +664,10 @@ impl Feature {
         // lock below, also if something panics.
         let mut this = Self {
             ngx: ngx.clone(),
+            what,
             handle: null_mut(),
             parameters: Parameters(raw),
         };
-        #[cfg_attr(not(windows), expect(unused_mut))]
         let mut state = ngx.lock();
         this.parameters.set_u32(params::CREATION_NODE_MASK, 1);
         this.parameters.set_u32(params::VISIBILITY_NODE_MASK, 1);
@@ -627,6 +693,9 @@ impl Feature {
                 })
             }
         };
+        if result.is_ok() {
+            state.log_video_memory(what, "created");
+        }
         drop(state);
         result.map(|()| this)
     }
@@ -646,6 +715,7 @@ impl Feature {
             ngx,
             handle,
             parameters,
+            ..
         } = self;
         #[cfg_attr(not(windows), expect(unused_mut, unused_variables))]
         let mut state = ngx.lock();
@@ -750,13 +820,19 @@ impl Feature {
 impl Drop for Feature {
     fn drop(&mut self) {
         // NGX wants nothing of it in flight.
-        let _ = self.ngx.device.poll(wgpu::PollType::wait_indefinitely());
-        #[cfg_attr(not(windows), expect(unused_mut, unused_variables))]
+        let done = crate::gpu_wait::wait_for_gpu(&self.ngx.device, self.what);
         let mut state = self.ngx.lock();
         #[cfg(windows)]
-        if let Some(lists) = &mut state.lists {
-            lists.wait();
+        let done = done && state.lists.as_mut().is_none_or(|lists| lists.wait());
+        if !done {
+            // The GPU may still run it: it stays, with its memory and NGX, rather than the device
+            // lost.
+            drop(state);
+            std::mem::forget(self.ngx.clone());
+            return;
         }
+        // Its video memory goes with it, not into NGX's cache (see `Ngx::new`).
+        self.parameters.set_i32(params::FREE_MEM_ON_RELEASE, 1);
         // SAFETY: created in `new` for this API; the handle is null if that failed half-way.
         unsafe {
             match self.ngx.api {
@@ -774,6 +850,9 @@ impl Drop for Feature {
                     ffi::NVSDK_NGX_D3D12_DestroyParameters(self.parameters.0);
                 }
             }
+        }
+        if !self.handle.is_null() {
+            state.log_video_memory(self.what, "released");
         }
     }
 }

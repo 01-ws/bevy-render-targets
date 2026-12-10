@@ -12,6 +12,7 @@ mod vulkan;
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use bevy::log::info;
 use wgpu::hal::api::Dx12;
@@ -162,7 +163,9 @@ struct D3d12Exports {
     execute: Execute,
 }
 
+/// `libxess.dll` and its entry points.
 struct XessLibrary {
+    path: PathBuf,
     _library: libloading::Library,
     d3d12: Option<D3d12Exports>,
     vulkan: Option<vulkan::Exports>,
@@ -206,6 +209,7 @@ impl XessLibrary {
                 .ok()
                 .map(|f| *f);
             Ok(Self {
+                path: path.to_path_buf(),
                 _library: library,
                 d3d12,
                 vulkan,
@@ -217,6 +221,21 @@ impl XessLibrary {
             })
         }
     }
+}
+
+/// `libxess.dll`, loaded once for the process and shared by every context. It was loaded again
+/// for every context, which is every change of quality or size.
+static LIBRARY: Mutex<Option<Arc<XessLibrary>>> = Mutex::new(None);
+
+/// The runtime, loaded the first time it is asked for.
+fn library() -> Result<Arc<XessLibrary>, FrameGenError> {
+    let mut library = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(library) = &*library {
+        return Ok(library.clone());
+    }
+    let loaded = Arc::new(XessLibrary::load(&find_dll()?)?);
+    *library = Some(loaded.clone());
+    Ok(loaded)
 }
 
 /// What XeSS reads and writes for one frame.
@@ -231,7 +250,8 @@ pub(crate) struct XessUpscaleInputs {
 }
 
 pub(crate) struct XessUpscaler {
-    library: XessLibrary,
+    /// Dropped after the context is destroyed (`drop`).
+    library: Arc<XessLibrary>,
     context: *mut c_void,
     render_size: [u32; 2],
     output_size: [u32; 2],
@@ -262,8 +282,7 @@ impl XessUpscaler {
         quality: UpscalingQuality,
         output_size: [u32; 2],
     ) -> Result<Self, FrameGenError> {
-        let dll = find_dll()?;
-        let library = XessLibrary::load(&dll)?;
+        let library = library()?;
 
         let version = library
             .get_version
@@ -391,7 +410,7 @@ impl XessUpscaler {
             backend.name(),
             [render.x, render.y],
             output_size,
-            dll.display()
+            library.path.display()
         );
         Ok(Self {
             library,
@@ -517,15 +536,18 @@ impl Backend {
 
 impl Drop for XessUpscaler {
     fn drop(&mut self) {
-        match &mut self.backend {
+        let done = match &mut self.backend {
             Backend::Dx12 {
                 lists: Some(lists), ..
             } => lists.wait(),
-            Backend::Dx12 { lists: None, .. } => {}
+            Backend::Dx12 { lists: None, .. } => true,
             // The context's resources may still be in use by submitted frames.
-            Backend::Vulkan { device, .. } => {
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            }
+            Backend::Vulkan { device, .. } => crate::gpu_wait::wait_for_gpu(device, WHAT),
+        };
+        if !done {
+            // The GPU may still run it: the context stays, rather than the device lost. The
+            // command lists are kept by their own `drop`.
+            return;
         }
         if !self.context.is_null() {
             unsafe { (self.library.destroy_context)(self.context) };

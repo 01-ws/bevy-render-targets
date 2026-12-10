@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use bevy::log::{debug, error, trace, warn};
 
+use super::SlotId;
 use super::pacing::{Pacer, sleep_until};
 
 /// How long the screen gets to show what was presented before the swapchain is replaced by one that
@@ -33,7 +34,7 @@ pub(crate) enum Message {
     /// A rendered frame, with the frames generated to go before it.
     Present {
         /// Handed back once the textures may be written again.
-        slot: usize,
+        slot: SlotId,
         generated: Vec<wgpu::TextureView>,
         rendered: wgpu::TextureView,
     },
@@ -47,7 +48,7 @@ pub(crate) enum Message {
 pub(crate) struct PresentThread {
     messages: Option<Sender<Message>>,
     /// Slots that are free again.
-    pub free: Receiver<usize>,
+    pub free: Receiver<SlotId>,
     state: Arc<State>,
     thread: Option<JoinHandle<()>>,
 }
@@ -168,7 +169,7 @@ struct Presenter {
 }
 
 impl Presenter {
-    fn run(mut self, inbox: Receiver<Message>, release: Sender<usize>) {
+    fn run(mut self, inbox: Receiver<Message>, release: Sender<SlotId>) {
         while let Ok(message) = inbox.recv() {
             match message {
                 Message::Configure(configuration, answer) => {

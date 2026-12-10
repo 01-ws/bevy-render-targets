@@ -1,6 +1,5 @@
 //! Frames between the rendered ones.
 
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use bevy::core_pipeline::blit::{BlitPipeline, BlitPipelineKey};
@@ -16,7 +15,7 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::view::{ExtractedView, Msaa, ResolvedCompositingSpace, ViewTarget};
 
 use crate::FrameGenError;
-use crate::building::Building;
+use crate::building::{Building, OneBuild, Poll};
 use crate::camera::{CameraFrame, ResizeGate, motion_vector_scale};
 use crate::inputs::ViewInputs;
 use crate::present::{
@@ -224,7 +223,7 @@ pub(crate) fn capture_hudless(
 pub(crate) struct WindowGenerator {
     generator: Option<Generator>,
     gate: ResizeGate,
-    building: Option<(Built, Mutex<Building<Generator>>)>,
+    builds: OneBuild<Built, Generator>,
     /// What could not be built, so that it is not tried again every frame.
     failed: Option<Built>,
     frame_id: u64,
@@ -237,34 +236,28 @@ pub(crate) struct WindowGenerator {
 impl WindowGenerator {
     /// Builds the generator for `wanted`; whether there is one.
     fn build(&mut self, wanted: Built, gpu: Gpu) -> bool {
+        // A build for an older wish is waited for, not left to run on beside a new one.
+        match self.builds.poll(&wanted) {
+            Poll::Busy => return false,
+            Poll::Done(Ok(generator)) => {
+                self.generator = Some(generator);
+                return true;
+            }
+            Poll::Done(Err(error)) => {
+                error!("no frames are generated: {error}");
+                self.failed = Some(wanted);
+                return false;
+            }
+            Poll::Idle => {}
+        }
         if self.failed == Some(wanted) || wanted.output.min_element() < 64 {
             return false;
         }
-        if let Some((_, building)) = self.building.as_mut().filter(|(built, _)| *built == wanted) {
-            let building = building.get_mut().unwrap_or_else(|e| e.into_inner());
-            let Some(result) = building.take() else {
-                return false;
-            };
-            self.building = None;
-            return match result {
-                Ok(generator) => {
-                    self.generator = Some(generator);
-                    true
-                }
-                Err(error) => {
-                    error!("no frames are generated: {error}");
-                    self.failed = Some(wanted);
-                    false
-                }
-            };
-        }
-        self.building = None;
         let current = self.generator.as_ref().map(|g| g.built.gate_key());
         if self.gate.may_build(current, wanted.gate_key()) {
             // The old one first: both may not fit into video memory at once.
             self.generator = None;
-            let building = Generator::build(wanted, gpu);
-            self.building = Some((wanted, Mutex::new(building)));
+            self.builds.start(wanted, Generator::build(wanted, gpu));
         }
         false
     }
@@ -554,7 +547,8 @@ fn generate(
             return 0;
         }
     } else {
-        state.building = None;
+        // What was built for another wish meanwhile goes once it is done.
+        let _ = state.builds.poll(&built);
     }
     let Some(generator) = &mut state.generator else {
         return 0;

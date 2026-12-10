@@ -14,6 +14,14 @@ names! {
     VISIBILITY_NODE_MASK = c"VisibilityNodeMask";
     WIDTH = c"Width";
     HEIGHT = c"Height";
+    // `NVSDK_NGX_Parameter_FreeMemOnReleaseFeature`: without it, `ReleaseFeature` keeps the
+    // feature's video memory cached for a feature made next, until NGX is shut down (DLSS
+    // programming guide, "VRAM usage").
+    FREE_MEM_ON_RELEASE = c"FreeMemOnReleaseFeature";
+    // `NGX_DLSS_GET_STATS` (nvsdk_ngx_helpers.h): the callback is called with the capability
+    // parameters and answers the video memory DLSS holds, cache included, in `SizeInBytes`.
+    GET_STATS_CALLBACK = c"DLSSGetStatsCallback";
+    SIZE_IN_BYTES = c"SizeInBytes";
 }
 
 // Super Resolution.

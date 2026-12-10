@@ -16,7 +16,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
 
 use crate::FrameGenError;
-use crate::building::Building;
+use crate::building::{Building, OneBuild, Poll};
 use crate::camera::{CameraFrame, ResizeGate, jitter, motion_vector_scale};
 use crate::inputs::ViewInputs;
 use crate::technique::{ActiveTechnique, Technique};
@@ -155,15 +155,16 @@ pub(crate) struct ViewUpscaler {
     deferred: Mutex<Option<DeferredUpscale>>,
 }
 
-/// A frame waiting for the native DirectX 12 pass.
+/// A frame waiting for the native DirectX 12 pass. Boxed: the inputs of each are hundreds of
+/// bytes, and of different sizes.
 #[cfg(all(windows, any(dlss, feature = "fsr4", feature = "xess")))]
 enum DeferredUpscale {
     #[cfg(dlss)]
-    Dlss(crate::dlss::DlssUpscaleInputs),
+    Dlss(Box<crate::dlss::DlssUpscaleInputs>),
     #[cfg(feature = "fsr4")]
-    Fsr4(crate::fsr4::Fsr4UpscaleInputs),
+    Fsr4(Box<crate::fsr4::Fsr4UpscaleInputs>),
     #[cfg(feature = "xess")]
-    Xess(crate::xess::XessUpscaleInputs),
+    Xess(Box<crate::xess::XessUpscaleInputs>),
 }
 
 /// What an upscaler is built for.
@@ -188,55 +189,87 @@ impl Built {
         );
         (self.output, kind)
     }
+
+    /// Whether an upscaler built for `self` may go on running while one for `other` is built.
+    ///
+    /// Only when the quality alone is another: the old one is of the same kind and size, so there
+    /// is one more upscaler of that size in video memory for as long as the build takes, and the
+    /// picture stays upscaled meanwhile instead of being rendered at full resolution, which under
+    /// Solari is the heaviest frame there is, for as long as FSR's pipelines take to compile
+    /// (seconds with DXC on DirectX 12). Another technique, Ray Reconstruction on or off or another
+    /// size may need far more memory, and the two together did not always fit: the old one goes
+    /// first.
+    fn may_overlap(&self, other: &Self) -> bool {
+        self.technique == other.technique
+            && self.ray_reconstruction == other.ray_reconstruction
+            && self.output == other.output
+    }
 }
 
 /// The upscaler being built for a view, and what could not be built.
 #[derive(Component, Default)]
 pub(crate) struct UpscalerState {
     gate: ResizeGate,
-    building: Option<(Built, Mutex<Building<Upscaler>>)>,
+    builds: OneBuild<Built, Upscaler>,
     /// So that it is not tried again every frame.
     failed: Option<Built>,
 }
 
+/// What became of the upscaler wanted for a view.
+enum Step {
+    /// Here it is.
+    Built(Upscaler),
+    /// The view's upscaler has to go before the wanted one is built ([`Built::may_overlap`]).
+    DropCurrent,
+    /// Not yet: the wish has to settle ([`ResizeGate`]), or a build runs.
+    Waiting,
+    /// It could not be built: upscaling is off.
+    Failed,
+}
+
 impl UpscalerState {
-    /// The upscaler for `wanted`, once it is built; starts building it.
-    fn build(
-        &mut self,
-        current: Option<Built>,
-        wanted: Built,
-        builder: &Builder,
-    ) -> Option<Upscaler> {
+    /// The upscaler for `wanted`, once it is built; starts building it. `current` is what the view
+    /// has, if anything.
+    fn build(&mut self, current: Option<Built>, wanted: Built, builder: &Builder) -> Step {
+        // Counted every frame, also while a build for an older wish is waited for.
+        let settled = self
+            .gate
+            .may_build(current.map(|built| built.gate_key()), wanted.gate_key());
+        match self.builds.poll(&wanted) {
+            Poll::Busy => return Step::Waiting,
+            Poll::Done(result) => return self.built(wanted, result),
+            Poll::Idle => {}
+        }
         if self.failed == Some(wanted) {
-            return None;
+            return Step::Failed;
         }
-        if let Some((_, building)) = self.building.as_mut().filter(|(built, _)| *built == wanted) {
-            let result = building
-                .get_mut()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()?;
-            self.building = None;
-            return match result {
-                Ok(upscaler) => Some(upscaler),
-                Err(error) => {
-                    error!(
-                        "upscaling is off: {:?} could not be built: {error}",
-                        wanted.technique
-                    );
-                    record_error(wanted.technique, &error);
-                    self.failed = Some(wanted);
-                    None
-                }
-            };
+        if !settled {
+            return Step::Waiting;
         }
-        // Another one is no longer wanted.
-        self.building = None;
-        let current = current.map(|built| built.gate_key());
-        if self.gate.may_build(current, wanted.gate_key()) {
-            let building = Upscaler::build(wanted, builder);
-            self.building = Some((wanted, Mutex::new(building)));
+        if current.is_some_and(|current| !current.may_overlap(&wanted)) {
+            return Step::DropCurrent;
         }
-        None
+        self.builds.start(wanted, Upscaler::build(wanted, builder));
+        // What is built on this thread is there at once.
+        match self.builds.poll(&wanted) {
+            Poll::Done(result) => self.built(wanted, result),
+            Poll::Busy | Poll::Idle => Step::Waiting,
+        }
+    }
+
+    fn built(&mut self, wanted: Built, result: Result<Upscaler, FrameGenError>) -> Step {
+        match result {
+            Ok(upscaler) => Step::Built(upscaler),
+            Err(error) => {
+                error!(
+                    "upscaling is off: {:?} could not be built: {error}",
+                    wanted.technique
+                );
+                record_error(wanted.technique, &error);
+                self.failed = Some(wanted);
+                Step::Failed
+            }
+        }
     }
 }
 
@@ -465,32 +498,54 @@ pub(crate) fn prepare_upscalers(
             ray_reconstruction: upscaling.ray_reconstruction,
         };
         let current = upscaler.as_deref().map(|upscaler| upscaler.built);
-        let (render, phases) = if current != Some(wanted)
-            && let Some(new) = state.build(current, wanted, &builder)
-        {
-            let (render, phases) = (new.render_size(), new.jitter_phase_count());
-            commands.insert(ViewUpscaler {
-                upscaler: Mutex::new(new),
-                built: wanted,
-                render,
-                phases,
-                fresh: true,
-                ran: false.into(),
-                broken: false.into(),
-                #[cfg(all(windows, any(dlss, feature = "fsr4", feature = "xess")))]
-                deferred: Mutex::new(None),
-            });
-            (render, phases)
-        } else if let Some(mut upscaler) = upscaler
-            && upscaler.built.output == output
-        {
-            // Maybe of another quality, until the right one is built.
-            let ran = upscaler.ran.swap(false, Ordering::Relaxed);
-            upscaler.fresh = !ran;
-            (upscaler.render, upscaler.phases)
-        } else {
-            full_resolution(&mut commands, temporal_jitter, mip_bias);
-            continue;
+        let step = (current != Some(wanted)).then(|| state.build(current, wanted, &builder));
+        // Without an upscaler that fits, the view renders at full resolution, as if there was no
+        // upscaling: while the wish settles after a change of size (`ResizeGate`), for the frame
+        // in which an upscaler goes before the next is built, while FSR builds on its thread, and
+        // after a failure. Rendering at the size the upscaler will want instead would be lighter
+        // (under Solari full resolution is native path tracing, the heaviest frame there is), but
+        // without an upscaler nothing scales that up: Bevy would draw into a corner of the full
+        // textures (`main_pass`), and that corner would be the picture.
+        let (render, phases) = match (step, upscaler) {
+            (Some(Step::Built(new)), _) => {
+                let (render, phases) = (new.render_size(), new.jitter_phase_count());
+                // Replaces the one there is, if any: only ever one of the same kind and size.
+                commands.insert(ViewUpscaler {
+                    upscaler: Mutex::new(new),
+                    built: wanted,
+                    render,
+                    phases,
+                    fresh: true,
+                    ran: false.into(),
+                    broken: false.into(),
+                    #[cfg(all(windows, any(dlss, feature = "fsr4", feature = "xess")))]
+                    deferred: Mutex::new(None),
+                });
+                (render, phases)
+            }
+            // The old one first, the new one next frame: both may not fit into video memory.
+            // And after a failure, upscaling is off, as the log says: not left to the old one.
+            (Some(Step::DropCurrent | Step::Failed), upscaler) => {
+                if upscaler.is_some() {
+                    commands.remove::<ViewUpscaler>();
+                }
+                full_resolution(&mut commands, temporal_jitter, mip_bias);
+                continue;
+            }
+            // Maybe of another quality or technique, until the wanted one is built.
+            (None | Some(Step::Waiting), Some(mut upscaler)) if upscaler.built.output == output => {
+                let ran = upscaler.ran.swap(false, Ordering::Relaxed);
+                upscaler.fresh = !ran;
+                (upscaler.render, upscaler.phases)
+            }
+            (None | Some(Step::Waiting), upscaler) => {
+                // Of another size, of no use any more: its memory goes before the new one comes.
+                if upscaler.is_some() {
+                    commands.remove::<ViewUpscaler>();
+                }
+                full_resolution(&mut commands, temporal_jitter, mip_bias);
+                continue;
+            }
         };
         if let Some(temporal_jitter) = &mut temporal_jitter {
             temporal_jitter.offset = jitter(frame_count.0, phases).into();
@@ -662,7 +717,7 @@ pub(crate) fn upscale(
                 #[cfg(windows)]
                 {
                     *upscaler.deferred.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(DeferredUpscale::Dlss(inputs));
+                        Some(DeferredUpscale::Dlss(Box::new(inputs)));
                 }
                 Ok(())
             } else {
@@ -689,7 +744,7 @@ pub(crate) fn upscale(
             };
             ctx.add_command_buffer(fsr4.prepare(ctx.render_device().wgpu_device(), &inputs));
             *upscaler.deferred.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(DeferredUpscale::Fsr4(inputs));
+                Some(DeferredUpscale::Fsr4(Box::new(inputs)));
             Ok(())
         }
         #[cfg(all(windows, feature = "xess"))]
@@ -709,7 +764,7 @@ pub(crate) fn upscale(
                     .map(|commands| ctx.add_command_buffer(commands))
             } else {
                 *upscaler.deferred.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(DeferredUpscale::Xess(inputs));
+                    Some(DeferredUpscale::Xess(Box::new(inputs)));
                 Ok(())
             }
         }
@@ -879,6 +934,26 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].ratio() < pair[1].ratio())
         );
+    }
+
+    #[test]
+    fn only_another_quality_is_built_beside_the_old_upscaler() {
+        let built = Built {
+            technique: ActiveTechnique::Fsr1,
+            quality: UpscalingQuality::Quality,
+            output: UVec2::new(1920, 1080),
+            depth_infinite: true,
+            ray_reconstruction: false,
+        };
+        let other = |change: fn(&mut Built)| {
+            let mut other = built;
+            change(&mut other);
+            other
+        };
+        assert!(built.may_overlap(&other(|b| b.quality = UpscalingQuality::Performance)));
+        assert!(!built.may_overlap(&other(|b| b.output = UVec2::new(2560, 1440))));
+        assert!(!built.may_overlap(&other(|b| b.ray_reconstruction = true)));
+        assert!(!built.may_overlap(&other(|b| b.technique = ActiveTechnique::Fsr)));
     }
 
     #[cfg(feature = "fsr")]
