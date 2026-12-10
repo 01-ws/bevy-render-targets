@@ -30,7 +30,8 @@ TOML. Top-level keys, all optional:
 | --- | --- | --- |
 | `deterministic` | `false` | Determinism mode (below). `BISTRO_DETERMINISTIC=1` turns it on too |
 | `output` | none | `[width, height]` in physical pixels: the window's size, and so the screenshots'. See "Output size" |
-| `fullscreen` | `true` | Fullscreen (borderless, or exclusive for an `output` the monitor is not). `false`: a window, of `output` if given |
+| `fullscreen` | `true` | Borderless fullscreen at the monitor's size. `false`: a window, of `output` if given (below the desktop's work area only) |
+| `exclusive` | `false` | Allows an `output` the monitor is not: exclusive fullscreen, a display mode switch that only NVIDIA on Vulkan has survived (see "Output size"). Without it such an `output` stops the plan |
 | `hide_ui` | `true` | Hide the menu bar (`H`) and the performance overlay (`F1`), which would be in the screenshots |
 | `exposure` | `"fixed"` | `"metered"` meters each camera with auto exposure and freezes it (see "Exposure"); `metering = { ... }` sets how |
 | `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
@@ -171,9 +172,14 @@ and `gpu_total_ms` (with `BISTRO_GPU_TIMINGS=1`), `cpu_ms`, `cpu_phases`,
 From the plan: `step` (the capture name), `step_index` (in the expanded
 plan, from 1), `capture_index`, `plan`, `run_started_unix_ms`, `requested`
 (every setting the plan asked for so far, in the plan's names),
-`deterministic`, `output_requested`, `window_mode` (what the window was asked
-to be: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
-32 bit`, `windowed 1920x1080`...), `camera` and `camera_name`, `settled`
+`deterministic`, `output_requested`, `window_mode` (the window as the line is
+written: its mode as Bevy has it and its size, e.g. `borderless fullscreen,
+3840x2160`; where winit fell back from exclusive to borderless, Bevy still
+says exclusive, the size is the truth), `window_mode_requested` (what the plan
+set up: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
+32 bit`, `windowed 1920x1080`...), `blank_frame` (the screenshot is black
+or one flat colour: block luma mean under 1, or blocks within half a level;
+the log warns, and a strict plan stops), `camera` and `camera_name`, `settled`
 (`frames`, `seconds`, `reflections`: whether the street's cubemap was
 finished, `converged`, and with `until_stable` an `until_stable` object:
 `still`, `samples`, the last `changes` between samples and `luma_first`,
@@ -194,8 +200,18 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
   bench variable (`BISTRO_BENCH_SECONDS`, `BISTRO_BENCH_MOTION=tour`,
   `--benchmark`) is set alongside.
 - `3`: a step could not be carried out: a camera that is not in the scene,
-  a strict plan's setting that cannot run, the window not at `output` after
-  10 s, no monitor known, a line that could not be written.
+  a strict plan's setting that cannot run, an `output` the monitor is not
+  without `exclusive = true`, or no video mode for it, the window not at
+  `output` after 10 s, a line that could not be written, a strict plan's
+  blank frame or window that stays wrong; and whatever else stops a plan:
+  a rendering error (the swapchain refusing an exclusive mode, a surface
+  lost on the mode change: the plan replaces Bevy's render error handler),
+  a panic (a hook prints the panic, then exits 3), or no frame for 60 s.
+
+A plan never hangs once it is over: if the app has not quit 10 s after the
+plan asked it to (seen on macOS after a failed fullscreen request), the
+process exits with the plan's code. Before 2026-12-10 the demo's `main`
+dropped the app's exit code, and a failed plan could exit 0.
 
 Frames are presented without vsync and without the FPS limit while a plan
 runs (the VSync and FPS limit rows are set as the plan starts), as a
@@ -285,13 +301,23 @@ the window really had) next to `output_requested`, and `output_mismatch`
 
 - **The monitor has that size**: borderless fullscreen on the primary
   monitor (as `BISTRO_FULLSCREEN` and Alt+Enter). Nothing changes on the
-  display. The most reliable case: run at the monitor's native size.
-- **It does not**: exclusive fullscreen on the primary monitor in a video
+  display. The default, and the only case that works on every GPU and API
+  tried (NVIDIA, AMD, Intel; Vulkan and Direct3D 12; Metal): run at the
+  monitor's native size.
+- **It does not**: the plan stops (exit 3) and says the monitor's size,
+  unless it opts in with `exclusive = true`: then exclusive fullscreen on the
+  primary monitor in a video
   mode of exactly that size (Bevy 0.20.1's
   `WindowMode::Fullscreen(MonitorSelection::Primary,
   VideoModeSelection::Specific(..))`), at the monitor's current refresh
   rate if it offers one at that size, else the highest, and the deepest
-  colour. The display switches mode for the run.
+  colour. The display switches mode for the run. Only NVIDIA on Vulkan has
+  been seen to survive it: NVIDIA on Direct3D 12 failed to create the
+  swapchain (`DXGI_ERROR_INVALID_CALL`, 0x887A0001), AMD on Vulkan lost the
+  surface ("Surface is not configured for presentation"), an A18 Pro had no
+  such mode. Each of those now stops the plan with exit 3 and a message
+  (see "Exit codes"). There is no fallback: borderless fullscreen is always
+  the monitor's own size, not the output.
 - **No mode of that size**: the plan stops (exit 3) and names the sizes the
   monitor has.
 - **No monitor known** (a Wayland session: winit reports none there): after
@@ -364,7 +390,10 @@ cargo xtask fidelity <reference dir|jsonl> <candidate dir|jsonl>
   default `fidelity-report.md`): both machines, the thresholds, the flagged
   pairs, all pairs, the unpaired names.
 - Flags a pair outside any threshold given, or whose pictures differ in size
-  or do not read. Exit code 1 when a pair is flagged, 0 otherwise.
+  or do not read, and always a pair where either picture is blank (black, or
+  luma within half a level everywhere: `reference blank`, `candidate
+  blank`), which no threshold would show as clearly. Exit code 1 when a pair
+  is flagged, 0 otherwise.
 
 ## Example plans
 

@@ -37,6 +37,7 @@ use bevy::{
     },
     prelude::*,
     render::{
+        error_handler::{RenderError, RenderErrorHandler, RenderErrorPolicy},
         renderer::RenderAdapterInfo,
         view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     },
@@ -104,8 +105,68 @@ impl Plugin for CapturePlugin {
                 warn!("plan: {warning}");
             }
             app.insert_resource(PlanRun::new(plan, deterministic));
+            guard_the_plan(app);
         }
     }
+}
+
+/// A plan stops with exit code 3 and a message on whatever goes wrong, and
+/// never hangs: a rendering error (an exclusive fullscreen mode the swapchain
+/// refuses, a surface lost on the mode change), a panic, or no frame for
+/// [`HANG_WAIT`].
+fn guard_the_plan(app: &mut App) {
+    app.insert_resource(RenderErrorHandler(plan_render_error));
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        eprintln!("error: BISTRO_PLAN: the demo panicked; the plan stops (exit 3)");
+        std::process::exit(3);
+    }));
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let last = LAST_FRAME_MS.load(Ordering::Relaxed);
+            if last != 0 && unix_ms().saturating_sub(last) > HANG_WAIT.as_millis() as u64 {
+                eprintln!(
+                    "error: BISTRO_PLAN: no frame for {HANG_WAIT:?}; the plan stops (exit 3)"
+                );
+                std::process::exit(3);
+            }
+        }
+    });
+}
+
+/// When the plan last ran, in Unix milliseconds: the hang watchdog's clock.
+static LAST_FRAME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The longest a plan may go without a frame.
+const HANG_WAIT: Duration = Duration::from_secs(60);
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as u64)
+}
+
+/// Bevy's render error handler, for a plan: exit 3 with what the window was.
+fn plan_render_error(
+    error: &RenderError,
+    main_world: &mut World,
+    _render_world: &mut World,
+) -> RenderErrorPolicy {
+    let window = main_world
+        .get_resource::<PlanRun>()
+        .map_or(String::new(), |run| run.window_mode.clone());
+    error!(
+        "plan: rendering failed ({:?}), window {window}; the plan stops (exit 3)",
+        error.ty
+    );
+    eprintln!(
+        "error: BISTRO_PLAN: rendering failed ({:?}) with the window {window}; exit 3",
+        error.ty
+    );
+    main_world.write_message(AppExit::from_code(3));
+    quit_soon(true, 3);
+    RenderErrorPolicy::StopRendering
 }
 
 /// Refuses what cannot run alongside a plan, and makes its output: the
@@ -222,6 +283,9 @@ pub(crate) struct PlanRun {
     /// How the last metering went, for the next line.
     metering_note: Option<Value>,
     curve: Option<Handle<AutoExposureCompensationCurve>>,
+    /// Ends the process if the app has not quit [`QUIT_WAIT`] after the plan
+    /// asked it to (off in tests, which share the process).
+    watchdog: bool,
 }
 
 /// A camera and the hour the plan holds the sky at, if it does.
@@ -253,6 +317,7 @@ impl PlanRun {
             metered_key: None,
             metering_note: None,
             curve: None,
+            watchdog: true,
         }
     }
 }
@@ -379,6 +444,7 @@ fn run_plan(
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = Instant::now();
+    LAST_FRAME_MS.store(unix_ms(), Ordering::Relaxed);
     let phase = std::mem::replace(&mut run.phase, RunPhase::Done);
     let result = step(&mut run, phase, now, &mut controls, &mut window, &readings);
     match result {
@@ -396,12 +462,14 @@ fn run_plan(
             );
             run.phase = RunPhase::Done;
             exit.write(AppExit::Success);
+            quit_soon(run.watchdog, 0);
         }
         Err(error) => {
             error!("plan: {error}");
             eprintln!("error: BISTRO_PLAN step {}: {error}", run.next + 1);
             run.phase = RunPhase::Done;
             exit.write(AppExit::from_code(3));
+            quit_soon(run.watchdog, 3);
         }
     }
 }
@@ -426,22 +494,20 @@ fn step(
                 run.base_ev100 = camera_ev100(controls);
             }
             let since = since.unwrap_or(now);
-            if !window_set {
-                match choose_window(
+            if !window_set
+                && let Some(choice) = choose_window(
                     run.plan.output,
                     run.plan.fullscreen,
                     window.monitors.iter().next(),
                     now - since > MONITOR_WAIT,
-                )? {
-                    Some(choice) => {
-                        run.window_mode = apply_window(&choice, window);
-                        run.window_expected = window.windows.single().ok().map(|w| w.mode);
-                        run.window_choice = Some(choice);
-                        info!("plan: window {}", run.window_mode);
-                        window_set = true;
-                    }
-                    None => {}
-                }
+                    run.plan.exclusive,
+                )?
+            {
+                run.window_mode = apply_window(&choice, window);
+                run.window_expected = window.windows.single().ok().map(|w| w.mode);
+                run.window_choice = Some(choice);
+                info!("plan: window {}", run.window_mode);
+                window_set = true;
             }
             if window_set && readings.scene.ready() {
                 info!("plan: scene ready");
@@ -655,12 +721,30 @@ fn step(
                 );
                 bench::with_field(&line, "screenshot", "null".into())
             };
+            let mut blank_error = None;
             if let Some(grid) = luma.lock().unwrap().take() {
                 line =
                     bench::with_field(&line, "luma_mean", json!(round3(mean(&grid))).to_string());
+                // A black (or flat) picture with everything else in order:
+                // seen with MetalFX on an A18 Pro.
+                let blank = blank_frame(&grid);
+                line = bench::with_field(&line, "blank_frame", blank.to_string());
+                if blank {
+                    let capture = path.file_stem().unwrap_or_default().to_string_lossy();
+                    warn!(
+                        "plan: `{capture}` is a blank frame (block luma mean {:.2})",
+                        mean(&grid)
+                    );
+                    if run.plan.strict {
+                        blank_error = Some(format!("strict plan: `{capture}` is a blank frame"));
+                    }
+                }
             }
             println!("CAPTURE {line}");
             append(&run.plan.out, &line)?;
+            if let Some(error) = blank_error {
+                return Err(error);
+            }
             run.captures_done += 1;
             run.next += 1;
             RunPhase::Next
@@ -1092,7 +1176,9 @@ fn capture_line(
             "output_requested",
             run.plan.output.map_or(Value::Null, |[w, h]| json!([w, h])),
         ),
-        ("window_mode", run.window_mode.clone().into()),
+        // What the window is as this line is written, and what the plan asked.
+        ("window_mode", window_now(window).into()),
+        ("window_mode_requested", run.window_mode.clone().into()),
     ];
     if let Some(index) = run.requested.camera {
         extra.push(("camera", index.into()));
@@ -1106,9 +1192,6 @@ fn capture_line(
         extra.push(("converged", settled.converged().into()));
     }
     if let Some(features) = features {
-        if let Some(reason) = controls.lighting_reasons.reason(features.lighting) {
-            extra.push(("lighting_unavailable", reason.into()));
-        }
         let solari = features.lighting == LightingTechnique::Solari
             && controls.lighting_reasons.solari.is_none();
         if solari {
@@ -1291,6 +1374,17 @@ pub(crate) fn luma_grid(rgb: &[u8], width: usize, height: usize) -> Vec<f32> {
         .collect()
 }
 
+/// A picture with nothing in it: black (mean block luma under 1 of 255), or
+/// one flat colour (its blocks within half a level of each other).
+pub(crate) fn blank_frame(grid: &[f32]) -> bool {
+    let (low, high) = grid
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), v| {
+            (low.min(*v), high.max(*v))
+        });
+    grid.is_empty() || mean(grid) < 1.0 || high - low < 0.5
+}
+
 /// The mean absolute difference of two block grids, in luma levels.
 pub(crate) fn grid_change(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() {
@@ -1347,6 +1441,23 @@ fn append(out: &Path, line: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot write {}: {error}", out.display()))
 }
 
+/// How long the app may take to quit once the plan has ended.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+/// The plan asked the app to quit with `code`: if it has not after
+/// [`QUIT_WAIT`] (seen on macOS after a failed fullscreen request), the
+/// process ends anyway, so that a script never waits on a plan that is over.
+fn quit_soon(watchdog: bool, code: i32) {
+    if !watchdog {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(QUIT_WAIT);
+        eprintln!("plan: the app did not quit {QUIT_WAIT:?} after the plan ended; exiting {code}");
+        std::process::exit(code);
+    });
+}
+
 /// How long to wait for a monitor before taking the window as it comes
 /// (Wayland reports none).
 const MONITOR_WAIT: Duration = Duration::from_secs(3);
@@ -1398,6 +1509,31 @@ fn window_problem(run: &PlanRun, window: &WindowControl) -> Option<String> {
         ));
     }
     None
+}
+
+/// The window as it is: its mode as Bevy has it, and its size. (Where winit
+/// fell back from exclusive to borderless fullscreen, Bevy still says
+/// exclusive; the size is what the screenshots have.)
+fn window_now(window: &WindowControl) -> String {
+    let Ok(primary) = window.windows.single() else {
+        return "no window".into();
+    };
+    let mode = match primary.mode {
+        WindowMode::Windowed => "windowed".to_string(),
+        WindowMode::BorderlessFullscreen(_) => "borderless fullscreen".to_string(),
+        WindowMode::Fullscreen(_, VideoModeSelection::Specific(mode)) => format!(
+            "exclusive fullscreen {}x{} at {:.3} Hz",
+            mode.physical_size.x,
+            mode.physical_size.y,
+            mode.refresh_rate_millihertz as f32 / 1000.0
+        ),
+        WindowMode::Fullscreen(..) => "exclusive fullscreen".to_string(),
+    };
+    format!(
+        "{mode}, {}x{}",
+        primary.resolution.physical_width(),
+        primary.resolution.physical_height()
+    )
 }
 
 /// Why the window did not get the plan's size, and what to do about it.
@@ -1452,6 +1588,7 @@ pub(crate) fn choose_window(
     fullscreen: bool,
     monitor: Option<&Monitor>,
     monitor_wait_over: bool,
+    exclusive: bool,
 ) -> Result<Option<WindowChoice>, String> {
     if fullscreen && monitor.is_none() {
         // Under Wayland winit knows no monitor: the window goes borderless
@@ -1474,6 +1611,21 @@ pub(crate) fn choose_window(
     let size = UVec2::from_array(output);
     if monitor.physical_size() == size {
         return Ok(Some(WindowChoice::Borderless));
+    }
+    if !exclusive {
+        return Err(format!(
+            "the primary monitor ({}) is {}x{}, and output = [{}, {}] would switch its display mode \
+             (exclusive fullscreen), which only NVIDIA on Vulkan has been seen to survive (NVIDIA on \
+             Direct3D 12: DXGI_ERROR_INVALID_CALL; AMD on Vulkan: the surface is lost). Set output to \
+             [{}, {}], or `exclusive = true` to try the mode switch",
+            monitor.name.as_deref().unwrap_or("unnamed"),
+            monitor.physical_width,
+            monitor.physical_height,
+            output[0],
+            output[1],
+            monitor.physical_width,
+            monitor.physical_height,
+        ));
     }
     let current = monitor.refresh_rate_millihertz;
     monitor
@@ -1587,6 +1739,7 @@ mod tests {
         let plan = prepare(plan).unwrap();
         let mut run = PlanRun::new(plan, true);
         run.screenshot_timeout = Duration::ZERO;
+        run.watchdog = false;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<DiagnosticsStore>()
@@ -1926,6 +2079,59 @@ mod tests {
     }
 
     #[test]
+    fn an_output_the_monitor_has_no_mode_for_exits_3_at_once() {
+        let folder = test_folder("nomode");
+        let mut app = plan_app(
+            "output = [1920, 1080]
+exclusive = true
+[[step]]
+capture = { name = \"a\" }",
+            &folder,
+        );
+        // The A18 Pro's panel: no 1920x1080 mode.
+        app.world_mut().spawn((
+            monitor(
+                [2816, 1762],
+                120_000,
+                &[
+                    ([1920, 1200], 60_000, 32),
+                    ([2048, 1280], 60_000, 32),
+                    ([2408, 1506], 60_000, 32),
+                ],
+            ),
+            PrimaryMonitor,
+        ));
+        let started = std::time::Instant::now();
+        assert_eq!(run_to_exit(&mut app), AppExit::from_code(3));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_black_or_flat_picture_is_blank() {
+        let (width, height) = (64, 36);
+        let grid = |f: &dyn Fn(usize, usize) -> u8| {
+            let mut rgb = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    rgb.extend_from_slice(&[f(x, y); 3]);
+                }
+            }
+            luma_grid(&rgb, width, height)
+        };
+        assert!(blank_frame(&grid(&|_, _| 0)));
+        assert!(blank_frame(&grid(&|_, _| 128)));
+        assert!(blank_frame(&[]));
+        // The bar at the street's exposure: dark, not blank.
+        assert!(!blank_frame(&grid(&|x, _| 4 + (x / 8) as u8)));
+        assert!(!blank_frame(&grid(&|x, y| ((x * 3 + y * 5) % 200) as u8)));
+    }
+
+    #[test]
     fn a_strict_plan_fails_on_what_cannot_run() {
         let folder = test_folder("strict");
         let mut app = plan_app(
@@ -2006,31 +2212,34 @@ mod tests {
     fn the_window_is_borderless_where_the_monitor_has_the_size() {
         let panel = monitor([1920, 1080], 144_000, &[([1920, 1080], 144_000, 32)]);
         assert_eq!(
-            choose_window(Some([1920, 1080]), true, Some(&panel), false),
+            choose_window(Some([1920, 1080]), true, Some(&panel), false, false),
             Ok(Some(WindowChoice::Borderless))
         );
         assert_eq!(
-            choose_window(None, true, Some(&panel), false),
+            choose_window(None, true, Some(&panel), false, false),
             Ok(Some(WindowChoice::Borderless))
         );
         assert_eq!(
-            choose_window(None, false, None, false),
+            choose_window(None, false, None, false, false),
             Ok(Some(WindowChoice::AsItIs))
         );
         assert_eq!(
-            choose_window(Some([1280, 720]), false, None, false),
+            choose_window(Some([1280, 720]), false, None, false, false),
             Ok(Some(WindowChoice::Windowed([1280, 720])))
         );
         // Without a monitor (Wayland): wait for one a while, then borderless
         // on the monitor the window is on, its size checked after.
         assert_eq!(
-            choose_window(Some([1920, 1080]), true, None, false),
+            choose_window(Some([1920, 1080]), true, None, false, false),
             Ok(None)
         );
-        assert_eq!(choose_window(None, true, None, false), Ok(None));
+        assert_eq!(choose_window(None, true, None, false, false), Ok(None));
+        // Another size than the monitor's needs `exclusive = true`.
+        let error = choose_window(Some([1280, 720]), true, Some(&panel), false, false).unwrap_err();
+        assert!(error.contains("exclusive = true"), "{error}");
         for output in [Some([2560, 1440]), None] {
             assert_eq!(
-                choose_window(output, true, None, true),
+                choose_window(output, true, None, true, false),
                 Ok(Some(WindowChoice::BorderlessUnknownMonitor))
             );
         }
@@ -2051,7 +2260,7 @@ mod tests {
             ],
         );
         let Ok(Some(WindowChoice::Exclusive(mode))) =
-            choose_window(Some([1920, 1080]), true, Some(&panel), false)
+            choose_window(Some([1920, 1080]), true, Some(&panel), false, true)
         else {
             panic!("no exclusive mode");
         };
@@ -2066,13 +2275,13 @@ mod tests {
             &[([1920, 1080], 60_000, 32), ([1920, 1080], 100_000, 32)],
         );
         let Ok(Some(WindowChoice::Exclusive(mode))) =
-            choose_window(Some([1920, 1080]), true, Some(&other), false)
+            choose_window(Some([1920, 1080]), true, Some(&other), false, true)
         else {
             panic!("no exclusive mode");
         };
         assert_eq!(mode.refresh_rate_millihertz, 100_000);
 
-        let error = choose_window(Some([1000, 1000]), true, Some(&panel), false).unwrap_err();
+        let error = choose_window(Some([1000, 1000]), true, Some(&panel), false, true).unwrap_err();
         assert!(error.contains("no 1000x1000 video mode"), "{error}");
         assert!(error.contains("2560x1440"), "{error}");
     }

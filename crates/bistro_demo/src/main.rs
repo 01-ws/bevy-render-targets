@@ -58,7 +58,7 @@ pub(crate) type MainView = (With<Camera3d>, Without<street_probe::CaptureCamera>
 use cli::{Cli, configure_environment};
 use settings::{LightingState, SettingsPlugin, SettingsRoot, sun_transform};
 
-fn main() {
+fn main() -> AppExit {
     let cli = Cli::parse();
     configure_environment(&cli);
     if let Some(refusal) = backend_refusal(
@@ -213,7 +213,9 @@ fn main() {
                 .run_if(resource_exists::<PerfKnobs>),
         );
 
-    app.run();
+    // The plan's exit code (3 for a step that failed) is the process's:
+    // `AppExit` is a `Termination`.
+    app.run()
 }
 
 /// The GPU's class: it picks the starting values of [`SceneDetail`].

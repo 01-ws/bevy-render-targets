@@ -43,6 +43,8 @@ struct PlanFile {
     output: Option<[u32; 2]>,
     #[serde(default = "yes")]
     fullscreen: bool,
+    #[serde(default)]
+    exclusive: bool,
     #[serde(default = "yes")]
     hide_ui: bool,
     #[serde(default)]
@@ -358,6 +360,10 @@ pub(crate) struct Plan {
     /// The window's size in physical pixels, and so the screenshots'.
     pub output: Option<[u32; 2]>,
     pub fullscreen: bool,
+    /// An `output` the monitor is not may switch the display mode
+    /// (exclusive fullscreen). Off by default: only NVIDIA on Vulkan has been
+    /// seen to survive it.
+    pub exclusive: bool,
     /// Hide the menu bar and the performance overlay, which would be in the
     /// screenshots.
     pub hide_ui: bool,
@@ -545,6 +551,7 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
         deterministic: file.deterministic,
         output: file.output,
         fullscreen: file.fullscreen,
+        exclusive: file.exclusive,
         hide_ui: file.hide_ui,
         strict: file.strict,
         exposure: file.exposure,

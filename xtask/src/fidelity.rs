@@ -360,6 +360,24 @@ pub struct Metrics {
     pub ssim: f64,
     pub delta_e: DeltaE,
     pub flip: f64,
+    /// The reference or the candidate has nothing in it (see [`blank`]).
+    pub reference_blank: bool,
+    pub candidate_blank: bool,
+}
+
+/// A picture with nothing in it: black (mean luma under 1 of 255) or one
+/// flat colour (luma standard deviation under half a level). A capture can
+/// come out so with its size and frame rate in order (MetalFX on an A18 Pro).
+pub fn blank(image: &Image) -> bool {
+    let luma = luma(image);
+    let n = luma.len().max(1) as f64;
+    let mean = luma.iter().map(|v| f64::from(*v)).sum::<f64>() / n;
+    let variance = luma
+        .iter()
+        .map(|v| (f64::from(*v) - mean).powi(2))
+        .sum::<f64>()
+        / n;
+    mean < 1.0 || variance.sqrt() < 0.5
 }
 
 pub fn compare(a: &Image, b: &Image, ppd: f32) -> Result<(Metrics, Vec<u8>), String> {
@@ -378,6 +396,8 @@ pub fn compare(a: &Image, b: &Image, ppd: f32) -> Result<(Metrics, Vec<u8>), Str
             ssim: ssim(a, b),
             delta_e: delta_e(a, b),
             flip,
+            reference_blank: blank(a),
+            candidate_blank: blank(b),
         },
         heatmap,
     ))
@@ -402,6 +422,14 @@ impl Thresholds {
     /// What `metrics` is outside of.
     pub fn check(&self, metrics: &Metrics) -> Vec<String> {
         let mut out = Vec::new();
+        // Flagged whatever the thresholds: a blank picture compares as
+        // nothing at all.
+        if metrics.reference_blank {
+            out.push("reference blank".to_string());
+        }
+        if metrics.candidate_blank {
+            out.push("candidate blank".to_string());
+        }
         let mut below = |name: &str, value: f64, limit: Option<f64>| {
             if let Some(limit) = limit
                 && value < limit
@@ -1078,7 +1106,9 @@ mod tests {
             ..Default::default()
         }
         .check(&metrics);
-        assert_eq!(flags.len(), 2, "{flags:?}");
+        // Flat pictures are blank, whatever the thresholds; then the two limits.
+        assert_eq!(flags.len(), 4, "{flags:?}");
+        assert_eq!(flags[..2], ["reference blank", "candidate blank"]);
     }
 
     #[test]
@@ -1120,6 +1150,22 @@ mod tests {
             );
             assert!((ciede2000(b, a) - expected).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn a_blank_picture_is_flagged_without_thresholds() {
+        let picture = pattern(64, 48);
+        let black = flat(64, 48, [0, 0, 0]);
+        assert!(blank(&black) && !blank(&picture));
+        // Dark is not blank: the bar at the street's exposure.
+        let mut dark = picture.clone();
+        dark.rgb.iter_mut().for_each(|v| *v /= 16);
+        assert!(!blank(&dark));
+        let (metrics, _) = compare(&picture, &black, flip_rs::DEFAULT_PPD).unwrap();
+        assert_eq!(
+            Thresholds::default().check(&metrics),
+            ["candidate blank".to_string()]
+        );
     }
 
     #[test]
