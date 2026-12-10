@@ -92,8 +92,11 @@ pub(super) fn prepare_buffers(
                 value.settings.write_buffer(&device, &queue);
             }
             Entry::Vacant(entry) => {
+                let mut state = StorageBuffer::from(initial_state);
+                // CORTAO patch: copied out for the read-back.
+                state.add_usages(BufferUsages::COPY_SRC);
                 let value = entry.insert(AutoExposureBuffer {
-                    state: StorageBuffer::from(initial_state),
+                    state,
                     settings: UniformBuffer::from(settings),
                     readback: device.create_buffer(&BufferDescriptor {
                         label: Some("auto exposure readback"),
