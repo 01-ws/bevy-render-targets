@@ -47,8 +47,8 @@ use bevy::{
     },
 };
 use bevy_render_targets::{
-    LightingReasons, LightingTechnique, ReadinessOutcome, RenderFeatures, RenderReadiness,
-    RendererCapabilities, SolariDenoiserReasons, UpscalerReasons,
+    GpuMemoryBudget, GpuMemoryGate, LightingReasons, LightingTechnique, ReadinessOutcome,
+    RenderFeatures, RenderReadiness, RendererCapabilities, SolariDenoiserReasons, UpscalerReasons,
 };
 use serde_json::{Value, json};
 
@@ -433,6 +433,9 @@ struct Controls<'w, 's> {
     denoisers: Res<'w, SolariDenoiserReasons>,
     lighting_reasons: Res<'w, LightingReasons>,
     upscaler_reasons: Res<'w, UpscalerReasons>,
+    /// What does not fit in the GPU's memory (`GpuMemoryGate`), and the memory.
+    memory: Option<Res<'w, GpuMemoryGate>>,
+    gpu_memory: Option<Res<'w, GpuMemoryBudget>>,
     mode: ResMut<'w, CameraMode>,
     shown_camera: ResMut<'w, ShownCamera>,
     knobs: Option<ResMut<'w, PerfKnobs>>,
@@ -1248,6 +1251,15 @@ fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String>
         wanted.upscaler = upscaler;
     }
     if let Some(quality) = set.quality {
+        // One that renders more pixels than fit in GPU memory is held at the
+        // quality that runs; the line records that one.
+        if let Some(reason) = controls
+            .memory
+            .as_deref()
+            .and_then(|memory| memory.quality_reason(quality))
+        {
+            unavailable.push(format!("quality {}: {reason}", quality.label()));
+        }
         wanted.upscaler_quality = quality;
     }
     if let Some(lighting) = set.lighting {
@@ -1413,6 +1425,28 @@ fn capture_line(
     }
     if let Some(knobs) = controls.knobs.as_deref() {
         extra.push(("auto_exposure", knobs.auto_exposure.into()));
+    }
+    // The GPU memory as the line is written, and what does not fit in it.
+    if let Some(budget) = controls.gpu_memory.as_deref() {
+        extra.push((
+            "gpu_memory_mib",
+            json!({
+                "used": budget.used >> 20,
+                "budget": budget.budget >> 20,
+                "available": budget.available >> 20,
+                "source": budget.source,
+            }),
+        ));
+    }
+    if let Some(memory) = controls.memory.as_deref()
+        && !memory.refusals().is_empty()
+    {
+        let refused: serde_json::Map<String, Value> = memory
+            .refusals()
+            .iter()
+            .map(|refusal| (refusal.change.label(), refusal.reason.clone().into()))
+            .collect();
+        extra.push(("gpu_memory_refused", Value::Object(refused)));
     }
     extra.push(("time_hours", controls.day_night.time_hours.into()));
     extra.push(("day_cycle", controls.day_night.enabled.into()));

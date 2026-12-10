@@ -1778,6 +1778,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 pub(crate) fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     capabilities: Res<RendererCapabilities>,
+    memory: Option<Res<bevy_render_targets::GpuMemoryGate>>,
     mut mode: ResMut<CameraMode>,
     mut features: Query<&mut RenderFeatures, crate::MainView>,
     mut cameras: Query<(Entity, &mut Transform), crate::MainView>,
@@ -1893,11 +1894,23 @@ pub(crate) fn controls(
     }
 
     if keys.just_pressed(KeyCode::KeyY) {
-        let index = UpscalerQuality::ALL
+        let order = UpscalerQuality::ALL;
+        let start = order
             .iter()
             .position(|q| *q == features.upscaler_quality)
             .unwrap_or(0);
-        features.upscaler_quality = UpscalerQuality::ALL[(index + 1) % UpscalerQuality::ALL.len()];
+        // The next quality that fits in GPU memory (`GpuMemoryGate`): one
+        // that renders more pixels than fit is skipped.
+        for step in 1..=order.len() {
+            let next = order[(start + step) % order.len()];
+            if memory
+                .as_deref()
+                .is_none_or(|memory| memory.quality_reason(next).is_none())
+            {
+                features.upscaler_quality = next;
+                break;
+            }
+        }
     }
 
     if keys.just_pressed(KeyCode::KeyF) && !alt_pressed {

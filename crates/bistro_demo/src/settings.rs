@@ -22,9 +22,9 @@ use bevy::{
 };
 use bevy_cortao::{Cortao, CortaoDisplay};
 use bevy_render_targets::{
-    AoTechnique, CacaoQuality, HbaoQuality, LightingReasons, LightingTechnique, RenderFeatures,
-    RendererCapabilities, SolariDenoiser, SolariDenoiserReasons, UpscalerQuality, UpscalerReasons,
-    UpscalerTechnique, active_solari_denoiser,
+    AoTechnique, CacaoQuality, GpuMemoryBudget, GpuMemoryGate, HbaoQuality, LightingReasons,
+    LightingTechnique, RenderFeatures, RendererCapabilities, SolariDenoiser, SolariDenoiserReasons,
+    UpscalerQuality, UpscalerReasons, UpscalerTechnique, active_solari_denoiser,
 };
 
 use crate::{
@@ -265,6 +265,11 @@ struct PanelState {
     ao_view: CortaoDisplay,
     /// The street has its reflection cubemap (`street_probe::enabled`).
     street_probe: bool,
+    /// Upscaler qualities that render more pixels than fit in the GPU's
+    /// memory (`GpuMemoryGate`): not offered.
+    quality_refused: Vec<UpscalerQuality>,
+    /// The quality the camera runs at when the one it asks for did not fit.
+    quality_held: Option<UpscalerQuality>,
 }
 
 impl PanelState {
@@ -428,6 +433,11 @@ impl SelectorKind {
             Self::Upscaler => Choice::Upscaler(features.upscaler),
             // Ray Reconstruction upscales in the upscaler's place: its quality
             // is the upscaler's, and with no upscaler it runs at full resolution.
+            // Held where the quality asked for does not fit in GPU memory:
+            // the row shows the one that runs.
+            Self::UpscalerQuality if state.quality_held.is_some() => {
+                Choice::UpscalerQuality(state.quality_held.unwrap_or_default())
+            }
             Self::UpscalerQuality
                 if state.ray_reconstruction() && features.upscaler == UpscalerTechnique::Off =>
             {
@@ -523,6 +533,8 @@ impl SelectorKind {
             (_, Choice::Upscaler(technique)) => capabilities.supports_upscaler(technique),
             (_, Choice::Ao(technique)) => capabilities.supports_ao(technique),
             (_, Choice::Lighting(technique)) => capabilities.supports_lighting(technique),
+            // A quality that renders more pixels than fit in GPU memory.
+            (_, Choice::UpscalerQuality(quality)) => !state.quality_refused.contains(&quality),
             // Frame generation comes with the upscaler that has it.
             (Self::FrameGen, Choice::Flag(true)) => match state.features.upscaler {
                 UpscalerTechnique::Fsr31 => capabilities.frame_generation_fsr,
@@ -715,6 +727,10 @@ struct UpscalerStatusText;
 #[derive(Component)]
 struct LightingStatusText;
 
+/// The GPU's memory, and what is not offered because it does not fit.
+#[derive(Component)]
+struct MemoryStatusText;
+
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum ParamKind {
     CortaoRadius,
@@ -777,6 +793,7 @@ impl Plugin for SettingsPlugin {
                     update_groups,
                     update_status_text,
                     update_lighting_status,
+                    update_memory_status,
                 ),
             )
             .add_observer(on_menu_header)
@@ -1309,6 +1326,18 @@ fn spawn_settings(
     commands
         .entity(dropdown(Menu::Graphics))
         .with_children(|panel| {
+            // What the GPU has free, and what does not fit in it.
+            panel.spawn((
+                MemoryStatusText,
+                Text::new(""),
+                TextFont::from_font_size(8.5),
+                TextColor(HINT_COLOR),
+                Node {
+                    max_width: px(HINT_WIDTH),
+                    display: Display::None,
+                    ..default()
+                },
+            ));
             section_label(panel, "ANTI-ALIASING");
             panel.spawn(selector_row(SelectorKind::Upscaler));
             panel.spawn((
@@ -1741,6 +1770,7 @@ fn on_selector_arrow(
     >,
     capabilities: Res<RendererCapabilities>,
     denoisers: Res<SolariDenoiserReasons>,
+    memory: Option<Res<GpuMemoryGate>>,
     mut mode: ResMut<CameraMode>,
     mut day_night: ResMut<DayNight>,
     mut menu: MenuSettings,
@@ -1774,6 +1804,10 @@ fn on_selector_arrow(
         debug: *menu.debug,
         ao_view: cortao.display,
         street_probe: crate::street_probe::enabled(),
+        quality_refused: refused_qualities(memory.as_deref()),
+        quality_held: memory
+            .as_deref()
+            .and_then(|memory| memory.held_quality(camera)),
     };
     let Some(choice) = arrow.kind.stepped(&state, arrow.delta) else {
         return;
@@ -1896,9 +1930,10 @@ fn on_selector_arrow(
 /// nothing to choose.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_selectors(
-    cameras: Query<(&RenderFeatures, &Cortao, &Transform), crate::MainView>,
+    cameras: Query<(Entity, &RenderFeatures, &Cortao, &Transform), crate::MainView>,
     capabilities: Res<RendererCapabilities>,
     denoisers: Res<SolariDenoiserReasons>,
+    memory: Option<Res<GpuMemoryGate>>,
     mode: Res<CameraMode>,
     day_night: Res<DayNight>,
     menu: MenuSettingsRead,
@@ -1913,7 +1948,7 @@ fn update_selectors(
         (With<SelectorArrow>, Without<WidgetButton>),
     >,
 ) {
-    let Ok((features, cortao, transform)) = cameras.single() else {
+    let Ok((camera, features, cortao, transform)) = cameras.single() else {
         return;
     };
     // The 1/2/3 keys put the view on a static camera too.
@@ -1941,6 +1976,10 @@ fn update_selectors(
         debug: *menu.debug,
         ao_view: cortao.display,
         street_probe: *street_probe.get_or_insert_with(crate::street_probe::enabled),
+        quality_refused: refused_qualities(memory.as_deref()),
+        quality_held: memory
+            .as_deref()
+            .and_then(|memory| memory.held_quality(camera)),
     };
 
     for (row, mut node) in &mut rows {
@@ -2047,6 +2086,66 @@ fn update_lighting_status(
         }
         if text_color.0 != WARN_COLOR {
             text_color.0 = WARN_COLOR;
+        }
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
+/// The upscaler qualities the GPU memory gate does not offer.
+fn refused_qualities(memory: Option<&GpuMemoryGate>) -> Vec<UpscalerQuality> {
+    UpscalerQuality::ALL
+        .into_iter()
+        .filter(|quality| memory.is_some_and(|memory| memory.quality_reason(*quality).is_some()))
+        .collect()
+}
+
+/// The lines at the top of the Graphics menu: how much GPU memory is used,
+/// and what is refused or not offered because it does not fit, with why.
+/// Only where the graphics API reports a budget.
+fn memory_status_text(budget: &GpuMemoryBudget, memory: Option<&GpuMemoryGate>) -> String {
+    let gb = |bytes: u64| format!("{:.1}", bytes as f64 / (1u64 << 30) as f64);
+    let mut text = format!(
+        "GPU memory: {} of {} GB used",
+        gb(budget.used),
+        gb(budget.budget)
+    );
+    for refusal in memory.map(GpuMemoryGate::refusals).unwrap_or_default() {
+        let verb = if refusal.requested {
+            "refused"
+        } else {
+            "not offered"
+        };
+        text.push_str(&format!(
+            "\n{} {verb}: {}",
+            refusal.change.label(),
+            refusal.reason
+        ));
+    }
+    text
+}
+
+fn update_memory_status(
+    budget: Option<Res<GpuMemoryBudget>>,
+    memory: Option<Res<GpuMemoryGate>>,
+    mut status: Query<(&mut Text, &mut TextColor, &mut Node), With<MemoryStatusText>>,
+) {
+    let line = budget.map(|budget| memory_status_text(&budget, memory.as_deref()));
+    let refused = memory.is_some_and(|memory| !memory.refusals().is_empty());
+    let display = if line.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    let color = if refused { WARN_COLOR } else { HINT_COLOR };
+    let line = line.unwrap_or_default();
+    for (mut text, mut text_color, mut node) in &mut status {
+        if text.0 != line {
+            text.0 = line.clone();
+        }
+        if text_color.0 != color {
+            text_color.0 = color;
         }
         if node.display != display {
             node.display = display;
@@ -2400,6 +2499,8 @@ mod tests {
             debug: DebugView::default(),
             ao_view: CortaoDisplay::SceneOnly,
             street_probe: true,
+            quality_refused: Vec::new(),
+            quality_held: None,
         }
     }
 
@@ -2596,6 +2697,45 @@ mod tests {
         // With SVGF the camera's own upscaler follows the filter.
         state.features.solari_denoiser = SolariDenoiser::Svgf;
         assert!(SelectorKind::Upscaler.options(&state).len() > 1);
+    }
+
+    #[test]
+    fn a_quality_that_does_not_fit_in_gpu_memory_is_not_offered() {
+        let mut state = amd_on_vulkan();
+        state.features.upscaler = UpscalerTechnique::Xess;
+        state.features.upscaler_quality = UpscalerQuality::Performance;
+        state.quality_refused = vec![UpscalerQuality::NativeAa, UpscalerQuality::Quality];
+        let listed = SelectorKind::UpscalerQuality.options(&state);
+        assert_eq!(listed.len(), 3);
+        assert!(!listed.contains(&Choice::UpscalerQuality(UpscalerQuality::NativeAa)));
+        // Stepping up from Performance skips what does not fit, around the end.
+        assert_eq!(
+            SelectorKind::UpscalerQuality.stepped(&state, -1),
+            Some(Choice::UpscalerQuality(UpscalerQuality::Balanced))
+        );
+        assert_eq!(
+            SelectorKind::UpscalerQuality.stepped(&state, -2),
+            Some(Choice::UpscalerQuality(UpscalerQuality::UltraPerformance))
+        );
+        // A camera held at the quality it runs at shows that one.
+        state.features.upscaler_quality = UpscalerQuality::NativeAa;
+        state.quality_held = Some(UpscalerQuality::Performance);
+        assert_eq!(
+            SelectorKind::UpscalerQuality.shown(&state),
+            Choice::UpscalerQuality(UpscalerQuality::Performance)
+        );
+    }
+
+    #[test]
+    fn the_memory_line_names_what_does_not_fit() {
+        let budget = GpuMemoryBudget {
+            used: 3 << 30,
+            budget: (37 << 30) / 10,
+            available: (7 << 30) / 10,
+            source: "VK_EXT_memory_budget",
+        };
+        let text = memory_status_text(&budget, None);
+        assert_eq!(text, "GPU memory: 3.0 of 3.7 GB used");
     }
 
     #[test]
