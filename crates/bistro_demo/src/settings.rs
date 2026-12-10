@@ -789,17 +789,19 @@ impl Plugin for SettingsPlugin {
     }
 }
 
-/// Development aid: `BISTRO_MENU_FUZZ=<frames>[,<seed>]` presses a random arrow
+/// Development aid: `BISTRO_MENU_FUZZ=<frames>[,<seed>[,<Row>|<Row>...]]` presses a random arrow
 /// of the settings menu every `<frames>` frames once the scene is ready to
 /// render, through the same `Activate` event a click sends, and logs each
 /// press. It is how a player browsing the settings is reproduced: every row
-/// the menu has, in any order, as fast as wanted.
+/// the menu has, in any order, as fast as wanted. Rows named (as logged, e.g.
+/// `ShadowQuality|WindowMode`) limit it to those rows.
 #[derive(Resource)]
 struct MenuFuzz {
     every: u32,
     frame: u32,
     rng: u64,
     presses: u64,
+    rows: Vec<String>,
 }
 
 impl MenuFuzz {
@@ -811,12 +813,19 @@ impl MenuFuzz {
             .next()
             .and_then(|seed| seed.trim().parse::<u64>().ok())
             .unwrap_or(1);
-        info!("menu fuzz: a random settings arrow every {every} frames, seed {seed}");
+        let rows: Vec<String> = parts
+            .next()
+            .map(|rows| rows.split('|').map(|row| row.trim().to_string()).collect())
+            .unwrap_or_default();
+        info!(
+            "menu fuzz: a random settings arrow every {every} frames, seed {seed}, rows {rows:?}"
+        );
         Some(Self {
             every,
             frame: 0,
             rng: seed.max(1),
             presses: 0,
+            rows,
         })
     }
 
@@ -844,6 +853,13 @@ fn menu_fuzz(
     }
     let mut all: Vec<(Entity, SelectorArrow)> = arrows
         .iter()
+        .filter(|(_, arrow)| {
+            fuzz.rows.is_empty()
+                || fuzz
+                    .rows
+                    .iter()
+                    .any(|row| *row == format!("{:?}", arrow.kind))
+        })
         .map(|(entity, arrow)| (entity, *arrow))
         .collect();
     if all.is_empty() {
