@@ -71,6 +71,7 @@ use bevy::{
         },
     },
     window::{PresentMode, PrimaryWindow},
+    world_serialization::WorldInstanceReady,
 };
 #[cfg(feature = "upscaling")]
 pub(crate) use bevy_render_targets::bevy_upscalers::prelude::Upscaling;
@@ -102,6 +103,7 @@ impl Plugin for BenchPlugin {
         let phases = FramePhases::default();
         app.insert_resource(phases.clone())
             .init_resource::<SceneReady>()
+            .add_observer(mark_instanced)
             .add_systems(First, main_start)
             .add_systems(
                 Update,
@@ -285,10 +287,18 @@ fn switch_lighting(
     }
 }
 
-/// Whether both glTF scenes are instanced and their practical lights placed.
+/// Whether every glTF scene is instanced and its practical lights placed.
+///
+/// A scene counts once Bevy has instanced it ([`WorldInstanceReady`], which
+/// marks its root [`SceneInstanced`]), not when its lights are queued: with
+/// `BISTRO_NO_PRACTICAL_LIGHTS=1` the lights' marker is put on and taken off
+/// again before `Update` sees it, and a readiness that counted those markers
+/// never came (a capture plan waited before its first step forever).
 #[derive(Resource, Default)]
 pub(crate) struct SceneReady {
-    scenes_seen: usize,
+    roots: usize,
+    instanced: usize,
+    lights_pending: usize,
     ready: bool,
 }
 
@@ -301,23 +311,40 @@ impl SceneReady {
     #[cfg(test)]
     pub(crate) fn loaded() -> Self {
         Self {
-            scenes_seen: 1,
+            roots: 1,
+            instanced: 1,
+            lights_pending: 0,
             ready: true,
         }
+    }
+}
+
+/// On a scene root that Bevy has instanced.
+#[derive(Component)]
+pub(crate) struct SceneInstanced;
+
+fn mark_instanced(
+    ready: On<WorldInstanceReady>,
+    roots: Query<(), With<WorldAssetRoot>>,
+    mut commands: Commands,
+) {
+    if roots.contains(ready.entity) {
+        commands.entity(ready.entity).try_insert(SceneInstanced);
     }
 }
 
 fn track_scene(
     mut scene: ResMut<SceneReady>,
     pending: Query<(), With<SceneLightsPending>>,
-    roots: Query<(), With<WorldAssetRoot>>,
+    roots: Query<Has<SceneInstanced>, With<WorldAssetRoot>>,
 ) {
     if scene.ready {
         return;
     }
-    // Each scene gets a pending-lights marker once; every marker is gone again.
-    scene.scenes_seen = scene.scenes_seen.max(pending.iter().count());
-    scene.ready = scene.scenes_seen > 0 && pending.is_empty() && !roots.is_empty();
+    scene.roots = roots.iter().count();
+    scene.instanced = roots.iter().filter(|instanced| *instanced).count();
+    scene.lights_pending = pending.iter().count();
+    scene.ready = scene.roots > 0 && scene.instanced == scene.roots && scene.lights_pending == 0;
 }
 
 /// The tour and the clock it drives.
@@ -1236,6 +1263,90 @@ pub(crate) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::asset::uuid::Uuid;
+    use bevy::reflect::{FromReflect, tuple_struct::DynamicTupleStruct};
+    use bevy::world_serialization::InstanceId;
+
+    /// Roots to instance in the next `PostUpdate`, where Bevy's scene spawner
+    /// runs (after `Update`).
+    #[derive(Resource, Default)]
+    struct ToInstance(Vec<Entity>);
+
+    fn instance(mut to_instance: ResMut<ToInstance>, mut commands: Commands) {
+        let mut id = DynamicTupleStruct::default();
+        id.insert(Uuid::nil());
+        let instance_id = InstanceId::from_reflect(&id).expect("InstanceId is a Uuid");
+        for entity in to_instance.0.drain(..) {
+            commands.trigger(WorldInstanceReady {
+                entity,
+                instance_id,
+            });
+        }
+    }
+
+    /// `main`'s observer, which queues a scene's lights.
+    fn queue_lights(ready: On<WorldInstanceReady>, mut commands: Commands) {
+        commands
+            .entity(ready.entity)
+            .insert(SceneLightsPending { frames: 3 });
+    }
+
+    /// What `add_pending_scene_lights` does with `BISTRO_NO_PRACTICAL_LIGHTS=1`:
+    /// the marker comes off in the frame it went on.
+    fn no_lights(roots: Query<Entity, With<SceneLightsPending>>, mut commands: Commands) {
+        for root in &roots {
+            commands.entity(root).remove::<SceneLightsPending>();
+        }
+    }
+
+    fn scene_app(lights: bool) -> (App, [Entity; 2]) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<SceneReady>()
+            .init_resource::<ToInstance>()
+            .add_observer(mark_instanced)
+            .add_observer(queue_lights)
+            .add_systems(Update, track_scene)
+            .add_systems(PostUpdate, instance);
+        if lights {
+            app.add_systems(Last, crate::add_pending_scene_lights);
+        } else {
+            app.add_systems(Last, no_lights);
+        }
+        let roots = [
+            app.world_mut().spawn(WorldAssetRoot::default()).id(),
+            app.world_mut().spawn(WorldAssetRoot::default()).id(),
+        ];
+        (app, roots)
+    }
+
+    fn ready_after(app: &mut App, updates: usize) -> bool {
+        for _ in 0..updates {
+            app.update();
+        }
+        app.world().resource::<SceneReady>().ready()
+    }
+
+    #[test]
+    fn the_scene_is_ready_once_every_root_is_instanced_and_lit() {
+        let (mut app, [first, second]) = scene_app(true);
+        assert!(!ready_after(&mut app, 3), "ready with nothing instanced");
+        app.world_mut().resource_mut::<ToInstance>().0.push(first);
+        assert!(!ready_after(&mut app, 8), "ready with one of two scenes");
+        app.world_mut().resource_mut::<ToInstance>().0.push(second);
+        assert!(!ready_after(&mut app, 2), "ready while lights are placed");
+        assert!(ready_after(&mut app, 4), "never ready");
+    }
+
+    #[test]
+    fn the_scene_is_ready_without_practical_lights() {
+        let (mut app, roots) = scene_app(false);
+        app.world_mut().resource_mut::<ToInstance>().0.extend(roots);
+        assert!(
+            ready_after(&mut app, 3),
+            "with practical lights off the scene never became ready"
+        );
+    }
 
     #[test]
     fn a_missing_runtime_is_a_failure_and_an_unsupported_gpu_is_not() {
