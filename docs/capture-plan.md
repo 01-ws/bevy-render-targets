@@ -259,7 +259,8 @@ with or without a plan) is applied once, as the scene's switches exist:
   It is on for the first frames and taken off then; until the
   `bevy_post_process` patch (2026-12-09, `patches/README.md`) Bevy 0.20.1
   went on adapting after that, and a cut into the bar brightened for ten
-  seconds;
+  seconds (by about a third on the BC-250 run of 2026-12-09, which was
+  taken for the reflection probe settling: it was this);
 - the camera is static: free movement off, as on a static camera.
 
 The rest is up to the plan: `[defaults]` and matrices put the same settle
@@ -279,7 +280,8 @@ What it does not make identical, and why a comparison needs thresholds:
 
 Screenshots from different GPUs compare pixel for pixel only at the same
 size. `output = [w, h]` asks for it, and every line records `output` (what
-the window really had) next to `output_requested`.
+the window really had) next to `output_requested`, and `output_mismatch`
+(`true` when they differ).
 
 - **The monitor has that size**: borderless fullscreen on the primary
   monitor (as `BISTRO_FULLSCREEN` and Alt+Enter). Nothing changes on the
@@ -292,17 +294,35 @@ the window really had) next to `output_requested`.
   colour. The display switches mode for the run.
 - **No mode of that size**: the plan stops (exit 3) and names the sizes the
   monitor has.
+- **No monitor known** (a Wayland session: winit reports none there): after
+  3 s the window goes borderless fullscreen on the monitor it is on, at that
+  monitor's own size, which is then checked against `output`. Set `output`
+  to the panel's native size. Under Wayland that is the only size a plan can
+  have: no exclusive modes, and no monitor list to choose from. For other
+  sizes run under X11 or Xwayland (`WAYLAND_DISPLAY` unset).
 - `fullscreen = false`: a window of that many pixels (the demo's scale
-  factor is overridden to 1).
+  factor is overridden to 1). Only below the desktop's work area: a window
+  cannot be as large as the screen less its taskbars and panels (2560x1440
+  on a desktop with a 69-pixel panel gives 2560x1371), so a windowed plan at
+  the native size waits 10 s and stops. Use fullscreen for the native size.
 
 After asking, the plan waits up to 10 s for the window to have the size and
-stops (exit 3) if it does not.
+stops (exit 3) if it does not, saying why where it can.
+
+**Before every capture** the window is checked again: its size must still be
+`output` and its mode the one it was given. A compositor can take
+fullscreen away mid-run (seen under GNOME Wayland: captures at 1600x863 and
+2560x1371 between ones at 2560x1440). Then the window is asked for again,
+and the capture waits until it is right for a second and 30 frames (at most
+10 s). The line records it as `window_reasserted` (`was`, `fixed`). If it
+is still wrong, the capture is taken and marked `output_mismatch: true`, or
+with `strict = true` the plan stops (exit 3).
 
 Limits:
 
 - Exclusive fullscreen is a mode switch: some displays and drivers scale
-  the picture or take seconds to settle. Wayland has no exclusive
-  fullscreen: Bevy falls back to borderless and the size check then fails.
+  the picture or take seconds to settle, and Windows refuses mode switches
+  while the screen saver runs. Wayland has no exclusive fullscreen.
   Exclusive mode has not been tried on macOS. Prefer a monitor whose native
   size is the output.
 - The refresh rate changes with the mode, which matters for vsync timings

@@ -202,6 +202,12 @@ pub(crate) struct PlanRun {
     started_unix_ms: u128,
     /// How the window was asked to show, for the lines.
     window_mode: String,
+    /// What the window was asked to be, to ask again if it changes.
+    window_choice: Option<WindowChoice>,
+    /// The mode it was given then.
+    window_expected: Option<WindowMode>,
+    /// The window was set again before the next capture, and how that went.
+    window_note: Option<Value>,
     /// The last settle: what was waited for, and whether it converged.
     settled: Option<Settled>,
     /// How long a screenshot may take to be written.
@@ -237,6 +243,9 @@ impl PlanRun {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |time| time.as_millis()),
             window_mode: String::new(),
+            window_choice: None,
+            window_expected: None,
+            window_note: None,
             settled: None,
             screenshot_timeout: Duration::from_secs(10),
             base_ev100: None,
@@ -274,6 +283,15 @@ enum RunPhase {
         frames: Vec<f32>,
         /// The first frame's time is the one before measuring started.
         started: bool,
+    },
+    /// The window was not what the plan set up before a capture: it was
+    /// asked for again, and the capture waits for it.
+    Rewindowing {
+        capture: Capture,
+        problem: String,
+        until: Instant,
+        /// Since when the window has been right again.
+        fine_since: Option<(Instant, u32)>,
     },
     /// Auto exposure runs on the camera until it settles: see
     /// [`ExposureMode::Metered`].
@@ -413,16 +431,14 @@ fn step(
                     run.plan.output,
                     run.plan.fullscreen,
                     window.monitors.iter().next(),
+                    now - since > MONITOR_WAIT,
                 )? {
                     Some(choice) => {
                         run.window_mode = apply_window(&choice, window);
+                        run.window_expected = window.windows.single().ok().map(|w| w.mode);
+                        run.window_choice = Some(choice);
                         info!("plan: window {}", run.window_mode);
                         window_set = true;
-                    }
-                    None if now - since > Duration::from_secs(20) => {
-                        return Err(
-                            "no primary monitor is known; cannot set the output size".into()
-                        );
                     }
                     None => {}
                 }
@@ -444,13 +460,7 @@ fn step(
             match run.plan.output {
                 Some(output) if size != Some(output) && now < until => RunPhase::Sizing { until },
                 Some(output) if size != Some(output) => {
-                    return Err(format!(
-                        "the window is {} after 10 s, not the plan's output {}x{} ({})",
-                        size.map_or("missing".to_string(), |[w, h]| format!("{w}x{h}")),
-                        output[0],
-                        output[1],
-                        run.window_mode
-                    ));
+                    return Err(size_error(run, size, output));
                 }
                 _ => {
                     info!("plan: warming up for {:.0} s", run.plan.warmup_seconds);
@@ -487,18 +497,23 @@ fn step(
                         };
                     }
                     Action::Capture(capture) => {
-                        info!(
-                            "plan: step {}: capture `{}` over {} frames",
-                            run.next + 1,
-                            capture.name,
-                            capture.frames
-                        );
-                        readings.phases.start_recording();
-                        break RunPhase::Measuring {
-                            capture,
-                            frames: Vec::with_capacity(4096),
-                            started: false,
-                        };
+                        // The window must still be what the plan set up.
+                        if let Some(problem) = window_problem(run, window) {
+                            warn!(
+                                "plan: before `{}`: {problem}; setting the window again",
+                                capture.name
+                            );
+                            if let Some(choice) = run.window_choice.clone() {
+                                apply_window(&choice, window);
+                            }
+                            break RunPhase::Rewindowing {
+                                capture,
+                                problem,
+                                until: now + REWINDOW_WAIT,
+                                fine_since: None,
+                            };
+                        }
+                        break begin_capture(run, capture, readings);
                     }
                 }
             }
@@ -591,6 +606,10 @@ fn step(
                 // How the exposure was metered, on the first line after it.
                 if let Some(note) = run.metering_note.take() {
                     line = bench::with_field(&line, "metering", note.to_string());
+                }
+                // The window had to be set again before this capture.
+                if let Some(note) = run.window_note.take() {
+                    line = bench::with_field(&line, "window_reasserted", note.to_string());
                 }
                 let path = run.plan.screenshots.join(format!("{}.png", capture.name));
                 let path = std::path::absolute(&path).unwrap_or(path);
@@ -685,6 +704,50 @@ fn step(
                 }
             }
         }
+        RunPhase::Rewindowing {
+            capture,
+            problem,
+            until,
+            fine_since,
+        } => match (window_problem(run, window), fine_since) {
+            // Right again: a second and 30 frames for the new surface's
+            // history, then the capture.
+            (None, Some((since, frames))) if now - since >= REWINDOW_SETTLE && frames >= 30 => {
+                info!("plan: the window is right again before `{}`", capture.name);
+                run.window_note = Some(json!({ "was": problem, "fixed": true }));
+                begin_capture(run, capture, readings)
+            }
+            (None, fine_since) => RunPhase::Rewindowing {
+                capture,
+                problem,
+                until,
+                fine_since: Some(
+                    fine_since.map_or((now, 0), |(since, frames)| (since, frames + 1)),
+                ),
+            },
+            (Some(now_problem), _) if now >= until => {
+                if run.plan.strict {
+                    return Err(format!(
+                        "before `{}`: {now_problem}, after setting the window again for {:.0} s",
+                        capture.name,
+                        REWINDOW_WAIT.as_secs_f32()
+                    ));
+                }
+                warn!(
+                    "plan: before `{}`: {now_problem}; captured anyway (marked output_mismatch)",
+                    capture.name
+                );
+                run.window_note =
+                    Some(json!({ "was": problem, "fixed": false, "still": now_problem }));
+                begin_capture(run, capture, readings)
+            }
+            (Some(_), _) => RunPhase::Rewindowing {
+                capture,
+                problem,
+                until,
+                fine_since: None,
+            },
+        },
         RunPhase::Done => RunPhase::Done,
     }))
 }
@@ -1081,6 +1144,10 @@ fn capture_line(
     };
     extra.push(("exposure_mode", mode.into()));
     extra.push(("exposure_plan", run.plan.exposure.name().into()));
+    if let Some(output) = run.plan.output {
+        let size = window_size(window);
+        extra.push(("output_mismatch", (size != Some(output)).into()));
+    }
     for (key, value) in extra {
         line = bench::with_field(&line, key, value.to_string());
     }
@@ -1280,6 +1347,82 @@ fn append(out: &Path, line: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot write {}: {error}", out.display()))
 }
 
+/// How long to wait for a monitor before taking the window as it comes
+/// (Wayland reports none).
+const MONITOR_WAIT: Duration = Duration::from_secs(3);
+/// How long a capture waits for a window set again.
+const REWINDOW_WAIT: Duration = Duration::from_secs(10);
+/// How long the window must be right again before the capture.
+const REWINDOW_SETTLE: Duration = Duration::from_secs(1);
+
+/// Starts measuring `capture`.
+fn begin_capture(run: &PlanRun, capture: Capture, readings: &Readings) -> RunPhase {
+    info!(
+        "plan: step {}: capture `{}` over {} frames",
+        run.next + 1,
+        capture.name,
+        capture.frames
+    );
+    readings.phases.start_recording();
+    RunPhase::Measuring {
+        capture,
+        frames: Vec::with_capacity(4096),
+        started: false,
+    }
+}
+
+/// How the window differs from what the plan set up: its size from
+/// `output`, or its mode from the one it was given.
+fn window_problem(run: &PlanRun, window: &WindowControl) -> Option<String> {
+    let Ok(primary) = window.windows.single() else {
+        return Some("there is no window".into());
+    };
+    let size = [
+        primary.resolution.physical_width(),
+        primary.resolution.physical_height(),
+    ];
+    if let Some(output) = run.plan.output
+        && size != output
+    {
+        return Some(format!(
+            "the window is {}x{}, not the output {}x{}",
+            size[0], size[1], output[0], output[1]
+        ));
+    }
+    if let Some(expected) = run.window_expected
+        && primary.mode != expected
+    {
+        return Some(format!(
+            "the window is {:?}, not {expected:?}",
+            primary.mode
+        ));
+    }
+    None
+}
+
+/// Why the window did not get the plan's size, and what to do about it.
+fn size_error(run: &PlanRun, size: Option<[u32; 2]>, output: [u32; 2]) -> String {
+    let mut error = format!(
+        "the window is {} after 10 s, not the plan's output {}x{} ({})",
+        size.map_or("missing".to_string(), |[w, h]| format!("{w}x{h}")),
+        output[0],
+        output[1],
+        run.window_mode
+    );
+    match run.window_choice {
+        Some(WindowChoice::Windowed(_)) => error.push_str(
+            ": a window cannot be larger than the desktop's work area (the screen less its \
+             taskbars and panels); use `fullscreen = true` for the screen's size, or a smaller `output`",
+        ),
+        Some(WindowChoice::BorderlessUnknownMonitor) => error.push_str(
+            ": no monitor is known (Wayland), so the window went borderless fullscreen at the \
+             monitor's own size; set `output` to that size, or run under X11/Xwayland for other sizes",
+        ),
+        _ => {}
+    }
+    error
+}
+
 /// How the window is to be shown for the plan's output size.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WindowChoice {
@@ -1289,6 +1432,9 @@ pub(crate) enum WindowChoice {
     Windowed([u32; 2]),
     /// Borderless fullscreen on the primary monitor: its own size.
     Borderless,
+    /// Borderless fullscreen on the monitor the window is on, when winit
+    /// knows none (Wayland): its size is whatever the window gets.
+    BorderlessUnknownMonitor,
     /// Exclusive fullscreen: the monitor switches to this video mode.
     Exclusive(VideoMode),
 }
@@ -1305,7 +1451,13 @@ pub(crate) fn choose_window(
     output: Option<[u32; 2]>,
     fullscreen: bool,
     monitor: Option<&Monitor>,
+    monitor_wait_over: bool,
 ) -> Result<Option<WindowChoice>, String> {
+    if fullscreen && monitor.is_none() {
+        // Under Wayland winit knows no monitor: the window goes borderless
+        // on whatever monitor it is on, and its size is checked after.
+        return Ok(monitor_wait_over.then_some(WindowChoice::BorderlessUnknownMonitor));
+    }
     let Some(output) = output else {
         return Ok(Some(if fullscreen {
             WindowChoice::Borderless
@@ -1382,6 +1534,11 @@ fn apply_window(choice: &WindowChoice, window: &mut WindowControl) -> String {
             crate::set_fullscreen(&mut primary, &mut window.display, true);
             primary.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
             "borderless fullscreen".into()
+        }
+        WindowChoice::BorderlessUnknownMonitor => {
+            crate::set_fullscreen(&mut primary, &mut window.display, true);
+            primary.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+            "borderless fullscreen (no monitor known)".into()
         }
         WindowChoice::Exclusive(mode) => {
             primary.mode = WindowMode::Fullscreen(
@@ -1477,8 +1634,11 @@ mod tests {
         app
     }
 
+    /// Runs until the plan exits. The test world has no monitor, so a
+    /// fullscreen plan first waits [`MONITOR_WAIT`] for one.
     fn run_to_exit(app: &mut App) -> AppExit {
-        for _ in 0..2000 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(60) {
             app.update();
             if let Some(exit) = app.should_exit() {
                 return exit;
@@ -1700,6 +1860,72 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_lost_its_size_is_set_again_before_a_capture() {
+        let folder = test_folder("rewindow");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            fullscreen = false
+            output = [1280, 720]
+            [defaults]
+            settle_frames = 2
+            settle_seconds = 0
+            capture_frames = 3
+            [[step]]
+            capture = { name = "a" }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "b" }
+            "#,
+            &folder,
+        );
+        let started = std::time::Instant::now();
+        let mut shrunk = false;
+        let exit = loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                break exit;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the plan did not finish"
+            );
+            let world = app.world_mut();
+            // After the first capture the desktop takes the window's size.
+            if !shrunk && world.resource::<PlanRun>().captures_done == 1 {
+                shrunk = true;
+                let mut windows = world.query::<&mut Window>();
+                windows
+                    .single_mut(world)
+                    .unwrap()
+                    .resolution
+                    .set(1000.0, 700.0);
+            }
+        };
+        assert_eq!(exit, AppExit::Success);
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0]["window_reasserted"].is_null());
+        assert_eq!(lines[1]["window_reasserted"]["fixed"], true);
+        assert!(
+            lines[1]["window_reasserted"]["was"]
+                .as_str()
+                .unwrap()
+                .contains("1000x700")
+        );
+        for line in &lines {
+            assert_eq!(line["output"], json!([1280, 720]));
+            assert_eq!(line["output_mismatch"], false);
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn a_strict_plan_fails_on_what_cannot_run() {
         let folder = test_folder("strict");
         let mut app = plan_app(
@@ -1780,23 +2006,34 @@ mod tests {
     fn the_window_is_borderless_where_the_monitor_has_the_size() {
         let panel = monitor([1920, 1080], 144_000, &[([1920, 1080], 144_000, 32)]);
         assert_eq!(
-            choose_window(Some([1920, 1080]), true, Some(&panel)),
+            choose_window(Some([1920, 1080]), true, Some(&panel), false),
             Ok(Some(WindowChoice::Borderless))
         );
         assert_eq!(
-            choose_window(None, true, None),
+            choose_window(None, true, Some(&panel), false),
             Ok(Some(WindowChoice::Borderless))
         );
         assert_eq!(
-            choose_window(None, false, None),
+            choose_window(None, false, None, false),
             Ok(Some(WindowChoice::AsItIs))
         );
         assert_eq!(
-            choose_window(Some([1280, 720]), false, None),
+            choose_window(Some([1280, 720]), false, None, false),
             Ok(Some(WindowChoice::Windowed([1280, 720])))
         );
-        // Fullscreen at a size needs the monitor.
-        assert_eq!(choose_window(Some([1920, 1080]), true, None), Ok(None));
+        // Without a monitor (Wayland): wait for one a while, then borderless
+        // on the monitor the window is on, its size checked after.
+        assert_eq!(
+            choose_window(Some([1920, 1080]), true, None, false),
+            Ok(None)
+        );
+        assert_eq!(choose_window(None, true, None, false), Ok(None));
+        for output in [Some([2560, 1440]), None] {
+            assert_eq!(
+                choose_window(output, true, None, true),
+                Ok(Some(WindowChoice::BorderlessUnknownMonitor))
+            );
+        }
     }
 
     #[test]
@@ -1814,7 +2051,7 @@ mod tests {
             ],
         );
         let Ok(Some(WindowChoice::Exclusive(mode))) =
-            choose_window(Some([1920, 1080]), true, Some(&panel))
+            choose_window(Some([1920, 1080]), true, Some(&panel), false)
         else {
             panic!("no exclusive mode");
         };
@@ -1829,13 +2066,13 @@ mod tests {
             &[([1920, 1080], 60_000, 32), ([1920, 1080], 100_000, 32)],
         );
         let Ok(Some(WindowChoice::Exclusive(mode))) =
-            choose_window(Some([1920, 1080]), true, Some(&other))
+            choose_window(Some([1920, 1080]), true, Some(&other), false)
         else {
             panic!("no exclusive mode");
         };
         assert_eq!(mode.refresh_rate_millihertz, 100_000);
 
-        let error = choose_window(Some([1000, 1000]), true, Some(&panel)).unwrap_err();
+        let error = choose_window(Some([1000, 1000]), true, Some(&panel), false).unwrap_err();
         assert!(error.contains("no 1000x1000 video mode"), "{error}");
         assert!(error.contains("2560x1440"), "{error}");
     }
