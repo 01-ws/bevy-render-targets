@@ -5,7 +5,6 @@
 //! recorded for the view so far, exactly like the DLSS DX12 path in this crate.
 
 use wgpu::hal::api::Dx12;
-use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, ID3D12CommandAllocator,
     ID3D12CommandList, ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
@@ -51,19 +50,16 @@ impl CommandLists {
         }
     }
 
-    /// Waits for everything executed so far, and lets go of what it used.
-    pub fn wait(&mut self) {
-        // SAFETY: a null event makes the call itself wait.
-        unsafe {
-            if self.fence.GetCompletedValue() < self.submitted {
-                let _ = self
-                    .fence
-                    .SetEventOnCompletion(self.submitted, HANDLE::default());
-            }
+    /// Waits for everything executed so far, and lets go of what it used. `false`, keeping it all,
+    /// if the GPU was not done in time (see [`crate::gpu_wait`]).
+    pub fn wait(&mut self) -> bool {
+        if !crate::gpu_wait::wait_for_fence(&self.fence, self.submitted, "a native upscaler") {
+            return false;
         }
         for list in &mut self.lists {
             list.kept.clear();
         }
+        true
     }
 
     fn execute(
@@ -131,7 +127,10 @@ impl CommandLists {
 // may also wait first (before destroying a context the lists use), and then this is quick.
 impl Drop for CommandLists {
     fn drop(&mut self) {
-        self.wait();
+        if !self.wait() {
+            // The GPU may still run them: kept, rather than the device lost.
+            std::mem::forget(std::mem::take(&mut self.lists));
+        }
     }
 }
 
