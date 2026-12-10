@@ -237,7 +237,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(
         "graphics.translucency",
         Kind::Bool,
-        &["BISTRO_TRANSLUCENCY"],
+        &["BISTRO_TRANSLUCENCY", "BISTRO_NO_TRANSMISSION"],
     ),
     entry(
         "graphics.reflection_resolution",
@@ -1483,6 +1483,16 @@ mod tests {
         // No version: read, with a warning.
         let (_, warnings) = parse("[display]\nvsync = false\n");
         assert!(warnings[0].contains("no version"), "{warnings:?}");
+    }
+
+    #[test]
+    fn no_transmission_keeps_the_files_translucency_out_of_the_run() {
+        let (file, _) = parse("version = 1\n[graphics]\ntranslucency = true\n");
+        // `PerfKnobs::from_env` turns translucency off when BISTRO_NO_TRANSMISSION
+        // is set, so the file's entry belongs to the environment too.
+        let env = |name: &str| name == "BISTRO_NO_TRANSMISSION";
+        let start = file.without_env(&env);
+        assert_eq!(start.get("graphics.translucency"), None);
     }
 
     #[test]
