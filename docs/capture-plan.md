@@ -34,6 +34,7 @@ TOML. Top-level keys, all optional:
 | `exclusive` | `false` | Allows an `output` the monitor is not: exclusive fullscreen, a display mode switch that only NVIDIA on Vulkan has survived (see "Output size"). Without it such an `output` stops the plan |
 | `hide_ui` | `true` | Hide the menu bar (`H`) and the performance overlay (`F1`), which would be in the screenshots |
 | `exposure` | `"fixed"` | `"metered"` meters each camera with auto exposure and freezes it (see "Exposure"); `metering = { ... }` sets how |
+| `exposure_from` | none | With metered exposure: another run's `.jsonl`, whose metered EV100 per camera is taken instead of metering (see "Exposure") |
 | `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
 | `reference` | none | `"pathtraced"`: every capture is the path-traced Solari reference (see "Path-traced reference"). Needs `deterministic = true` |
 | `reference_samples` | `4096` | With `reference`: the samples per pixel every `settle` waits for (a settle's `samples` overrides it) |
@@ -264,7 +265,15 @@ captured), `exposure_mode` (`metered`, `fixed`, or `auto` when auto exposure
 ran) and `exposure_plan`. The first line after a metering has `metering`:
 `camera`, `ev100`, `from_ev100`, `auto_exposure_stops`, `seconds`, `frames`,
 `samples`, `last_samples`, `converged` (`false` when `max_seconds` was up:
-the log warns), `cached` (`true` when taken from an earlier metering).
+the log warns), `cached` (`true` when taken from an earlier metering, or
+from `exposure_from`, then with `from_run`).
+
+`exposure_from = "<another run>.jsonl"` (relative to the plan) takes the
+exposures that run metered (its lines' `exposure_ev100`, by camera and
+`time_hours`) instead of metering again: this run's captures there are at
+exactly the same EV100, to the 0.001 stop the lines keep. Cameras that run
+did not meter are metered as usual. Use it to make a reference for an
+existing run (see "Path-traced reference").
 
 ## Path-traced reference
 
@@ -304,8 +313,10 @@ What the plan holds:
   (raster, native, CORTAO by default): the path tracer is off while auto
   exposure meters, and starts from a cut when it is done, so a reference run
   freezes the same EV100 per camera as a Solari run with the same `metering`
-  (both start from the same exposure and stop on the same criterion; the
-  lines' `exposure_ev100` show it).
+  to within the metering's own repeatability (both start from the same
+  exposure and stop on the same criterion; the lines' `exposure_ev100` show
+  it). To have exactly the Solari run's exposures, give its lines:
+  `exposure_from = "solari.jsonl"`; the path tracer then never stops.
 
 Each line adds `reference` (`"pathtraced"`), `reference_samples` (samples per
 pixel in the average as the screenshot is asked for; the frame read back has

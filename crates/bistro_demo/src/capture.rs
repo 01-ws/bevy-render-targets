@@ -105,7 +105,16 @@ impl Plugin for CapturePlugin {
             for warning in &plan.warnings {
                 warn!("plan: {warning}");
             }
-            app.insert_resource(PlanRun::new(plan, deterministic));
+            let mut run = PlanRun::new(plan, deterministic);
+            if let Err(error) = take_exposures(&mut run) {
+                eprintln!(
+                    "error: BISTRO_PLAN={}:
+{error}",
+                    run.plan.path.display()
+                );
+                std::process::exit(2);
+            }
+            app.insert_resource(run);
             guard_the_plan(app);
         }
     }
@@ -291,6 +300,8 @@ pub(crate) struct PlanRun {
     metered_key: Option<MeterKey>,
     /// How the last metering went, for the next line.
     metering_note: Option<Value>,
+    /// Exposures taken from another run's lines (`exposure_from`).
+    exposures_from: std::collections::HashSet<MeterKey>,
     curve: Option<Handle<AutoExposureCompensationCurve>>,
     /// Ends the process if the app has not quit [`QUIT_WAIT`] after the plan
     /// asked it to (off in tests, which share the process).
@@ -325,6 +336,7 @@ impl PlanRun {
             metered: Default::default(),
             metered_key: None,
             metering_note: None,
+            exposures_from: Default::default(),
             curve: None,
             watchdog: true,
         }
@@ -944,6 +956,70 @@ fn freeze_exposure(controls: &mut Controls, ev100: f32) {
     }
 }
 
+/// `exposure_from`: the exposures another run metered, by camera and hour,
+/// from its lines, so this run's captures there are at exactly the same
+/// EV100 (a path-traced reference and the Solari run it is the reference
+/// for). Cameras the lines do not have are metered as usual.
+fn take_exposures(run: &mut PlanRun) -> Result<(), String> {
+    let Some(from) = run.plan.exposure_from.clone() else {
+        return Ok(());
+    };
+    let text = std::fs::read_to_string(&from)
+        .map_err(|error| format!("exposure_from: cannot read {}: {error}", from.display()))?;
+    let exposures = metered_exposures(&text)
+        .map_err(|error| format!("exposure_from {}: {error}", from.display()))?;
+    if exposures.is_empty() {
+        return Err(format!(
+            "exposure_from {}: no line has a metered exposure",
+            from.display()
+        ));
+    }
+    for (key, ev100) in exposures {
+        info!(
+            "plan: camera {}: exposure EV100 {ev100:.3} from {}",
+            key.0,
+            from.display()
+        );
+        run.metered.insert(key, ev100);
+        run.exposures_from.insert(key);
+    }
+    Ok(())
+}
+
+/// The metered exposures in a run's lines, by camera and hour.
+fn metered_exposures(text: &str) -> Result<std::collections::HashMap<MeterKey, f32>, String> {
+    let mut exposures = std::collections::HashMap::new();
+    for (number, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let line: Value =
+            serde_json::from_str(line).map_err(|error| format!("line {}: {error}", number + 1))?;
+        let (Some(camera), Some(ev100), "metered") = (
+            line["camera"].as_u64(),
+            line["exposure_ev100"].as_f64(),
+            line["exposure_mode"].as_str().unwrap_or(""),
+        ) else {
+            continue;
+        };
+        let hour = line["requested"]["time_hours"]
+            .as_f64()
+            .map(|hours| (hours as f32).to_bits());
+        let key = (camera as usize, hour);
+        let ev100 = ev100 as f32;
+        match exposures.insert(key, ev100) {
+            Some(other) if other != ev100 => {
+                return Err(format!(
+                    "line {}: camera {camera} has two metered exposures, {other} and {ev100}",
+                    number + 1
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(exposures)
+}
+
 /// With `exposure = "metered"`, after a `set` that moved the camera (or the
 /// hour) somewhere not metered yet: starts metering it, or takes the
 /// exposure metered there before.
@@ -968,8 +1044,13 @@ fn meter_if_new(
     if let Some(&ev100) = run.metered.get(&key) {
         freeze_exposure(controls, ev100);
         run.metered_key = Some(key);
-        run.metering_note =
-            Some(json!({ "camera": camera, "ev100": round3(ev100), "cached": true }));
+        let mut note = json!({ "camera": camera, "ev100": round3(ev100), "cached": true });
+        if run.exposures_from.contains(&key)
+            && let Some(from) = &run.plan.exposure_from
+        {
+            note["from_run"] = from.to_string_lossy().into_owned().into();
+        }
+        run.metering_note = Some(note);
         info!("plan: camera {camera}: exposure EV100 {ev100:.3}, metered before");
         return Ok(None);
     }
@@ -2251,6 +2332,75 @@ mod tests {
         assert!(
             lines[2]["reference_seconds"].as_f64().unwrap()
                 >= lines[1]["reference_seconds"].as_f64().unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn exposures_are_taken_from_another_runs_lines() {
+        let lines = r#"{"step":"raster-native-cam0","camera":0,"exposure_ev100":12.377,"exposure_mode":"metered","requested":{"camera":0}}
+{"step":"solari-cam0","camera":0,"exposure_ev100":12.377,"exposure_mode":"metered","requested":{"camera":0}}
+{"step":"dusk-cam5","camera":5,"exposure_ev100":6.5,"exposure_mode":"metered","requested":{"camera":5,"time_hours":19.5}}
+{"step":"fixed-cam2","camera":2,"exposure_ev100":9.0,"exposure_mode":"fixed","requested":{"camera":2}}
+"#;
+        let exposures = metered_exposures(lines).unwrap();
+        assert_eq!(exposures.len(), 2);
+        assert_eq!(exposures[&(0, None)], 12.377);
+        assert_eq!(exposures[&(5, Some(19.5f32.to_bits()))], 6.5);
+        let clash = format!(
+            "{lines}{}",
+            r#"{"camera":0,"exposure_ev100":12.0,"exposure_mode":"metered","requested":{}}"#
+        );
+        assert!(metered_exposures(&clash).is_err());
+
+        // A plan that takes camera 0's from those lines does not meter it.
+        let folder = test_folder("exposure-from");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            exposure = "metered"
+            exposure_from = "solari.jsonl"
+            [defaults]
+            settle_frames = 1
+            settle_seconds = 0
+            capture_frames = 1
+            [[step]]
+            matrix = { camera = [0], name = "a" }
+            "#,
+            &folder,
+        );
+        std::fs::write(folder.join("solari.jsonl"), lines).unwrap();
+        take_exposures(&mut app.world_mut().resource_mut::<PlanRun>()).unwrap();
+        let mut metered = false;
+        let exit = loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                break exit;
+            }
+            let world = app.world_mut();
+            metered |= world
+                .query_filtered::<(), With<MeteringExposure>>()
+                .iter(world)
+                .next()
+                .is_some();
+        };
+        assert_eq!(exit, AppExit::Success);
+        assert!(!metered);
+        let line: Value = serde_json::from_str(
+            std::fs::read_to_string(folder.join("plan.jsonl"))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(line["exposure_ev100"], 12.377);
+        assert_eq!(line["metering"]["cached"], true);
+        assert!(
+            line["metering"]["from_run"]
+                .as_str()
+                .unwrap()
+                .ends_with("solari.jsonl")
         );
         let _ = std::fs::remove_dir_all(&folder);
     }

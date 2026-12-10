@@ -55,6 +55,8 @@ struct PlanFile {
     #[serde(default)]
     exposure: ExposureMode,
     metering: Option<MeteringFile>,
+    /// A run's lines to take metered exposures from, by camera and hour.
+    exposure_from: Option<PathBuf>,
     /// `"pathtraced"`: the path-traced Solari reference draws every capture.
     reference: Option<ReferenceKind>,
     reference_samples: Option<u32>,
@@ -404,6 +406,9 @@ pub(crate) struct Plan {
     /// How the camera is exposed: see [`ExposureMode`].
     pub exposure: ExposureMode,
     pub metering: Metering,
+    /// With metered exposure: another run's lines (`exposure_ev100` by camera
+    /// and hour) whose exposures are taken instead of metering again.
+    pub exposure_from: Option<PathBuf>,
     /// `reference = "pathtraced"`: the path tracer draws every capture.
     pub reference: Option<Reference>,
     /// Seconds after the scene is in before the first step.
@@ -614,6 +619,9 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
                 .into(),
         );
     }
+    if file.exposure_from.is_some() && file.exposure != ExposureMode::Metered {
+        errors.push("exposure_from goes with exposure = \"metered\"".into());
+    }
 
     if !errors.is_empty() {
         return Err(errors.join("\n"));
@@ -646,6 +654,7 @@ pub(crate) fn parse(text: &str, path: &Path, out: Option<PathBuf>) -> Result<Pla
         strict: file.strict,
         exposure: file.exposure,
         metering,
+        exposure_from: file.exposure_from.map(|from| folder.join(from)),
         reference,
         warmup_seconds,
         out,
