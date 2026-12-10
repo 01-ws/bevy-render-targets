@@ -8,7 +8,9 @@
 # (BISTRO_PLAN_OUT=<file.jsonl> puts both somewhere else). See docs/capture-plan.md.
 
 deterministic = true
-output = [1920, 1080]
+# Borderless fullscreen at the monitor's own size. Add `output = [w, h]`, the
+# monitor's native size, to have every capture checked against it (runs
+# compare pixel for pixel only at the same size). See docs/capture-plan.md.
 warmup_seconds = 10
 # Metered exposure: auto exposure meters the camera, then it is frozen.
 exposure = "metered"

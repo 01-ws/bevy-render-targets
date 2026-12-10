@@ -410,13 +410,14 @@ A minimal plan:
 
 ```toml
 deterministic = true
-output = [1920, 1080]
+exposure = "metered"
+output = [3840, 2160]   # the monitor's native size
 
 [[step]]
 set = { camera = 2, lighting = "raster", ao = "cortao", upscaler = "dlss", quality = "performance" }
 
 [[step]]
-settle = { frames = 90, seconds = 1.5 }
+settle = { frames = 90, seconds = 1.5, until_stable = true, max_seconds = 20 }
 
 [[step]]
 capture = { name = "paris-dlss-perf", frames = 300 }
