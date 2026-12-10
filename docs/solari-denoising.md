@@ -604,7 +604,7 @@ All small and additive.
   `lighting_reasons` became a tuple parameter with the denoiser reasons,
   because the system was at Bevy's limit of 16 parameters.
 
-Not touched: `settings.rs`, the launcher, the root crate, the existing docs,
+Not touched: `settings.rs`, the launcher, `bevy_cortao`, the existing docs,
 `build.rs`, `xtask`.
 
 In files of this work: `solari.rs` sets `primary_di_samples` to 32 while

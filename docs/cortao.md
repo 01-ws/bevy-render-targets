@@ -1,7 +1,7 @@
 # CORTAO
 
 CORTAO (Circular Occluder Ray-Traced Ambient Occlusion) is the ambient
-occlusion technique implemented by the root crate, `bevy_cortao`. This
+occlusion technique implemented by the `bevy_cortao` crate. This
 document covers the algorithm, its Bevy integration, its settings and its
 measured quality. For the project as a whole, see the [README](../README.md).
 
