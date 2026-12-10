@@ -125,6 +125,15 @@ fn main() -> AppExit {
             ..default()
         });
     }
+    // Without them, Bevy's own device creation, with smaller memory blocks
+    // (`bevy_render_targets::memory_hints`).
+    #[cfg(not(any(feature = "full", feature = "dlss", feature = "xess")))]
+    {
+        default_plugins = default_plugins.set(RenderPlugin {
+            render_creation: bevy_render_targets::wgpu_settings().into(),
+            ..default()
+        });
+    }
 
     app.add_plugins(default_plugins)
         .add_plugins(FrameTimeDiagnosticsPlugin::default())

@@ -516,7 +516,89 @@ pub const DLSS_PROJECT_ID: &str = "6f0f7e1a-4c2d-4a9e-9b7c-2f6a1d8e3c51";
 /// `RenderPlugin` before `DefaultPlugins`.
 #[cfg(any(feature = "dlss", feature = "xess"))]
 pub fn render_creation() -> bevy::render::settings::RenderCreation {
-    bevy_upscalers::render_creation(default())
+    bevy_upscalers::render_creation(wgpu_settings())
+}
+
+/// Bevy's `WgpuSettings` with this crate's [`memory_hints`].
+pub fn wgpu_settings() -> bevy::render::settings::WgpuSettings {
+    bevy::render::settings::WgpuSettings {
+        memory_hints: memory_hints(),
+        ..default()
+    }
+}
+
+/// How wgpu sizes the device memory blocks it sub-allocates from.
+///
+/// wgpu's default (`Performance`) reserves blocks of 128 then 256 MiB on
+/// Vulkan, and a block once reserved stays: switching an upscaler on in a
+/// running app reserved one more 256 MiB block on a 4 GB GPU, kept for the
+/// rest of the session (measured: one +256 MiB step, then flat over 30
+/// switches). `MemoryUsage` (8 to 64 MiB blocks) keeps that high-water mark
+/// low; it is the default here. `BEVY_RENDER_TARGETS_MEMORY_HINTS` picks
+/// another: `performance`, `memory`, or a block size in MiB (`manual:32`).
+pub fn memory_hints() -> bevy::render::settings::MemoryHints {
+    parse_memory_hints(
+        std::env::var("BEVY_RENDER_TARGETS_MEMORY_HINTS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_memory_hints(value: Option<&str>) -> bevy::render::settings::MemoryHints {
+    use bevy::render::settings::MemoryHints as Hints;
+    let value = value.map(str::trim).unwrap_or("");
+    match value.to_ascii_lowercase().as_str() {
+        "performance" => Hints::Performance,
+        "" | "memory" | "memory_usage" | "memoryusage" => Hints::MemoryUsage,
+        other => match other
+            .strip_prefix("manual:")
+            .and_then(|mib| mib.trim().parse::<u64>().ok())
+            .filter(|mib| *mib > 0)
+        {
+            Some(mib) => Hints::Manual {
+                suballocated_device_memory_block_size: (mib << 20)..(mib << 20),
+            },
+            None => {
+                bevy::log::warn!(
+                    "BEVY_RENDER_TARGETS_MEMORY_HINTS={value:?} is not performance, memory or                      manual:<MiB>; using memory"
+                );
+                Hints::MemoryUsage
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod memory_hint_tests {
+    use super::parse_memory_hints;
+    use bevy::render::settings::MemoryHints;
+
+    #[test]
+    fn memory_usage_is_the_default_and_the_others_are_named() {
+        assert!(matches!(parse_memory_hints(None), MemoryHints::MemoryUsage));
+        assert!(matches!(
+            parse_memory_hints(Some("memory")),
+            MemoryHints::MemoryUsage
+        ));
+        assert!(matches!(
+            parse_memory_hints(Some(" Performance ")),
+            MemoryHints::Performance
+        ));
+        match parse_memory_hints(Some("manual:32")) {
+            MemoryHints::Manual {
+                suballocated_device_memory_block_size: range,
+            } => assert_eq!(range, (32 << 20)..(32 << 20)),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            parse_memory_hints(Some("manual:0")),
+            MemoryHints::MemoryUsage
+        ));
+        assert!(matches!(
+            parse_memory_hints(Some("lots")),
+            MemoryHints::MemoryUsage
+        ));
+    }
 }
 
 /// Add this plugin **before** `DefaultPlugins` when the `upscaling` feature is
