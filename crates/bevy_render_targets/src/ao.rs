@@ -28,7 +28,7 @@ use bevy::render::texture::TextureCache;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy_cortao::{CortaoSystems, CortaoViewResources};
 
-use crate::{AoTechnique, RenderFeatures};
+use crate::{AoTechnique, RenderFeatures, RendererCapabilities};
 
 use crate::cacao::CacaoViewResources;
 use crate::hbao::HbaoViewResources;
@@ -115,27 +115,33 @@ pub(crate) struct AmbientBridgeResources {
 
 pub(crate) fn extract_ao_technique(
     mut commands: Commands,
+    capabilities: Extract<Option<Res<RendererCapabilities>>>,
     cameras: Extract<Query<(RenderEntity, &RenderFeatures)>>,
     mut previous: Local<Vec<Entity>>,
 ) {
+    let capabilities = capabilities.as_deref().copied().unwrap_or_default();
     let mut current = Vec::new();
 
     for (render_entity, features) in &cameras {
         let entity = render_entity;
-        if features.ao == AoTechnique::Cortao {
+        // The technique that runs, not the one selected: under Solari none
+        // does, and a bridge left in place would keep CORTAO's textures
+        // alive and dispatch every frame.
+        let ao = crate::running_ao(features.ao, features.lighting, &capabilities);
+        if ao == AoTechnique::Cortao {
             current.push(entity);
             commands.entity(entity).insert(CortaoAmbientBridge);
         } else {
             commands.entity(entity).remove::<CortaoAmbientBridge>();
         }
 
-        if features.ao == AoTechnique::Cacao {
+        if ao == AoTechnique::Cacao {
             commands.entity(entity).insert(CacaoAmbientBridge);
         } else {
             commands.entity(entity).remove::<CacaoAmbientBridge>();
         }
 
-        if features.ao == AoTechnique::Hbao {
+        if ao == AoTechnique::Hbao {
             commands.entity(entity).insert(HbaoAmbientBridge);
         } else {
             commands.entity(entity).remove::<HbaoAmbientBridge>();
@@ -211,6 +217,30 @@ pub(crate) fn prepare_ambient_bridge(
             size,
             pipeline,
         });
+    }
+}
+
+/// Takes the bridge off views where CORTAO no longer runs (the camera is
+/// inactive, has MSAA, or CORTAO was switched off under it). Its bind group
+/// holds CORTAO's filtered output and the float copy: left in place, they
+/// stay allocated and the copy is dispatched every frame.
+#[allow(clippy::type_complexity)]
+pub(crate) fn drop_stale_ambient_bridge(
+    mut commands: Commands,
+    views: Query<
+        Entity,
+        (
+            With<AmbientBridgeResources>,
+            Or<(
+                Without<CortaoAmbientBridge>,
+                Without<CortaoViewResources>,
+                Without<ScreenSpaceAmbientOcclusionResources>,
+            )>,
+        ),
+    >,
+) {
+    for entity in &views {
+        commands.entity(entity).remove::<AmbientBridgeResources>();
     }
 }
 
@@ -305,6 +335,7 @@ pub(crate) fn register(app: &mut App) {
                         .in_set(RenderSystems::PrepareBindGroups)
                         .before(bevy::pbr::prepare_mesh_view_bind_groups),
                     disable_builtin_ssao.in_set(RenderSystems::PrepareBindGroups),
+                    drop_stale_ambient_bridge.in_set(RenderSystems::PrepareBindGroups),
                 ),
             )
             .configure_sets(

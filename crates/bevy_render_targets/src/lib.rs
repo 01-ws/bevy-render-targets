@@ -881,6 +881,22 @@ fn sync_capabilities(
     }
 }
 
+/// The AO technique that runs on a camera with `ao` selected (one the
+/// renderer supports): none while Solari lights it. Solari traces its
+/// occlusion and never reads a screen-space AO texture, so the selection is
+/// kept and the pass is not run.
+pub(crate) fn running_ao(
+    ao: AoTechnique,
+    lighting: LightingTechnique,
+    capabilities: &RendererCapabilities,
+) -> AoTechnique {
+    if lighting == LightingTechnique::Solari && capabilities.lighting_solari {
+        AoTechnique::Off
+    } else {
+        ao
+    }
+}
+
 #[allow(clippy::type_complexity)]
 fn sync_ao_technique(
     mut commands: Commands,
@@ -905,15 +921,7 @@ fn sync_ao_technique(
         if features.ao != effective {
             features.ao = effective;
         }
-        // Solari traces its occlusion and never reads a screen-space AO
-        // texture: the selection is kept, the pass is not run.
-        let raytraced =
-            features.lighting == LightingTechnique::Solari && capabilities.lighting_solari;
-        let effective = if raytraced {
-            AoTechnique::Off
-        } else {
-            effective
-        };
+        let effective = running_ao(effective, features.lighting, &capabilities);
 
         match effective {
             AoTechnique::Cortao => {
@@ -1160,6 +1168,29 @@ mod tests {
         let (_, cortao_enabled, ssao) =
             run_ao_with(features, ssao, RendererCapabilities::default());
         (cortao_enabled, ssao)
+    }
+
+    #[test]
+    fn no_screen_space_ao_runs_under_solari() {
+        let solari = RendererCapabilities {
+            lighting_solari: true,
+            ..default()
+        };
+        let lit = LightingTechnique::Solari;
+        assert_eq!(
+            running_ao(AoTechnique::Cortao, lit, &solari),
+            AoTechnique::Off
+        );
+        // Selected but unable to run: the rasterised lighting needs its AO.
+        let raster = RendererCapabilities::default();
+        assert_eq!(
+            running_ao(AoTechnique::Cortao, lit, &raster),
+            AoTechnique::Cortao
+        );
+        assert_eq!(
+            running_ao(AoTechnique::Hbao, LightingTechnique::default(), &solari),
+            AoTechnique::Hbao
+        );
     }
 
     #[cfg(feature = "upscaling")]
