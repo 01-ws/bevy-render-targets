@@ -351,6 +351,20 @@ levels. What is left is at edges, in foliage and on the smallest lights, where
 the upscaler works from fewer pixels. XeSS (DX12, against TAA on DX12) at
 Quality on Le Paris Club: 2.58% before the contact-shadow change, 0.83% after.
 
+## `bevy_pbr` 0.20.1: VBAO without the open-surface veil
+
+`src/ssao/ssao.wesl` (CHALLENGES.md, P14): the visibility bitmask has 32
+sectors whatever the sample count, a band's ends are rounded to the nearest
+sector instead of floor and ceil, and visibility divides by
+`slice_count * 32`. A band thinner than half a sector no longer marks a
+whole one, so flat open surfaces are no longer darkened by every occluder
+in the radius.
+
+A broken SSAO shader does not fail loudly: the AO texture stays at zero and
+the picture reads as "occludes everything". After a change here, look for
+`failed to create shader module` in the log. A change to a `.wesl` file alone
+may not make cargo rebuild `bevy_pbr`: check that the binary carries it.
+
 ## `bevy_post_process` 0.20.1: auto exposure that stays off
 
 ### What was wrong

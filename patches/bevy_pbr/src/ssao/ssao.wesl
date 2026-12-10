@@ -104,8 +104,16 @@ fn updateSectors(
     samples_per_slice: f32,
     bitmask: u32,
 ) -> u32 {
-    let start_horizon = u32(min_horizon * samples_per_slice);
-    let angle_horizon = u32(ceil((max_horizon - min_horizon) * samples_per_slice));
+    // bevy-render-targets patch (CHALLENGES P14): 32 sectors whatever the
+    // sample count, both ends rounded, so the bitmask is the union of the
+    // bands at a finer grain.
+    let sectors = 32.0;
+    let start_horizon = min(u32(round(min_horizon * sectors)), 31u);
+    let end_horizon = min(u32(round(max_horizon * sectors)), 32u);
+    // No saturating subtraction in WGSL: a band whose rounded end is before
+    // its start marks nothing.
+    let unclamped = select(0u, end_horizon - start_horizon, end_horizon > start_horizon);
+    let angle_horizon = min(unclamped, 32u - start_horizon);
 
     return insertBits(bitmask, 0xFFFFFFFFu, start_horizon, angle_horizon);
 }
@@ -196,7 +204,8 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
         occluded_sample_count += countOneBits(bitmask);
     }
 
-    visibility = 1.0 - f32(occluded_sample_count) / (slice_count * 2.0 * samples_per_slice_side);
+    // bevy-render-targets patch (CHALLENGES P14): the mask is 32 sectors per slice.
+    visibility = 1.0 - f32(occluded_sample_count) / (slice_count * 32.0);
 
     visibility = clamp(visibility, 0.03, 1.0);
 

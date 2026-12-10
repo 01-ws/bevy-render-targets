@@ -247,6 +247,32 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
   same cut is still within about a second.
 - **Upstream:** a Bevy bug report and fix.
 
+#### P14. VBAO lays a dark veil over open surfaces
+
+- **Where:** `bevy_pbr` 0.20.1 (`ssao/ssao.wesl`, `updateSectors` and the
+  visibility sum).
+- **Symptom:** VBAO darkens flat, open surfaces that the ray-traced AO
+  reference leaves almost alone. In the Bar (camera 5) the ceiling came out
+  8% darker and the open floor 18%, against 1.6% and 10% in the reference.
+  VBAO had the worst AO there of the four techniques (dE 1.23 against the
+  reference; CORTAO 0.84).
+- **Cause:** the visibility bitmask has as many sectors as samples per
+  slice, and `updateSectors` floors a band's start and ceils its width. A
+  band thinner than a sector still marks a whole one, so any occluder within
+  the radius darkens the hemisphere a little. It is a bias, not noise, so
+  TAA does not average it out.
+- **Change:** the mask has 32 sectors whatever the sample count, both band
+  ends are rounded to the nearest sector, and visibility divides by
+  `slice_count * 32`. It is still a union, so overlapping occluders are
+  counted once. Measured on the BC-250 (steamos-pi, investigate-vbao-2): Bar
+  dE 1.228 to 1.024, FLIP 0.0747 to 0.0576, ceiling veil 8% to 3.7%;
+  outdoors (camera 0) within the run-to-run floor. Creases stay lighter
+  than the reference (the wall 0.877 against 0.727), as in every
+  screen-space technique here. A fractional-width variant scored the same
+  but counts overlapping bands twice; plain rounding left the weakest
+  creases.
+- **Upstream:** a candidate for Bevy, with the measurement.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size
