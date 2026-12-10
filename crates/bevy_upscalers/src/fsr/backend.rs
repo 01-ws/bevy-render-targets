@@ -55,7 +55,17 @@ struct TextureBuffer {
     buffer: wgpu::Buffer,
     to_buffer: wgpu::BindGroup,
     to_texture: Option<wgpu::BindGroup>,
+    /// The last [`FfxWgpuBackend::frame`] a job used it.
+    used: u64,
 }
+
+/// How many command lists a texture buffer outlives the last job that used it.
+///
+/// A caller's texture has a handle only until its command list is taken back, so its buffer went
+/// with the handle and was made anew in the next frame: the frame generator hands its own optical
+/// flow, scene change and depth textures in every frame. A texture that is no longer used is let
+/// go of after this many.
+const TEXTURE_BUFFER_FRAMES: u64 = 3;
 
 #[derive(Clone)]
 struct TextureBufferPipelines {
@@ -152,6 +162,8 @@ pub(super) struct FfxWgpuBackend {
     command_lists: Vec<Option<wgpu::CommandEncoder>>,
     clears: HashMap<wgpu::TextureFormat, wgpu::ComputePipeline>,
     texture_buffers: Vec<TextureBuffer>,
+    /// Command lists taken back so far.
+    frame: u64,
     output_variants: HashMap<(usize, wgpu::TextureFormat), usize>,
     texture_buffer_pipelines: HashMap<wgpu::TextureFormat, TextureBufferPipelines>,
     /// Compiled for contexts that are gone.
@@ -304,6 +316,7 @@ impl FfxWgpuBackend {
             command_lists: Vec::new(),
             clears: HashMap::new(),
             texture_buffers: Vec::new(),
+            frame: 0,
             output_variants: HashMap::new(),
             texture_buffer_pipelines: HashMap::new(),
             spare: Vec::new(),
@@ -340,15 +353,21 @@ impl FfxWgpuBackend {
         for handle in self.external_handles.drain(..) {
             self.handles.remove(&handle);
         }
-        self.prune_texture_buffers();
+        self.frame += 1;
+        self.prune_texture_buffers(true);
         Some(encoder)
     }
 
-    fn prune_texture_buffers(&mut self) {
+    /// Lets go of the texture buffers of textures that have no handle any more; with `recent`,
+    /// not of those a job used in the last [`TEXTURE_BUFFER_FRAMES`] command lists.
+    fn prune_texture_buffers(&mut self, recent: bool) {
+        let frame = self.frame;
         self.texture_buffers.retain(|backing| {
-            self.handles
-                .values()
-                .any(|handle| handle.object == Object::Texture(backing.texture.clone()))
+            (recent && frame - backing.used < TEXTURE_BUFFER_FRAMES)
+                || self
+                    .handles
+                    .values()
+                    .any(|handle| handle.object == Object::Texture(backing.texture.clone()))
         });
     }
 
@@ -1390,11 +1409,12 @@ impl FfxWgpuBackend {
         {
             return Err(FFX_ERROR_INVALID_ARGUMENT.into());
         }
-        if self
+        if let Some(backing) = self
             .texture_buffers
-            .iter()
-            .any(|backing| &backing.texture == texture)
+            .iter_mut()
+            .find(|backing| &backing.texture == texture)
         {
+            backing.used = self.frame;
             return Ok(());
         }
         let scopes = CreationScopes::push(&self.device);
@@ -1433,6 +1453,7 @@ impl FfxWgpuBackend {
                 .contains(wgpu::TextureUsages::STORAGE_BINDING)
                 .then(|| group(&pipelines.to_texture)),
             buffer,
+            used: self.frame,
         };
         scopes.check()?;
         self.texture_buffers.push(backing);
@@ -1647,7 +1668,8 @@ impl FfxInterface for FfxWgpuBackend {
                 self.handles.remove(&resource.handle_id);
             }
         }
-        self.prune_texture_buffers();
+        // An effect going away: what it used goes now, not a few frames later.
+        self.prune_texture_buffers(false);
         Ok(())
     }
 
@@ -1880,7 +1902,7 @@ impl FfxInterface for FfxWgpuBackend {
         {
             self.handles.remove(&r.handle_id);
         }
-        self.prune_texture_buffers();
+        self.prune_texture_buffers(true);
         Ok(())
     }
 
@@ -2624,5 +2646,56 @@ mod tests {
             naga_workarounds(source.into(), wgpu::Backend::Dx12),
             "if (outside(p, vec2<u32>(16384u))) { textureDimensions(r_b) }"
         );
+    }
+
+    /// The frame generator hands its own integer textures in every frame: their buffers stay,
+    /// instead of being made anew each time, and go a few frames after they are no longer used.
+    #[test]
+    fn texture_buffers_are_kept_while_used() {
+        let Some((_, device, _)) =
+            crate::textures::test_gpu_with(wgpu::Backends::PRIMARY, wgpu::Features::empty())
+        else {
+            return;
+        };
+        let mut backend = FfxWgpuBackend::new(&device);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene change"),
+            size: wgpu::Extent3d {
+                width: 16,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let mut frame = |used: bool| {
+            let encoder = device.create_command_encoder(&Default::default());
+            let list = backend.ffx_get_command_list_wgpu(encoder);
+            if used {
+                backend.ffx_get_resource_wgpu(
+                    &texture,
+                    "scene change",
+                    FFX_RESOURCE_STATE_COMPUTE_READ,
+                );
+                assert!(backend.create_texture_buffer(&texture).is_ok());
+            }
+            backend.ffx_take_command_list_wgpu(list).unwrap();
+            backend
+                .texture_buffers
+                .first()
+                .map(|backing| backing.buffer.clone())
+        };
+        let first = frame(true).expect("kept after its handle went");
+        for _ in 0..10 {
+            assert_eq!(frame(true).as_ref(), Some(&first));
+        }
+        for _ in 1..TEXTURE_BUFFER_FRAMES {
+            assert_eq!(frame(false).as_ref(), Some(&first));
+        }
+        assert!(frame(false).is_none());
     }
 }
