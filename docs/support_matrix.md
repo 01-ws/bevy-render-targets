@@ -11,7 +11,7 @@ are in [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md).
 | Intel Iris Xe (integrated) | DX12, Vulkan | XeSS DP4a, FSR 3.1 and FSR 1, CACAO, CORTAO, HBAO |
 | AMD RX 6850M XT (RDNA 2) | DX12, Vulkan | FSR 4, FSR 3.1, FSR 1, XeSS, CACAO, CORTAO, HBAO |
 | NVIDIA RTX 3050 Ti | Vulkan, DX12 | DLSS Super Resolution and Ray Reconstruction, FSR frame generation, HBAO |
-| NVIDIA RTX 4090 | Vulkan, DX12 | Historical DLSS and AO results |
+| NVIDIA RTX 4090 | Vulkan, DX12 | DLSS (historical), 4K reference captures and image-quality checks |
 | Apple A18 Pro (MacBook Neo, macOS 27.0.1) | Metal | MetalFX, FSR 3.1, FSR 1, CORTAO, HBAO |
 
 ## AO techniques

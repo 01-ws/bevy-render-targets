@@ -9,7 +9,7 @@ technique and vendor SDK itself.
 
 The project does not fork Bevy. It depends on the published `bevy = "0.20.1"`
 crate and adds compute passes, render systems and vendor SDK bridges through
-Bevy's public renderer API. Four small patches in `patches/` fix wgpu and Bevy
+Bevy's public renderer API. Five patched crates in `patches/` fix wgpu and Bevy
 behaviour the demo depends on; the crates build against unpatched Bevy, with
 the costs [CHALLENGES.md](CHALLENGES.md) records. That file lists the faults and
 missing capabilities met in Bevy, wgpu, the vendor SDKs and the validation
@@ -125,8 +125,9 @@ manifest. The names are under [Locking targets out](#locking-targets-out).
 ## Getting started
 
 Everything needed to build and run is in this repository, the Bistro scene
-included (`assets/`, 1.9 GB, CC BY 4.0). The vendor SDKs are not; they are
-optional and every developer fetches them from the vendor.
+included (`assets/`, 1.9 GB, CC BY 4.0). The vendor SDKs are not in the
+repository. On Windows x64 the demo's default build provisions the pinned
+FSR 4 and XeSS runtimes; DLSS is fetched by the `dlss` feature.
 
 1. **Rust**, stable, 1.97.1 or later. On Windows the MSVC toolchain with Visual
    Studio's C++ workload (`cargo xtask dist` also takes the Visual C++ runtime
@@ -213,8 +214,8 @@ off on macOS.
 cargo xtask dist
 ```
 
-This builds the `dist` profile (fat LTO, stripped, every upscaler including
-DLSS) and packages `dist/Bistro`. The package has nothing to run but two
+This builds the `dist` profile (fat LTO, stripped, every upscaler the platform
+can build; DLSS on Windows and Linux) and packages `dist/Bistro`. The package has nothing to run but two
 executables:
 
 | File | What it is |
@@ -254,10 +255,10 @@ they are, and shows the average and 1% low frame rate.
 ## Validation
 
 The current matrix was measured on an RTX 3050 Ti, an Intel Iris Xe and an AMD
-RX 6850M XT on Windows (Vulkan and DX12), and on an Apple A18 Pro (Metal).
-Earlier results came from an RTX 4090 and are marked historical. Per-technology
-results and the reason for every "unavailable" are recorded with the
-measurements.
+RX 6850M XT on Windows (Vulkan and DX12), and on an Apple A18 Pro (Metal). The
+RTX 4090 is the 4K reference machine for image-quality captures; its earlier
+DLSS results are marked historical. Per-technology results and the reason for
+every "unavailable" are recorded with the measurements.
 
 | Backend | Status |
 | --- | --- |

@@ -1,7 +1,8 @@
 # Remaining work
 
 Status: December 2026, Bevy 0.20.1 / wgpu 30. Validation hardware is listed in
-[support_matrix.md](support_matrix.md); the RTX 4090 results are historical.
+[support_matrix.md](support_matrix.md); the RTX 4090 is the 4K reference machine,
+and its earlier DLSS results are historical.
 Each item below cites the document that holds its evidence.
 
 ## Release blockers

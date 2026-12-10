@@ -73,8 +73,8 @@ one.
   surprises:
   - XeSS and FSR 4 exist only on Windows;
   - MetalFX only on Apple;
-  - Solari is not a target on Apple, by the 2026-12-09 decision: about
-    1 FPS on the A18 Pro.
+  - Solari is offered on Apple again, at about 1.6 FPS fullscreen and
+    19-20 FPS at 640x360-720x406. It is classified as a tech demo there.
 
 ## 2. The integration contract
 
@@ -160,7 +160,7 @@ Measured 2026-12-09, Bistro, Solari:
 | RX 6850M XT, Vulkan | 7 FPS without a denoiser, about 16 with one | borderline |
 | RTX 3050 Ti, Vulkan | about 13-15 FPS; Ray Reconstruction runs out of memory at 1920x1200 on its 4 GB | borderline |
 | BC-250, Vulkan | 1.3-3.6 FPS | tech demo |
-| A18 Pro, Metal | 1.6 FPS fullscreen; 19-20 FPS only at 640x360-720x406 with a denoiser | tech demo, not offered (locked with that reason) |
+| A18 Pro, Metal | 1.6 FPS fullscreen; 19-20 FPS at 640x360-720x406 with a denoiser | tech demo, offered at low resolution |
 | Iris Xe | no ray queries | unsupported |
 | any GPU on DX12 | wgpu's DX12 backend lacks arrays of buffers | unsupported |
 
@@ -227,5 +227,5 @@ what Bistro does not:
 | Solari with DLSS Ray Reconstruction runs out of memory on a 4 GB GPU | remaining-work.md | open |
 | An unavailable Solari denoiser still changes the ReSTIR default | `crates/bevy_render_targets/src/denoiser.rs` (`default_restir`) | open |
 | 1% low under motion is about 45% of the mean on the BC-250 | investigation | open |
-| Solari on Apple at about 1 FPS (looks frozen) | section 1 | not a target |
+| Solari on Apple at about 1 FPS fullscreen; 19-20 FPS at low resolution | section 1 | offered again as a tech demo |
 | The project was branded CORTAO (window, variables, folders, root crate) | | fixed |
