@@ -5,8 +5,8 @@ when it starts a game. It gives the game render targets that are validated
 on real hardware and that it can select: ambient occlusion, upscaling and
 frame generation, ray-traced lighting and presentation. It also carries the
 benchmark and visual-fidelity suite that shows they work: first as part of
-this workspace, then as the core of a separate benchmarking project with
-more scenes than Bistro.
+this workspace, then, as planned, as the core of a separate benchmarking
+project with more scenes than Bistro.
 
 This document covers three things: the structure needed to get there, the
 contract a game relies on, and how the suite measures. The principles are in
