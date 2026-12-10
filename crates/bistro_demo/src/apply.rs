@@ -604,15 +604,11 @@ fn check_staged(
         let memory = memory.as_deref()?;
         // The output the set runs at, where the window changes.
         let output = staged.contains(Field::Fullscreen).then(|| {
-            if staged.overlay(&running).fullscreen {
-                monitors.single().ok().map(|monitor| {
-                    u64::from(monitor.physical_width) * u64::from(monitor.physical_height)
-                })
-            } else {
-                display
-                    .windowed_size()
-                    .map(|size| size.x as u64 * size.y as u64)
-            }
+            output_pixels(
+                staged.overlay(&running).fullscreen,
+                monitors.single().ok(),
+                &display,
+            )
         });
         price_staged(
             &staged,
@@ -628,6 +624,24 @@ fn check_staged(
     })();
     if check.refusal != refusal {
         check.refusal = refusal;
+    }
+}
+
+/// The output's pixels once the window is `fullscreen` (the primary
+/// monitor's size) or windowed (its size before it went fullscreen): what
+/// the gate prices a window change at.
+pub(crate) fn output_pixels(
+    fullscreen: bool,
+    monitor: Option<&Monitor>,
+    display: &DisplayState,
+) -> Option<u64> {
+    if fullscreen {
+        monitor
+            .map(|monitor| u64::from(monitor.physical_width) * u64::from(monitor.physical_height))
+    } else {
+        display
+            .windowed_size()
+            .map(|size| size.x as u64 * size.y as u64)
     }
 }
 

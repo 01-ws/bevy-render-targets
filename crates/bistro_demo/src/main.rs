@@ -47,6 +47,7 @@ mod capture;
 mod capture_plan;
 mod cli;
 mod clouds;
+mod dev_api;
 mod display;
 mod loading;
 mod pause;
@@ -166,6 +167,8 @@ fn main() -> AppExit {
         // `BISTRO_PLAN` and `BISTRO_DETERMINISTIC` (capture.rs). Read before
         // the window opens: a plan that does not read exits here.
         .add_plugins(capture::CapturePlugin)
+        // `BISTRO_DEV_API`: drive this one instance from outside (dev_api.rs).
+        .add_plugins(dev_api::DevApiPlugin)
         // The loading screen, and the render readiness it waits for (`loading.rs`).
         .add_plugins(loading::LoadingPlugin)
         .add_plugins(clouds::CloudsPlugin);

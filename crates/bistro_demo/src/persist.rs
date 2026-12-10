@@ -17,11 +17,12 @@
 //! entry the environment sets for this run is not written back either: the
 //! file keeps what it had for it.
 //!
-//! **Plans, benchmarks and the menu fuzz** (`BISTRO_PLAN`, a scripted
-//! benchmark, `--benchmark`, `BISTRO_MENU_FUZZ`, `BISTRO_DETERMINISTIC`) set
-//! what they need themselves: they neither read nor write the file, and
-//! never start in safe mode ([`automation`]). Nothing is written while the
-//! player's benchmark (Esc > Run benchmark) runs either.
+//! **Plans, benchmarks, the menu fuzz and the dev API** (`BISTRO_PLAN`, a
+//! scripted benchmark, `--benchmark`, `BISTRO_MENU_FUZZ`, `BISTRO_DEV_API`,
+//! `BISTRO_DETERMINISTIC`) set what they need themselves: they neither read
+//! nor write the file, and never start in safe mode ([`automation`]).
+//! Nothing is written while the player's benchmark (Esc > Run benchmark)
+//! runs either.
 //!
 //! **Safe mode.** A marker file (`session.running`, beside the settings) is
 //! written as the demo starts and removed on a clean exit (Quit, closing the
@@ -784,6 +785,12 @@ pub(crate) fn automation(var: &dyn Fn(&str) -> Option<String>, benchmark: bool) 
     }
     if var("BISTRO_MENU_FUZZ").is_some() {
         return Some("the menu fuzz runs (BISTRO_MENU_FUZZ)".into());
+    }
+    if !matches!(
+        crate::dev_api::port_from(var(crate::dev_api::ENV).as_deref()),
+        Ok(None)
+    ) {
+        return Some("the dev API runs (BISTRO_DEV_API)".into());
     }
     if flag("BISTRO_DETERMINISTIC") {
         return Some("determinism mode (BISTRO_DETERMINISTIC)".into());
@@ -1634,6 +1641,7 @@ mod tests {
             ("BISTRO_BENCH_SECONDS", "10", false),
             ("BISTRO_BENCH_MOTION", "tour", false),
             ("BISTRO_MENU_FUZZ", "30", false),
+            ("BISTRO_DEV_API", "1", false),
             ("BISTRO_DETERMINISTIC", "1", false),
             ("BISTRO_LABEL_UNUSED", "", true),
         ] {
