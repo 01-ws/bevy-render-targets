@@ -92,6 +92,81 @@ struct Slot {
     generated: Vec<Frame>,
 }
 
+/// A slot handed to the presenting thread, which hands it back once its frames are on their way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SlotId {
+    /// Which set of slots it is of: they are made anew for another size or count, and a slot of an
+    /// old set coming back says nothing about the slot of the same number now.
+    set: u64,
+    index: usize,
+}
+
+/// Where every slot is: free, rendered into, or with the presenting thread.
+///
+/// Each is in exactly one place. What the thread hands back is only taken if it has that slot: a
+/// slot of an older set, or one handed back twice, is ignored, so no slot is ever rendered into
+/// while it is presented.
+#[derive(Debug, Default)]
+struct SlotBook {
+    set: u64,
+    /// By slot: whether the thread has it.
+    presented: Vec<bool>,
+    free: Vec<usize>,
+    /// The slot this frame is rendered into.
+    current: Option<usize>,
+}
+
+impl SlotBook {
+    /// A new set of `count` slots, all free. Whatever comes back of the old set is ignored.
+    fn reset(&mut self, count: usize) {
+        self.set += 1;
+        self.presented = vec![false; count];
+        self.free = (0..count).collect();
+        self.current = None;
+    }
+
+    /// Slots with the thread.
+    fn presented(&self) -> usize {
+        self.presented
+            .iter()
+            .filter(|presented| **presented)
+            .count()
+    }
+
+    /// A slot the thread is done with. `false` if it was not the thread's.
+    fn returned(&mut self, slot: SlotId) -> bool {
+        if slot.set != self.set {
+            return false;
+        }
+        match self.presented.get_mut(slot.index) {
+            Some(presented) if *presented => {
+                *presented = false;
+                self.free.push(slot.index);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Renders into a free slot, unless one is rendered into already. `false` if there is none.
+    fn start(&mut self) -> bool {
+        if self.current.is_none() {
+            self.current = self.free.pop();
+        }
+        self.current.is_some()
+    }
+
+    /// Hands the slot rendered into to the thread.
+    fn hand_over(&mut self) -> Option<SlotId> {
+        let index = self.current.take()?;
+        self.presented[index] = true;
+        Some(SlotId {
+            set: self.set,
+            index,
+        })
+    }
+}
+
 /// A window whose surface was taken over. On its render world entity.
 #[derive(Component)]
 pub(crate) struct WindowPresenter {
@@ -101,9 +176,7 @@ pub(crate) struct WindowPresenter {
     configuration: wgpu::SurfaceConfiguration,
     present_modes: Vec<wgpu::PresentMode>,
     slots: Vec<Slot>,
-    free: Vec<usize>,
-    /// The slot this frame is rendered into.
-    current: Option<usize>,
+    book: SlotBook,
     /// The thread died, no slot comes back any more.
     gone: bool,
     size: UVec2,
@@ -187,8 +260,7 @@ impl WindowPresenter {
             configuration,
             present_modes: capabilities.present_modes,
             slots: Vec::new(),
-            free: Vec::new(),
-            current: None,
+            book: SlotBook::default(),
             gone: false,
             size: UVec2::ZERO,
             since: Instant::now(),
@@ -215,23 +287,15 @@ impl WindowPresenter {
     /// Takes back every slot the thread is done with; waits for one if there is none.
     fn collect_slots(&mut self) {
         let thread = self.thread.get_mut().unwrap_or_else(|e| e.into_inner());
-        self.gone |= !collect(&thread.free, &mut self.free);
-        let slots = self.slots.len();
-        self.free.retain(|slot| *slot < slots);
+        self.gone |= !collect(&thread.free, &mut self.book);
     }
 
     /// Makes slots for frames of `size` with `generated` frames before each.
     fn ensure_slots(&mut self, device: &wgpu::Device, size: UVec2, generated: usize) {
         let slots = slots(generated);
         if self.size != size || self.slots.len() != slots {
-            // The thread may still hold views of the old ones, which keep them alive. Numbers it
-            // hands back for them are waited for here, or a new slot would count as free twice.
-            let mut busy = self.slots.len() - self.free.len() - usize::from(self.current.is_some());
-            while busy > 0
-                && let Ok(_) = self.thread().free.recv_timeout(Duration::from_secs(2))
-            {
-                busy -= 1;
-            }
+            // The thread may still hold views of the old ones, which keep them alive until it is
+            // done with them; what it hands back for them is ignored (`SlotBook`).
             self.size = size;
             self.slots = (0..slots)
                 .map(|_| Slot {
@@ -239,10 +303,12 @@ impl WindowPresenter {
                     generated: Vec::new(),
                 })
                 .collect();
-            self.free = (0..slots).collect();
-            self.current = None;
+            self.book.reset(slots);
         }
         for slot in &mut self.slots {
+            // Frames generated before are not kept for when there are more again: at the output's
+            // size they are tens of megabytes each.
+            slot.generated.truncate(generated);
             while slot.generated.len() < generated {
                 slot.generated
                     .push(Frame::new(device, "framegen_generated", size));
@@ -256,16 +322,14 @@ impl WindowPresenter {
     fn wait_for_copies(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let busy = self
-                .slots
-                .len()
-                .saturating_sub(self.free.len() + usize::from(self.current.is_some()));
-            if busy == 0 || self.gone {
+            if self.book.presented() == 0 || self.gone {
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             match self.thread().free.recv_timeout(left) {
-                Ok(slot) => self.free.push(slot),
+                Ok(slot) => {
+                    self.book.returned(slot);
+                }
                 Err(RecvTimeoutError::Timeout) => return debug!("frames not copied in time"),
                 Err(RecvTimeoutError::Disconnected) => return self.gone = true,
             }
@@ -274,19 +338,19 @@ impl WindowPresenter {
 
     /// The frame being rendered, and the frames there is room to generate before it.
     pub fn current(&self) -> Option<(&Frame, &[Frame])> {
-        let slot = &self.slots[self.current?];
+        let slot = &self.slots[self.book.current?];
         Some((&slot.rendered, &slot.generated))
     }
 
     /// Hands the current frame and the first `generated` generated ones to the thread. `false` if
     /// the thread is gone.
     pub fn present(&mut self, generated: usize) -> bool {
-        let Some(index) = self.current.take() else {
+        let Some(id) = self.book.hand_over() else {
             return !self.gone;
         };
-        let slot = &self.slots[index];
+        let slot = &self.slots[id.index];
         let message = Message::Present {
-            slot: index,
+            slot: id,
             generated: slot.generated[..generated]
                 .iter()
                 .map(|frame| frame.srgb.clone())
@@ -297,19 +361,27 @@ impl WindowPresenter {
     }
 }
 
-/// Moves what comes back to `free`; waits for something if that leaves nothing. `false` if nothing
-/// ever comes back again.
-fn collect(returned: &Receiver<usize>, free: &mut Vec<usize>) -> bool {
-    free.extend(returned.try_iter());
-    if !free.is_empty() {
-        return true;
+/// Takes back what comes back; waits for a free slot if that leaves none. `false` if nothing ever
+/// comes back again.
+fn collect(returned: &Receiver<SlotId>, book: &mut SlotBook) -> bool {
+    for slot in returned.try_iter() {
+        book.returned(slot);
     }
     // This is what keeps the renderer from running ahead of the screen. Longer than a present takes,
     // even in a window nobody looks at, and the frame is dropped.
-    match returned.recv_timeout(Duration::from_secs(1)) {
-        Ok(slot) => free.push(slot),
-        Err(RecvTimeoutError::Timeout) => debug!("no free frame"),
-        Err(RecvTimeoutError::Disconnected) => return false,
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while book.free.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match returned.recv_timeout(left) {
+            Ok(slot) => {
+                book.returned(slot);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                debug!("no free frame");
+                break;
+            }
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
     }
     true
 }
@@ -452,10 +524,17 @@ fn take_over(world: &mut World, entity: Entity) {
     window.swap_chain_texture_view = None;
     window.swap_chain_texture = None;
     drop_window_views(world);
-    let _ = world
-        .resource::<RenderDevice>()
-        .wgpu_device()
-        .poll(wgpu::PollType::wait_indefinitely());
+    let device = world.resource::<RenderDevice>().wgpu_device();
+    if !crate::gpu_wait::wait_for_gpu(device, "taking the window's surface over") {
+        // Bevy's swapchain stays where the GPU may still use it, and Bevy goes on presenting.
+        error!("frame generation is off: the GPU did not let go of the window");
+        let mut entity_mut = world.entity_mut(entity);
+        entity_mut.insert((handle, window, TakeoverFailed));
+        if let Some(surface) = surface {
+            entity_mut.insert(surface);
+        }
+        return;
+    }
     drop(surface);
     world.entity_mut(entity).insert((
         window,
@@ -580,9 +659,9 @@ pub(crate) fn acquire_frames(
             .unwrap_or(0);
         let size = UVec2::new(window.physical_width, window.physical_height);
         presenter.ensure_slots(device.wgpu_device(), size, generated);
-        if presenter.current.is_none() {
+        if presenter.book.current.is_none() {
             presenter.collect_slots();
-            presenter.current = presenter.free.pop();
+            presenter.book.start();
         }
         let view = presenter.current().map(|(frame, _)| frame.srgb.clone());
         window.swap_chain_texture_view = view.map(Into::into);
@@ -663,21 +742,70 @@ mod tests {
     #[test]
     fn a_dead_thread_is_noticed() {
         let (release, returned) = std::sync::mpsc::channel();
-        let mut free = Vec::new();
-        release.send(1).unwrap();
-        assert!(collect(&returned, &mut free));
-        assert_eq!(free, [1]);
+        let mut book = SlotBook::default();
+        book.reset(2);
+        // Both rendered and handed over.
+        let mut given = Vec::new();
+        while book.start() {
+            given.push(book.hand_over().unwrap());
+        }
+        assert_eq!(given.len(), 2);
+        release.send(given[1]).unwrap();
+        assert!(collect(&returned, &mut book));
+        assert_eq!(book.free, [1]);
         // Slow is not dead.
-        free.clear();
-        assert!(collect(&returned, &mut free));
-        assert!(free.is_empty());
+        assert!(book.start());
+        book.hand_over();
+        assert!(collect(&returned, &mut book));
+        assert!(book.free.is_empty());
         // What it was done with before it died is as good as ever.
-        release.send(0).unwrap();
+        release.send(given[0]).unwrap();
         drop(release);
-        assert!(collect(&returned, &mut free));
-        assert_eq!(free, [0]);
-        free.clear();
-        assert!(!collect(&returned, &mut free));
+        assert!(collect(&returned, &mut book));
+        assert_eq!(book.free, [0]);
+        assert!(book.start());
+        assert!(!collect(&returned, &mut book));
+    }
+
+    /// The thread may hand back slots of a set that was replaced after a wait for them gave up,
+    /// or one twice: none of it may make a slot free that is rendered into or presented.
+    #[test]
+    fn late_slots_are_not_free_twice() {
+        let mut book = SlotBook::default();
+        book.reset(2);
+        assert!(book.start());
+        let old_a = book.hand_over().unwrap();
+        assert!(book.start());
+        let old_b = book.hand_over().unwrap();
+        assert_eq!(book.presented(), 2);
+        // A new size: a new set, while the thread still has both old slots.
+        book.reset(2);
+        assert_eq!(book.presented(), 0);
+        assert!(book.start());
+        let new = book.hand_over().unwrap();
+        assert_eq!(new.index, old_a.index);
+        // The old slots come back late: they are no slots of this set.
+        assert!(!book.returned(old_a));
+        assert!(!book.returned(old_b));
+        assert_eq!(book.free.len(), 1);
+        assert_eq!(book.presented(), 1);
+        // Rendering goes on into the free slots only, never into the one being presented.
+        assert!(book.start());
+        assert_ne!(book.current, Some(new.index));
+        // Back once, and only once.
+        assert!(book.returned(new));
+        assert!(!book.returned(new));
+        assert_eq!(book.free.len() + usize::from(book.current.is_some()), 2);
+        assert_eq!(book.presented(), 0);
+        // Nothing ever counts more slots than there are.
+        let mut book = SlotBook::default();
+        book.reset(2);
+        for _ in 0..10 {
+            assert!(!book.returned(SlotId { set: 1, index: 0 }));
+            assert!(!book.returned(SlotId { set: 0, index: 1 }));
+            assert!(!book.returned(SlotId { set: 1, index: 7 }));
+        }
+        assert_eq!(book.free.len(), 2);
     }
 
     #[test]
