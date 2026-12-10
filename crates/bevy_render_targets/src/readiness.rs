@@ -61,6 +61,8 @@ use bevy::render::{
     Render, RenderApp, RenderSystems,
 };
 
+mod alloc_report;
+
 /// The root assets and their dependencies are loaded.
 pub const ASSETS: &str = "assets";
 /// Everything extracted to the render world has its GPU version.
@@ -107,12 +109,24 @@ impl Plugin for RenderReadinessPlugin {
         if app.get_sub_app(RenderApp).is_some() {
             readiness.require(UPLOADS, "Textures and meshes on the GPU");
             readiness.require(PIPELINES, "Shaders compiled");
-            let shared = RenderSide::default();
+            let alloc_report = alloc_report::enabled();
+            let shared = RenderSide(Arc::new(RenderStatus {
+                alloc_report,
+                ..default()
+            }));
             app.insert_resource(shared.clone());
             let render_app = app.sub_app_mut(RenderApp);
             render_app
                 .insert_resource(shared)
                 .add_systems(Render, note_pipelines.in_set(RenderSystems::Cleanup));
+            if alloc_report {
+                render_app.add_systems(
+                    Render,
+                    alloc_report::report_allocations
+                        .in_set(RenderSystems::Cleanup)
+                        .after(note_pipelines),
+                );
+            }
         }
         app.insert_resource(readiness);
     }
@@ -544,6 +558,12 @@ struct RenderStatus {
     pipelines_waiting: AtomicUsize,
     pipelines_failed: AtomicUsize,
     uploads: Mutex<Vec<UploadSlot>>,
+    /// `BEVY_RENDER_TARGETS_ALLOC_REPORT` is set: see [`alloc_report`].
+    alloc_report: bool,
+    /// Allocator reports asked for by the main world so far, and the
+    /// settings of the last one.
+    alloc_requests: AtomicU64,
+    alloc_settings: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -724,6 +744,9 @@ fn log_pipeline_count(
         if watch.features.get(&entity) != Some(features) {
             watch.features.insert(entity, features.clone());
             watch.changed = true;
+            // Settings seen before compile nothing: wait the frames anyway,
+            // for the views' textures to be replaced.
+            watch.held = 0;
         }
     }
     if !readiness.finished() {
@@ -734,6 +757,9 @@ fn log_pipeline_count(
     let waiting = status.pipelines_waiting.load(Ordering::Relaxed);
     if let Some(report) = watch.observe(total, waiting) {
         debug!("{report}");
+        if status.alloc_report {
+            alloc_report::request(status, alloc_report::settings_key(watch.features.iter()));
+        }
     }
 }
 
