@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_ulonglong, c_void};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ash::vk;
 
@@ -83,6 +84,10 @@ unsafe fn capabilities(out: *mut *mut Parameter) -> NgxResult {
             (params::OPTIMAL_SETTINGS_CALLBACK, Value::Pointer(callback)),
             (params::RR_AVAILABLE, Value::I32(1)),
             (
+                params::GET_STATS_CALLBACK,
+                Value::Pointer(stats as *const () as usize),
+            ),
+            (
                 params::RR_OPTIMAL_SETTINGS_CALLBACK,
                 Value::Pointer(callback),
             ),
@@ -109,21 +114,69 @@ unsafe extern "C" fn optimal_settings(parameters: *mut Parameter) -> NgxResult {
     SUCCESS
 }
 
+/// What a feature holds of video memory, as far as the stand-in counts.
+const FEATURE_BYTES: u64 = 1 << 20;
+
+/// Video memory of live features, and of released ones NGX keeps cached: released without
+/// `FreeMemOnReleaseFeature`.
+static VIDEO_MEMORY: AtomicU64 = AtomicU64::new(0);
+
+/// Features released without `FreeMemOnReleaseFeature`, whose memory NGX keeps.
+pub(super) static CACHED_RELEASES: AtomicU64 = AtomicU64::new(0);
+
+/// `NGX_DLSS_GET_STATS`'s callback.
+unsafe extern "C" fn stats(parameters: *mut Parameter) -> NgxResult {
+    let bytes = VIDEO_MEMORY.load(Ordering::Relaxed);
+    // SAFETY: called with the capabilities.
+    unsafe {
+        set(
+            parameters,
+            params::SIZE_IN_BYTES.as_ptr(),
+            Value::U64(bytes),
+        )
+    };
+    SUCCESS
+}
+
 unsafe fn destroy(parameters: *mut Parameter) -> NgxResult {
     // SAFETY: made by `allocate`, and destroyed once.
     drop(unsafe { Box::from_raw(parameters.cast::<Values>()) });
     SUCCESS
 }
 
-unsafe fn create(feature: c_int, handle: *mut *mut Handle) -> NgxResult {
+/// What a handle points to.
+struct Feature {
+    feature: c_int,
+    /// Live until after the feature is released.
+    parameters: *mut Parameter,
+}
+
+unsafe fn create(
+    feature: c_int,
+    parameters: *mut Parameter,
+    handle: *mut *mut Handle,
+) -> NgxResult {
+    VIDEO_MEMORY.fetch_add(FEATURE_BYTES, Ordering::Relaxed);
     // SAFETY: the caller passes somewhere to write to.
-    unsafe { *handle = Box::into_raw(Box::new(feature)).cast() };
+    unsafe {
+        *handle = Box::into_raw(Box::new(Feature {
+            feature,
+            parameters,
+        }))
+        .cast()
+    };
     SUCCESS
 }
 
 unsafe fn release(handle: *mut Handle) -> NgxResult {
-    // SAFETY: made by `create`, and released once.
-    drop(unsafe { Box::from_raw(handle.cast::<c_int>()) });
+    // SAFETY: made by `create`, and released once, before its parameters are destroyed.
+    let feature = unsafe { Box::from_raw(handle.cast::<Feature>()) };
+    let frees = unsafe { get(feature.parameters, params::FREE_MEM_ON_RELEASE) };
+    if frees == Some(Value::I32(1)) {
+        VIDEO_MEMORY.fetch_sub(FEATURE_BYTES, Ordering::Relaxed);
+    } else {
+        CACHED_RELEASES.fetch_add(1, Ordering::Relaxed);
+    }
     SUCCESS
 }
 
@@ -133,7 +186,7 @@ unsafe fn note(
     parameters: *mut Parameter,
 ) -> (&'static CStr, &'static CStr) {
     // SAFETY: made by `create` and `allocate`.
-    let feature = unsafe { *handle.cast::<c_int>() };
+    let feature = unsafe { (*handle.cast::<Feature>()).feature };
     let values = unsafe { values(parameters) }.clone();
     EVALUATIONS.lock().unwrap().push((feature, values));
     if feature == FEATURE_FRAME_GENERATION {
@@ -185,6 +238,7 @@ macro_rules! getter {
 
 getter!(NVSDK_NGX_Parameter_GetI, c_int, Value::I32(v) => v);
 getter!(NVSDK_NGX_Parameter_GetUI, c_uint, Value::U32(v) => v);
+getter!(NVSDK_NGX_Parameter_GetULL, c_ulonglong, Value::U64(v) => v);
 getter!(NVSDK_NGX_Parameter_GetVoidPointer, *mut c_void, Value::Pointer(v) => v as *mut c_void);
 
 #[unsafe(no_mangle)]
@@ -266,11 +320,11 @@ unsafe extern "C" fn NVSDK_NGX_VULKAN_CreateFeature1(
     device: vk::Device,
     commands: vk::CommandBuffer,
     feature: c_int,
-    _parameters: *mut Parameter,
+    parameters: *mut Parameter,
     handle: *mut *mut Handle,
 ) -> NgxResult {
     assert!(device != vk::Device::null() && commands != vk::CommandBuffer::null());
-    unsafe { create(feature, handle) }
+    unsafe { create(feature, parameters, handle) }
 }
 
 #[unsafe(no_mangle)]
@@ -446,11 +500,11 @@ mod dx12 {
     unsafe extern "C" fn NVSDK_NGX_D3D12_CreateFeature(
         commands: *mut c_void,
         feature: c_int,
-        _parameters: *mut Parameter,
+        parameters: *mut Parameter,
         handle: *mut *mut Handle,
     ) -> NgxResult {
         assert!(!commands.is_null());
-        unsafe { create(feature, handle) }
+        unsafe { create(feature, parameters, handle) }
     }
 
     #[unsafe(no_mangle)]
@@ -859,5 +913,27 @@ mod tests {
             }
             assert_eq!(Arc::strong_count(&gpu.ngx), 1);
         });
+    }
+
+    /// NGX keeps the memory of a released feature for the next one unless told otherwise, which
+    /// added up to gigabytes while settings were browsed.
+    #[test]
+    fn released_features_give_their_memory_back() {
+        use std::sync::atomic::Ordering;
+        on_every_api(|gpu| {
+            assert!(gpu.ngx.frees_memory_on_release());
+            for quality in UpscalingQuality::ALL {
+                for ray_reconstruction in [false, true] {
+                    let upscaler =
+                        DlssUpscaler::new(&gpu.ngx, quality, [256, 128], ray_reconstruction);
+                    assert!(upscaler.is_ok());
+                    // The stand-in counts a megabyte a feature.
+                    assert!(gpu.ngx.video_memory().is_some_and(|bytes| bytes >= 1 << 20));
+                }
+            }
+            drop(DlssFrameGenerator::new(&gpu.ngx, [128, 64], [128, 64]));
+        });
+        // Tests run side by side: any feature of any of them released without the hint counts.
+        assert_eq!(super::CACHED_RELEASES.load(Ordering::Relaxed), 0);
     }
 }

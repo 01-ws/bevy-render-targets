@@ -125,6 +125,9 @@ const _: () = {
 /// `PFN_NVSDK_NGX_DLSS_GetOptimalSettingsCallback`.
 pub(super) type OptimalSettingsCallback = unsafe extern "C" fn(*mut Parameter) -> NgxResult;
 
+/// `PFN_NVSDK_NGX_DLSS_GetStatsCallback`.
+pub(super) type GetStatsCallback = unsafe extern "C" fn(*mut Parameter) -> NgxResult;
+
 unsafe extern "C" {
     pub(super) fn NVSDK_NGX_Parameter_SetULL(
         parameters: *mut Parameter,
@@ -160,6 +163,11 @@ unsafe extern "C" {
         parameters: *mut Parameter,
         name: *const c_char,
         value: *mut c_uint,
+    ) -> NgxResult;
+    pub(super) fn NVSDK_NGX_Parameter_GetULL(
+        parameters: *mut Parameter,
+        name: *const c_char,
+        value: *mut c_ulonglong,
     ) -> NgxResult;
     pub(super) fn NVSDK_NGX_Parameter_GetVoidPointer(
         parameters: *mut Parameter,

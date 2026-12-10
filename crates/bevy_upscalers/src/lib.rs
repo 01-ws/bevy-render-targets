@@ -27,6 +27,7 @@ pub mod frame_generation;
 mod fsr1;
 #[cfg(all(windows, feature = "fsr4"))]
 mod fsr4;
+mod gpu_wait;
 mod inputs;
 mod main_pass;
 #[cfg(target_vendor = "apple")]
