@@ -390,6 +390,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | W19 | Apple GPUs have no timestamp queries inside passes. | None. No per-pass GPU timings on Metal. | Open | `docs/remaining-work.md` |
 | W20 | The same GPU has different names on DX12 and Vulkan, and the driver version sits in a different `AdapterInfo` field. AMD's Vulkan driver reports its trademark sign as "T". | The launcher merges GPUs by PCI id and reads the version per API. The demo cleans the name. | Worked around | `crates/bevy_render_launcher/src/lib.rs`; `crates/bistro_demo/src/main.rs` |
 | W21 | wgpu has no D3D11 backend. WebGL2 has no compute shaders. | None. | Open | `README.md` |
+| W22 | wgpu has no safe API for a device's memory: `AdapterInfo` has no size, and nothing reports the driver's budget or the process's use. `MemoryBudgetThresholds` (wgpu 25 and later) only makes an allocation past a share of the budget fail with `OutOfMemory`, which Bevy's default `RenderErrorHandler` turns into a quit. Nothing lets an application refuse a feature before it allocates. On DX12 the budget is on the adapter: a D3D12 device is no `IDXGIDevice`. | `gpu_memory::query` reads `VK_EXT_memory_budget`, `IDXGIAdapter3::QueryVideoMemoryInfo` and Metal's working set through `as_hal`, twice a second; the memory gate refuses a heavy feature that would not fit (`docs/gpu-memory.md`). | Worked around | `crates/bevy_render_targets/src/gpu_memory/query.rs` |
 
 ### 4. `bevy_solari` 0.20.1
 

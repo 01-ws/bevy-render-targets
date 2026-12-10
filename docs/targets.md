@@ -104,6 +104,10 @@ clouds are one material on one mesh, so they need no render-graph code.
   Only a platform's real limits are fixed in code (macOS has Metal only).
 - A selector lists what can run on the machine it is on and what the
   application has not locked (`RenderTargetPolicy`), as game settings do.
+- A heavy feature that does not fit in the GPU's free memory is not offered,
+  or refused with a reason, never switched on to fail (`GpuMemoryGate`,
+  [`gpu-memory.md`](gpu-memory.md)). Solari is not offered on a discrete GPU
+  with less than 5 GiB: a measured limit, not a guess from its name.
 - Validate each target on the Bistro scene at the same camera and exposure.
 - Record the target's licence and required runtime files in
   [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) and

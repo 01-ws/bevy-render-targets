@@ -1,0 +1,220 @@
+# GPU memory: the budget and the gate
+
+A settings change must never crash the application or the player's GPU. A
+feature that does not fit in the GPU's free memory is not offered, or is
+refused with a reason, the way a policy lock or a GPU that lacks a feature is
+reported.
+
+What happened before the gate (December 2026):
+
+- RTX 3050 Ti laptop, 4 GB, Vulkan, 1920x1200: switching Solari on from the
+  menu quit with `OutOfMemory` and an invalid `solari_lighting_bind_group`
+  (asus menu fuzz, group h).
+- The same GPU, capture plan: XeSS context creation failed with
+  `XESS_RESULT_ERROR_UNKNOWN` (-1000) with 213 MiB free; it had worked with
+  601 MiB free (asus triage, `oom-2/xess-slope`).
+- The same GPU, menu fuzz on the Upscaler and Upscaler quality rows: +750 MiB
+  over 23 presses, up to the 3.7 GB ceiling.
+- RTX 4090: a player browsing the settings hung the GPU.
+
+Code: `crates/bevy_render_targets/src/gpu_memory/` (`mod.rs` the systems and
+resources, `query.rs` the graphics API queries, `costs.rs` the table, `gate.rs`
+the decision). Based on asus-opencode's oom-2 patch.
+
+## The budget
+
+The render world reads the device's local memory twice a second and the main
+world gets it as `GpuMemoryBudget { used, budget, available, source }`:
+
+| Backend | Query | Total memory (read once) |
+| --- | --- | --- |
+| Vulkan | `VK_EXT_memory_budget` chained to `vkGetPhysicalDeviceMemoryProperties2`, the largest device-local heap | that heap's size |
+| DirectX 12 | `IDXGIAdapter3::QueryVideoMemoryInfo`, local segment group, on the adapter | `DXGI_ADAPTER_DESC1::DedicatedVideoMemory` |
+| Metal | `MTLDevice.currentAllocatedSize` against `recommendedMaxWorkingSetSize` | `recommendedMaxWorkingSetSize` (shared memory) |
+| GL, WebGPU, Vulkan without the extension (RADV) | none | none (Vulkan: the heap size) |
+
+`budget` is what the driver lets this process use: the total, less what the
+system and other processes hold. It moves. Where no budget is reported, there
+is no `GpuMemoryBudget` resource and the gate does nothing (one log line
+says so). wgpu has no safe API for any of this (CHALLENGES W22): the queries
+go through `as_hal`.
+
+Logs: one `info` line with the first reading
+(`GPU memory (VK_EXT_memory_budget): 0.6 GB used of a 3.7 GB budget, 3.1 GB
+available`), then a `debug` line whenever the use or the budget moves by more
+than 64 MiB (`RUST_LOG=bevy_render_targets=debug`).
+
+## What features cost
+
+One table, `costs.rs`, each feature a fixed part plus bytes per output pixel
+(the window) and per render pixel (`output / ratio²`, the quality's ratio:
+Native AA 1, Quality 1.5, Balanced 1.7, Performance 2, Ultra Performance 3).
+The figures are on the high side on purpose: refusing a little early costs
+less than an `OutOfMemory`.
+
+| Feature | Fixed | Per output pixel | Per render pixel | Where the figure comes from |
+| --- | --- | --- | --- | --- |
+| Rasterised view | 0 | 0 | 64 B | HDR colour twice, depth, prepasses, bloom, AO, transmission copy; only its change with the render size counts |
+| Solari | 256 MiB + 384 MiB once | 0 | 200 B | Measured: working set 1.5-2 GB at 4K, plus a few hundred MB for the scene's BLAS and mesh slabs. Modelled: 1.8 GiB at native 4K, 2.2 GiB with the scene |
+| SVGF | 0 | 0 | 48 B | Six `Rgba16Float` textures at the render size |
+| DLSS Ray Reconstruction | 96 MiB | 96 B | 20 B | Measured on the RTX 3050 Ti at 1920x1200: NGX ~160 MiB plus 20 B/px of guides (oom-2); grows with the output ("hundreds of MB at 4K") |
+| MetalFX denoiser | 64 MiB | 64 B | 20 B | Ray Reconstruction's guides and a scaler of the same kind |
+| DLSS | 64 MiB | 40 B | 12 B | NGX feature, hundreds of MB at 4K; 12 B/render px of upscaler inputs for every temporal upscaler |
+| XeSS | 96 MiB | 120 B | 12 B | Measured at 1920x1200 on the RTX 3050 Ti: failed with 213 MiB free, ran with 601 MiB; the model asks 360 MiB there |
+| FSR 3.1 | 32 MiB | 32 B | 12 B | Its history, luma, lock and accumulation textures |
+| FSR 4 | 128 MiB | 48 B | 12 B | FSR 3.1's textures plus the network's weights and buffers |
+| MetalFX | 16 MiB | 24 B | 12 B | Apple's temporal scaler |
+| FSR 1 | 0 | 8 B | 0 | One `Rgba16Float` output |
+| DLSS Frame Generation | 128 MiB | 96 B | 0 | NGX optical flow and interpolation, three presenter frames |
+| FSR 3.1 Frame Generation | 32 MiB | 64 B | 0 | Optical flow, the interpolated frame, presenter frames |
+
+What switching a feature on from the demo's default (TAA at full resolution)
+asks for, at the Quality preset, with the rasterised view's shrink credited
+(`cargo test -p bevy_render_targets cost_table -- --nocapture` prints it):
+
+| Setup | 3840x2160 | 1920x1200 |
+| --- | --- | --- |
+| Solari (with its scene) | 2222 MiB | 1079 MiB |
+| Solari + SVGF | 2601 MiB | 1184 MiB |
+| Solari + DLSS RR | 1987 MiB | 1083 MiB |
+| DLSS | 141 MiB | 85 MiB |
+| DLSS + Frame Generation | 1028 MiB | 424 MiB |
+| XeSS | 806 MiB | 293 MiB |
+| FSR 3.1 | 46 MiB | 35 MiB |
+| FSR 3.1 + Frame Generation | 584 MiB | 208 MiB |
+| FSR 4 | 268 MiB | 167 MiB |
+| MetalFX | -33 MiB | 2 MiB |
+
+## The gate
+
+Every frame, before the capability systems (`gpu_memory::decide`), for each
+camera:
+
+1. **What runs**: what its `RenderFeatures` run with the capabilities as they
+   are (the same rules as `sync_upscaler`, `effective_upscaler` and Solari's
+   `sync_lighting`). **What it asks for**: the same with everything that could
+   run apart from memory.
+2. **The walk**: from what runs to what is asked for, one part at a time:
+   Solari, its denoiser, the upscaler, the quality, frame generation. A part
+   that switches something on needs `cost(after) - cost(before)`: what it
+   replaces is credited (DLSS to XeSS needs their difference; Ray
+   Reconstruction takes the upscaler's place). It is taken if
+   `need + margin <= available - reserved`, otherwise refused. Switching
+   something off is always taken. Two requests at once (start-up) share the
+   room: the second sees what the first took.
+3. **The menu**: every other choice a menu could make from there (each
+   upscaler, Solari, each denoiser, each quality, frame generation) is priced
+   the same way. One that does not fit is not offered.
+4. What runs is never refused: its memory is spent.
+
+- **Margin**: `max(256 MiB, 10% of the budget)`, 380 MiB on a 3.7 GB budget.
+- **Reserved**: what was switched on in the last 8 s, on top of the driver's
+  figures, which show an SDK's context or Solari's scene a few frames to
+  seconds later.
+- **Hysteresis**: a refused change needs 64 MiB more room before it is
+  offered again, so that a figure that wobbles does not flip it.
+
+A refused target is locked like a `RenderTargetPolicy` lock, but only where
+nothing else stands in its way (a GPU that cannot run it keeps its own
+reason): the capabilities drop it, `UpscalerReasons`, `LightingReasons` and
+`SolariDenoiserReasons` carry the reason, a camera that asks for it runs
+without it (no stand-in), a menu does not list it. The reason reads
+`needs about 1.6 GB of GPU memory; 0.4 GB free`, free meaning beyond the
+margin. A quality cannot be locked: a refused quality holds the camera at the
+quality it runs at (`GpuMemoryGate::held_quality`, read by `sync_upscaler`),
+and `GpuMemoryGate::quality_reason` tells a menu not to offer it. When memory
+frees up the lock goes and the change is taken.
+
+Logs, once per change of state:
+
+- `WARN GPU memory: XeSS refused: needs about 0.3 GB of GPU memory; 0.1 GB free`
+  (a camera asks for it),
+- `INFO GPU memory: Solari not offered: needs about 1.1 GB of GPU memory; 0.3 GB free`
+  (a menu could choose it),
+- `INFO GPU memory: XeSS fits again (0.6 GB free)`.
+
+### Solari on small GPUs
+
+On a discrete GPU with less than 5 GiB of local memory Solari is not offered
+at all, whatever is free at the moment: `Solari: not available. needs a GPU
+with at least 5.0 GB of memory; this one has 4.0 GB`. The line: Solari's
+working set (about 1 GB at 1920x1200, 1.8 GB at 4K) and its scene's
+acceleration structures (a few hundred MB) next to the rasterised scene (the
+Bistro: about 2.4 GB on the RTX 3050 Ti, 2.7-3.0 GB of the 4 GB in use once
+loaded), with the driver's own share, is about 4 GB at the least. A 4 GB GPU
+cannot hold it; a 6 GB GPU can at moderate sizes, and the budget gate decides
+there. Shared-memory devices (Apple silicon, integrated GPUs) are left to the
+budget. `GpuMemoryGateSettings::solari_min_local_memory` changes the line.
+
+### Settings
+
+`GpuMemoryGateSettings` (insert it before `RenderExtrasPlugin`): `enabled`,
+`margin_min`, `margin_fraction`, `solari_min_local_memory`, `settle`,
+`hysteresis`. `BEVY_RENDER_TARGETS_MEMORY_GATE=off` turns the gate and the
+Solari rule off, to reproduce a failure.
+
+## In the demo
+
+- The Graphics menu starts with a line: `GPU memory: 3.1 of 3.7 GB used`,
+  then one line per refused or not offered change with its reason (orange
+  while there is one). It is not shown where the backend reports no budget.
+- The rows list only what fits. The line under Anti-aliasing or Lighting says
+  why a setting asked for at start-up (`BISTRO_UPSCALER`,
+  `BISTRO_LIGHTING`, ...) does not run.
+- `U` and `L` skip what is locked; `Y` skips a quality that does not fit.
+- A capture plan sets a refused setting anyway and warns (`plan: quality
+  Native AA: needs about ...; set anyway, the line records what runs`); a
+  strict plan stops there. Every line carries `gpu_memory_mib` (`used`,
+  `budget`, `available`, `source`) and, while something is refused,
+  `gpu_memory_refused` (change to reason). An upscaler or lighting that does
+  not fit is reported as unavailable with its reason, as any other.
+
+## Limits
+
+- The estimates are estimates. A feature that allocates more than its line
+  says can still run the device out of memory; the margin is there for that,
+  and the figures should be corrected from measurements (`gpu_memory_mib` in
+  plan lines).
+- The start-up check sees the memory as it is when the renderer is up,
+  before the scene has loaded. A feature asked for at start-up that fits then
+  but not beside the scene is not foreseen; once it runs it is never taken
+  away. The Solari rule covers the case that matters most.
+- With several cameras a lock is global: a target one camera runs is not
+  locked for the others.
+- The Metal query is not compiled on the Windows build machine; it is checked
+  on a Mac.
+- wgpu's own `MemoryBudgetThresholds` (wgpu 25 and later) makes allocations
+  past a share of the budget fail with `OutOfMemory`, which Bevy's default
+  `RenderErrorHandler` turns into a quit: a cleaner failure, not a refusal.
+  It is not set here.
+
+## Validating on the 4 GB RTX 3050 Ti laptop
+
+Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
+1920x1200 borderless as the asus fuzz did, with
+`RUST_LOG=info,bevy_render_targets=debug`.
+
+1. At start-up the log has `GPU memory: 3.9 GB of local memory` (about 4),
+   `GPU memory: Solari is not offered: needs a GPU with at least 5.0 GB of
+   memory; this one has 3.9 GB` and `GPU memory (VK_EXT_memory_budget): ...`.
+2. Graphics menu: the first line reads `GPU memory: 2.x of 3.x GB used`. The
+   Lighting row is not shown (Raster is all there is); with
+   `BISTRO_LIGHTING=solari` the line under Lighting reads `Solari: not
+   available. needs a GPU with at least 5.0 GB ...`, and the demo runs
+   rasterised.
+3. `BISTRO_MENU_FUZZ=30,1,Lighting|Denoiser|Restir` (group h, which quit
+   before): no `OutOfMemory`, no invalid bind group, the run ends normally.
+4. Step the Anti-aliasing row through every upscaler and the quality row
+   through every quality (or `BISTRO_MENU_FUZZ=30,1,Upscaler|UpscalerQuality`,
+   group a, 90 s). As memory fills, expect `INFO GPU memory: XeSS not
+   offered: ...` and the like, the rows lose those entries, the menu line
+   lists them in orange; no `XESS_RESULT_ERROR_UNKNOWN`, no `OutOfMemory`.
+   When memory frees, `... fits again`.
+5. `BISTRO_UPSCALER=xess` at start-up with the scene loaded and others
+   tight: the line under Anti-aliasing says `XeSS: not available. needs about ...` or
+   XeSS runs; never -1000.
+6. A capture plan over the raster matrix (the `oom-2` slope plan): lines for
+   refused cells carry `upscaler_unavailable` (or the plan's warning) with the
+   memory reason and `gpu_memory_refused`; the run completes.
+7. `BEVY_RENDER_TARGETS_MEMORY_GATE=off` reproduces the old behaviour, to
+   compare.

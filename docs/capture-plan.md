@@ -198,7 +198,12 @@ capture with care), `lighting_unavailable`, `ao_running` or
 `ao_unavailable`, `auto_exposure`, `time_hours`, `day_cycle`,
 `clouds_frozen`, `screenshot` (absolute path, or `null` if it was not
 written within 10 s) and `luma_mean` (the screenshot's mean luma, 8-bit
-levels).
+levels), `gpu_memory_mib` (`used`, `budget`, `available`, `source`, where the
+graphics API reports a budget) and, while the GPU memory gate refuses
+something, `gpu_memory_refused` (each refused change and its reason;
+[gpu-memory.md](gpu-memory.md)). A setting that does not fit in GPU memory is
+set anyway and reported unavailable with its reason, as one the GPU cannot
+run; a strict plan stops on it.
 
 Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
 
