@@ -19,6 +19,9 @@ warmup_seconds = 15
 [defaults]
 settle_frames = 180
 settle_seconds = 3.0
+# Every matrix step cuts the camera: wait for the picture to be still too.
+settle_until_stable = true
+settle_max_seconds = 30
 capture_frames = 120
 
 [[step]]

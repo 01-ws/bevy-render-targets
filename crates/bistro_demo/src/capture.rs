@@ -23,8 +23,8 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::{
@@ -32,7 +32,10 @@ use bevy::{
     diagnostic::DiagnosticsStore,
     ecs::system::SystemParam,
     prelude::*,
-    render::renderer::RenderAdapterInfo,
+    render::{
+        renderer::RenderAdapterInfo,
+        view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
+    },
     window::{
         Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection,
         WindowMode,
@@ -192,9 +195,8 @@ pub(crate) struct PlanRun {
     started_unix_ms: u128,
     /// How the window was asked to show, for the lines.
     window_mode: String,
-    /// The last settle: frames and seconds waited, and whether the street's
-    /// reflections were finished.
-    settled: Option<(u32, f32, bool)>,
+    /// The last settle: what was waited for, and whether it converged.
+    settled: Option<Settled>,
     /// How long a screenshot may take to be written.
     screenshot_timeout: Duration,
 }
@@ -240,6 +242,7 @@ enum RunPhase {
         settle: Settle,
         frames: u32,
         started: Instant,
+        stability: Stability,
     },
     Measuring {
         capture: Capture,
@@ -251,6 +254,8 @@ enum RunPhase {
         line: String,
         path: PathBuf,
         saved: Arc<AtomicBool>,
+
+        luma: LumaSlot,
         until: Instant,
     },
     Done,
@@ -434,6 +439,7 @@ fn step(
                             settle,
                             frames: 0,
                             started: now,
+                            stability: Stability::default(),
                         };
                     }
                     Action::Capture(capture) => {
@@ -457,19 +463,51 @@ fn step(
             settle,
             frames,
             started,
+            mut stability,
         } => {
             let frames = frames + 1;
             let waited = (now - started).as_secs_f32();
             let reflections = reflections_settled(controls, readings);
+            if settle.until_stable {
+                stability.poll(now, settle.stable_threshold, &mut controls.commands);
+            }
+            let still = !settle.until_stable || stability.still();
             let enough = frames >= settle.frames && waited >= settle.seconds;
-            if enough && (reflections || waited >= settle.max_seconds) {
+            let timed_out = waited >= settle.max_seconds;
+            if enough && ((reflections && still) || timed_out) {
                 if !reflections {
                     warn!(
                         "plan: the street's reflections were still being taken after {:.0} s",
                         settle.max_seconds
                     );
                 }
-                run.settled = Some((frames, waited, reflections));
+                if !still {
+                    warn!(
+                        "plan: the picture was still changing after {:.0} s (last change {:.3} luma levels)",
+                        settle.max_seconds,
+                        stability.changes.last().copied().unwrap_or(f32::NAN)
+                    );
+                }
+                info!(
+                    "plan: settled in {frames} frames, {waited:.2} s{}",
+                    if settle.until_stable {
+                        format!(
+                            ", {} samples, changes {:?}",
+                            stability.changes.len() + 1,
+                            stability.changes
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+                run.settled = Some(Settled {
+                    frames,
+                    seconds: waited,
+                    reflections,
+                    until_stable: settle.until_stable,
+                    still,
+                    stability,
+                });
                 run.next += 1;
                 RunPhase::Next
             } else {
@@ -477,6 +515,7 @@ fn step(
                     settle,
                     frames,
                     started,
+                    stability,
                 }
             }
         }
@@ -508,11 +547,12 @@ fn step(
                 let path = run.plan.screenshots.join(format!("{}.png", capture.name));
                 let path = std::path::absolute(&path).unwrap_or(path);
                 let _ = std::fs::remove_file(&path);
-                let saved = bench::take_screenshot(&mut controls.commands, path.clone());
+                let (saved, luma) = take_screenshot(&mut controls.commands, path.clone());
                 RunPhase::Saving {
                     line,
                     path,
                     saved,
+                    luma,
                     until: now + run.screenshot_timeout,
                 }
             }
@@ -521,6 +561,7 @@ fn step(
             line,
             path,
             saved,
+            luma,
             until,
         } => {
             let written = saved.load(Ordering::Acquire) && path.is_file();
@@ -529,10 +570,11 @@ fn step(
                     line,
                     path,
                     saved,
+                    luma,
                     until,
                 }));
             }
-            let line = if written {
+            let mut line = if written {
                 bench::with_field(
                     &line,
                     "screenshot",
@@ -546,6 +588,10 @@ fn step(
                 );
                 bench::with_field(&line, "screenshot", "null".into())
             };
+            if let Some(grid) = luma.lock().unwrap().take() {
+                line =
+                    bench::with_field(&line, "luma_mean", json!(round3(mean(&grid))).to_string());
+            }
             println!("CAPTURE {line}");
             append(&run.plan.out, &line)?;
             run.captures_done += 1;
@@ -757,11 +803,9 @@ fn capture_line(
             CAMERA_NAMES.get(index).copied().unwrap_or("").into(),
         ));
     }
-    if let Some((frames, seconds, reflections)) = run.settled {
-        extra.push((
-            "settled",
-            json!({ "frames": frames, "seconds": (f64::from(seconds) * 1000.0).round() / 1000.0, "reflections": reflections }),
-        ));
+    if let Some(settled) = &run.settled {
+        extra.push(("settled", settled.to_json()));
+        extra.push(("converged", settled.converged().into()));
     }
     if let Some(features) = features {
         if let Some(reason) = controls.lighting_reasons.reason(features.lighting) {
@@ -790,6 +834,189 @@ fn capture_line(
         line = bench::with_field(&line, key, value.to_string());
     }
     Ok(line)
+}
+
+/// Where a frame read back from the GPU leaves its block luma.
+type LumaSlot = Arc<Mutex<Option<Vec<f32>>>>;
+
+/// How often a settle that waits for a still picture samples it.
+const SAMPLE_EVERY: Duration = Duration::from_millis(250);
+/// Changes under the threshold in a row that make the picture still: a
+/// second of samples.
+const STILL_SAMPLES: u32 = 4;
+/// The picture is averaged into this many blocks across and down: noise
+/// (TAA jitter, CORTAO's rotation) averages out in a block, a change of
+/// light does not.
+const GRID: (usize, usize) = (32, 18);
+
+/// The picture sampled while settling, to tell when it has stopped
+/// changing: a screenshot every [`SAMPLE_EVERY`], reduced to block luma.
+#[derive(Default)]
+pub(crate) struct Stability {
+    /// A sample asked for and not yet read back.
+    pending: Option<LumaSlot>,
+    last: Option<Vec<f32>>,
+    next_sample: Option<Instant>,
+    /// Changes under the threshold in a row.
+    calm: u32,
+    /// The mean block change from each sample to the next, in luma levels.
+    changes: Vec<f32>,
+    first_mean: Option<f32>,
+    last_mean: Option<f32>,
+}
+
+impl Stability {
+    /// Reads a sample that has arrived, and asks for the next when it is due.
+    fn poll(&mut self, now: Instant, threshold: f32, commands: &mut Commands) {
+        let arrived = self
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.lock().unwrap().take());
+        if let Some(grid) = arrived {
+            self.pending = None;
+            self.accept(grid, threshold);
+        }
+        if self.pending.is_none() && self.next_sample.is_none_or(|due| now >= due) {
+            self.pending = Some(sample_luma(commands));
+            self.next_sample = Some(now + SAMPLE_EVERY);
+        }
+    }
+
+    fn accept(&mut self, grid: Vec<f32>, threshold: f32) {
+        let mean = mean(&grid);
+        self.first_mean.get_or_insert(mean);
+        self.last_mean = Some(mean);
+        if let Some(last) = &self.last {
+            let change = grid_change(last, &grid);
+            self.changes.push(change);
+            if change < threshold {
+                self.calm += 1;
+            } else {
+                self.calm = 0;
+            }
+        }
+        self.last = Some(grid);
+    }
+
+    fn still(&self) -> bool {
+        self.calm >= STILL_SAMPLES
+    }
+}
+
+/// What the last settle waited for.
+pub(crate) struct Settled {
+    frames: u32,
+    seconds: f32,
+    reflections: bool,
+    until_stable: bool,
+    /// The picture stopped changing (or was not watched).
+    still: bool,
+    stability: Stability,
+}
+
+impl Settled {
+    /// Everything waited for came: no `max_seconds` cut it short.
+    fn converged(&self) -> bool {
+        self.reflections && self.still
+    }
+
+    fn to_json(&self) -> Value {
+        let mut settled = json!({
+            "frames": self.frames,
+            "seconds": round3(self.seconds),
+            "reflections": self.reflections,
+            "converged": self.converged(),
+        });
+        if self.until_stable {
+            let stability = &self.stability;
+            settled["until_stable"] = json!({
+                "still": self.still,
+                "samples": stability.changes.len() + usize::from(stability.last.is_some()),
+                // The last few changes, newest last, in luma levels.
+                "changes": stability.changes.iter().rev().take(12).rev()
+                    .map(|change| round3(*change)).collect::<Vec<_>>(),
+                "luma_first": stability.first_mean.map(round3),
+                "luma_last": stability.last_mean.map(round3),
+            });
+        }
+        settled
+    }
+}
+
+fn round3(value: f32) -> f64 {
+    (f64::from(value) * 1000.0).round() / 1000.0
+}
+
+fn mean(values: &[f32]) -> f32 {
+    values.iter().sum::<f32>() / values.len().max(1) as f32
+}
+
+/// Mean luma (Rec. 601 weights, 8-bit levels) of each of [`GRID`] blocks of
+/// an RGB8 picture.
+pub(crate) fn luma_grid(rgb: &[u8], width: usize, height: usize) -> Vec<f32> {
+    let (across, down) = GRID;
+    let mut sums = vec![0.0f64; across * down];
+    let mut counts = vec![0u32; across * down];
+    for y in 0..height {
+        let block_y = y * down / height.max(1);
+        for x in 0..width {
+            let block = block_y * across + x * across / width.max(1);
+            let p = &rgb[(y * width + x) * 3..][..3];
+            sums[block] +=
+                0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+            counts[block] += 1;
+        }
+    }
+    sums.iter()
+        .zip(&counts)
+        .map(|(sum, count)| (*sum / f64::from((*count).max(1))) as f32)
+        .collect()
+}
+
+/// The mean absolute difference of two block grids, in luma levels.
+pub(crate) fn grid_change(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return f32::INFINITY;
+    }
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len().max(1) as f32
+}
+
+/// The block luma of a frame read back from the GPU.
+fn grid_of(captured: &ScreenshotCaptured) -> Option<Vec<f32>> {
+    let picture = captured.image.clone().try_into_dynamic().ok()?.to_rgb8();
+    let (width, height) = (picture.width() as usize, picture.height() as usize);
+    Some(luma_grid(picture.as_raw(), width, height))
+}
+
+/// Reads the primary window's next frame back and reduces it to block luma.
+fn sample_luma(commands: &mut Commands) -> LumaSlot {
+    let grid = Arc::new(Mutex::new(None));
+    let slot = grid.clone();
+    commands.spawn(Screenshot::primary_window()).observe(
+        move |captured: On<ScreenshotCaptured>| {
+            // An empty grid compares as a change: a failed read never
+            // counts as still.
+            *slot.lock().unwrap() = Some(grid_of(&captured).unwrap_or_default());
+        },
+    );
+    grid
+}
+
+/// The capture's screenshot, as F12 and the bench save it (Bevy's
+/// `save_to_disk`), and its block luma; the flag is set once it is written.
+fn take_screenshot(commands: &mut Commands, path: PathBuf) -> (Arc<AtomicBool>, LumaSlot) {
+    let saved = Arc::new(AtomicBool::new(false));
+    let grid = Arc::new(Mutex::new(None));
+    let (flag, slot) = (saved.clone(), grid.clone());
+    let mut save = save_to_disk(path);
+    commands.spawn(Screenshot::primary_window()).observe(
+        move |captured: On<ScreenshotCaptured>| {
+            *slot.lock().unwrap() = grid_of(&captured);
+            save(captured);
+            flag.store(true, Ordering::Release);
+        },
+    );
+    (saved, grid)
 }
 
 /// Adds a line to the plan's output; a plan that cannot write fails.
@@ -1135,6 +1362,63 @@ mod tests {
         let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
         assert!(text.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn block_luma_sees_light_not_noise() {
+        // A 64x36 picture, grey 100 with single-pixel noise of +-40.
+        let (width, height) = (64, 36);
+        let picture = |level: u8, noise: bool| {
+            let mut rgb = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let n: i16 = if noise && (x + y) % 2 == 0 {
+                        40
+                    } else if noise {
+                        -40
+                    } else {
+                        0
+                    };
+                    rgb.extend_from_slice(&[(i16::from(level) + n) as u8; 3]);
+                }
+            }
+            rgb
+        };
+        let flat = luma_grid(&picture(100, false), width, height);
+        assert_eq!(flat.len(), GRID.0 * GRID.1);
+        assert!(flat.iter().all(|v| (v - 100.0).abs() < 1e-3));
+        // Noise that averages out in a block is no change.
+        let noisy = luma_grid(&picture(100, true), width, height);
+        assert!(grid_change(&flat, &noisy) < 1e-3);
+        // Two levels brighter everywhere is a change of two levels.
+        let brighter = luma_grid(&picture(102, false), width, height);
+        assert!((grid_change(&flat, &brighter) - 2.0).abs() < 1e-3);
+        assert_eq!(grid_change(&flat, &[]), f32::INFINITY);
+    }
+
+    #[test]
+    fn a_picture_is_still_after_four_calm_samples_in_a_row() {
+        let grid = |level: f32| vec![level; GRID.0 * GRID.1];
+        let mut stability = Stability::default();
+        // An exponential approach: 20 -> 80, a fifth of the way each sample.
+        let mut level = 20.0;
+        let mut samples = 0;
+        while !stability.still() {
+            stability.accept(grid(level), 0.05);
+            level += (80.0 - level) * 0.2;
+            samples += 1;
+            assert!(samples < 100, "never still");
+        }
+        // Still once a step is under 0.05 levels four times: within a level
+        // of the end.
+        assert!(80.0 - level < 1.0, "{level}");
+        assert_eq!(stability.first_mean, Some(20.0));
+        // A jump starts the count again.
+        stability.accept(grid(90.0), 0.05);
+        assert!(!stability.still());
+        // A failed read-back (empty grid) is never calm.
+        stability.accept(Vec::new(), 0.05);
+        assert_eq!(stability.calm, 0);
     }
 
     #[test]

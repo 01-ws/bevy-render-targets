@@ -67,6 +67,10 @@ pub(crate) struct Defaults {
     pub settle_frames: u32,
     pub settle_seconds: f32,
     pub settle_max_seconds: f32,
+    /// Settles also wait for the picture to stop changing.
+    pub settle_until_stable: bool,
+    /// The largest change that counts as still, in 8-bit luma levels.
+    pub settle_stable_threshold: f32,
     pub capture_frames: u32,
 }
 
@@ -76,6 +80,8 @@ impl Default for Defaults {
             settle_frames: 60,
             settle_seconds: 1.0,
             settle_max_seconds: 30.0,
+            settle_until_stable: false,
+            settle_stable_threshold: DEFAULT_STABLE_THRESHOLD,
             capture_frames: 240,
         }
     }
@@ -113,6 +119,8 @@ struct SettleFile {
     frames: Option<u32>,
     seconds: Option<f32>,
     max_seconds: Option<f32>,
+    until_stable: Option<bool>,
+    stable_threshold: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,14 +219,23 @@ impl Set {
 }
 
 /// Wait for temporal history to converge: at least `frames` frames and
-/// `seconds` seconds, and the street's reflection cubemap finished, which
-/// is not waited for longer than `max_seconds`.
+/// `seconds` seconds, the street's reflection cubemap finished, and with
+/// `until_stable` the picture no longer changing (see `capture.rs`); none of
+/// it waited for longer than `max_seconds`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Settle {
     pub frames: u32,
     pub seconds: f32,
     pub max_seconds: f32,
+    pub until_stable: bool,
+    /// The mean change of the picture's block luma between two samples
+    /// (0.25 s apart) under which it counts as still, in 8-bit levels.
+    pub stable_threshold: f32,
 }
+
+/// A quarter of a luma level per sample: the picture stops being sampled as
+/// changing when what is left of an exponential approach is about a level.
+pub(crate) const DEFAULT_STABLE_THRESHOLD: f32 = 0.05;
 
 /// Measure `frames` frames, then save a screenshot and write a line.
 #[derive(Debug, Clone, PartialEq)]
@@ -434,9 +451,16 @@ fn settle_from(settle: &SettleFile, defaults: &Defaults) -> Result<Settle, Strin
         frames: settle.frames.unwrap_or(defaults.settle_frames),
         seconds: settle.seconds.unwrap_or(defaults.settle_seconds),
         max_seconds: settle.max_seconds.unwrap_or(defaults.settle_max_seconds),
+        until_stable: settle.until_stable.unwrap_or(defaults.settle_until_stable),
+        stable_threshold: settle
+            .stable_threshold
+            .unwrap_or(defaults.settle_stable_threshold),
     };
     let mut errors = Vec::new();
     check_settle_values("settle", settle.seconds, settle.max_seconds, &mut errors);
+    if !(settle.stable_threshold.is_finite() && settle.stable_threshold > 0.0) {
+        errors.push("settle stable_threshold must be more than 0".into());
+    }
     match errors.pop() {
         Some(error) => Err(error),
         None => Ok(settle),
@@ -861,7 +885,9 @@ mod tests {
                 Action::Settle(Settle {
                     frames: 30,
                     seconds: 2.5,
-                    max_seconds: 30.0
+                    max_seconds: 30.0,
+                    until_stable: false,
+                    stable_threshold: DEFAULT_STABLE_THRESHOLD,
                 }),
                 Action::Capture(Capture {
                     name: "cam2-fsr31".into(),
@@ -877,7 +903,9 @@ mod tests {
                 Action::Settle(Settle {
                     frames: 30,
                     seconds: 1.0,
-                    max_seconds: 30.0
+                    max_seconds: 30.0,
+                    until_stable: false,
+                    stable_threshold: DEFAULT_STABLE_THRESHOLD,
                 }),
                 Action::Capture(Capture {
                     name: "solari".into(),
@@ -961,7 +989,9 @@ mod tests {
                 Action::Settle(Settle {
                     frames: 90,
                     seconds: 1.0,
-                    max_seconds: 30.0
+                    max_seconds: 30.0,
+                    until_stable: false,
+                    stable_threshold: DEFAULT_STABLE_THRESHOLD,
                 }),
                 Action::Capture(Capture {
                     name: "cam0-fsr31-quality".into(),
@@ -1045,6 +1075,58 @@ mod tests {
         // Every mistake at once, not just the first.
         let all = error("[[step]]\nset = { camera = 9 }\n[[step]]\nset = { ao = \"x\" }");
         assert!(all.contains("step 1") && all.contains("step 2"), "{all}");
+    }
+
+    #[test]
+    fn a_settle_can_wait_for_a_still_picture() {
+        let plan = plan(
+            r#"
+            [defaults]
+            settle_until_stable = true
+            settle_max_seconds = 12
+            [[step]]
+            settle = {}
+            [[step]]
+            settle = { until_stable = false }
+            [[step]]
+            settle = { stable_threshold = 0.2, max_seconds = 15 }
+            [[step]]
+            matrix = { camera = [1] }
+            "#,
+        )
+        .unwrap();
+        let settles: Vec<Settle> = plan
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Settle(settle) => Some(*settle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            settles
+                .iter()
+                .map(|s| (s.until_stable, s.stable_threshold, s.max_seconds))
+                .collect::<Vec<_>>(),
+            [
+                (true, DEFAULT_STABLE_THRESHOLD, 12.0),
+                (false, DEFAULT_STABLE_THRESHOLD, 12.0),
+                (true, 0.2, 15.0),
+                (true, DEFAULT_STABLE_THRESHOLD, 12.0),
+            ]
+        );
+        assert!(
+            super::parse(
+                "[[step]]
+settle = { stable_threshold = 0.0 }
+[[step]]
+capture = { name = \"a\" }",
+                Path::new("p.toml"),
+                None
+            )
+            .unwrap_err()
+            .contains("stable_threshold")
+        );
     }
 
     #[test]

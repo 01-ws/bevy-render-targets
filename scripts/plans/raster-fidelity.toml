@@ -5,7 +5,8 @@
 #   $env:BISTRO_PLAN_OUT = "captures/<gpu>-<api>/raster-fidelity.jsonl"
 #   cargo run -p bistro_demo --release
 #
-# 245 captures; each is a camera cut, 90 frames and 1.5 s to settle and 240
+# 245 captures; each is a camera cut, at least 90 frames and 1.5 s to settle
+# (and until the picture is still, at most 20 s) and 240
 # measured frames. An upscaler this machine cannot run is set all the same
 # and recorded as not running (`upscaler_unavailable`); add `strict = true`
 # to stop at the first one instead. Compare two runs with
@@ -19,6 +20,9 @@ warmup_seconds = 15
 [defaults]
 settle_frames = 90
 settle_seconds = 1.5
+# Every matrix step cuts the camera: wait for the picture to be still too.
+settle_until_stable = true
+settle_max_seconds = 20
 capture_frames = 240
 
 # Everything the matrices below do not set, as the demo starts.
