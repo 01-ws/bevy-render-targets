@@ -499,10 +499,9 @@ What the numbers do not measure:
 - One GPU, one API (Vulkan), still pictures. DLSS frame rates in a few cells
   are irregular and were not looked into.
 
-Results: `.agentsync/results/lead/fidelity-1/` in the shared tree
-(`cmp-solari-vs-pathtraced-4090.md`, `cmp-solari-dlss-vs-pathtraced-4090.md`,
-`ref-convergence-cam5.md`, the plans `ref-4k.toml`, `cam5-convergence.toml`,
-`cam5-long.toml`).
+The reports, plans and screenshots behind these numbers are kept with the
+run outputs, outside the repository; the plans are reproducible with
+`reference = "pathtraced"` (docs/capture-plan.md) and `scripts/plans/solari.toml`.
 
 ## Per machine
 
