@@ -530,6 +530,15 @@ mod render {
         ) else {
             return;
         };
+        // The frame the camera turns to Solari or away from it, the main
+        // texture may not be one a compute pass can write yet.
+        if !target
+            .main_texture()
+            .usage()
+            .contains(TextureUsages::STORAGE_BINDING)
+        {
+            return;
+        }
 
         let made = pipelines.get_or_insert_with(|| {
             // Upstream's layout (`bevy_solari::pathtracer::node`).
