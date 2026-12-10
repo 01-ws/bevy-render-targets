@@ -59,12 +59,11 @@ struct TextureBuffer {
     used: u64,
 }
 
-/// How many command lists a texture buffer outlives the last job that used it.
+/// A texture buffer is let go of once no job used it in this many command lists.
 ///
 /// A caller's texture has a handle only until its command list is taken back, so its buffer went
 /// with the handle and was made anew in the next frame: the frame generator hands its own optical
-/// flow, scene change and depth textures in every frame. A texture that is no longer used is let
-/// go of after this many.
+/// flow, scene change and depth textures in every frame.
 const TEXTURE_BUFFER_FRAMES: u64 = 3;
 
 #[derive(Clone)]
@@ -363,7 +362,7 @@ impl FfxWgpuBackend {
     fn prune_texture_buffers(&mut self, recent: bool) {
         let frame = self.frame;
         self.texture_buffers.retain(|backing| {
-            (recent && frame - backing.used < TEXTURE_BUFFER_FRAMES)
+            (recent && frame - backing.used <= TEXTURE_BUFFER_FRAMES)
                 || self
                     .handles
                     .values()
@@ -2652,7 +2651,7 @@ mod tests {
     /// instead of being made anew each time, and go a few frames after they are no longer used.
     #[test]
     fn texture_buffers_are_kept_while_used() {
-        let Some((_, device, _)) =
+        let Some((_, device, _queue)) =
             crate::textures::test_gpu_with(wgpu::Backends::PRIMARY, wgpu::Features::empty())
         else {
             return;

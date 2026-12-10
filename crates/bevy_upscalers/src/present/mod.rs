@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(given.len(), 2);
         release.send(given[1]).unwrap();
         assert!(collect(&returned, &mut book));
-        assert_eq!(book.free, [1]);
+        assert_eq!(book.free, [given[1].index]);
         // Slow is not dead.
         assert!(book.start());
         book.hand_over();
@@ -762,7 +762,7 @@ mod tests {
         release.send(given[0]).unwrap();
         drop(release);
         assert!(collect(&returned, &mut book));
-        assert_eq!(book.free, [0]);
+        assert_eq!(book.free, [given[0].index]);
         assert!(book.start());
         assert!(!collect(&returned, &mut book));
     }
