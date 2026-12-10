@@ -2189,6 +2189,80 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_sets_what_it_asks_for_at_once_whatever_the_menu_has_staged() {
+        use crate::apply::{ApplyCheck, ApplyMode, DisplayConfirm, Field, Heavy, Staged};
+        let folder = test_folder("staged");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            [[step]]
+            set = { upscaler = "fsr31", quality = "performance", lighting = "solari", present = "immediate" }
+            [[step]]
+            settle = { frames = 2, seconds = 0 }
+            [[step]]
+            capture = { name = "staged", frames = 2 }
+            "#,
+            &folder,
+        );
+        // The menu's staging, with a change staged that nobody applies.
+        app.init_resource::<Staged>()
+            .init_resource::<ApplyMode>()
+            .init_resource::<ApplyCheck>()
+            .init_resource::<DisplayConfirm>()
+            .init_resource::<street_probe::ReflectionResolution>()
+            .add_message::<crate::apply::Applied>()
+            .add_systems(Update, crate::apply::apply_staged.after(run_plan));
+        let camera = app
+            .world_mut()
+            .query_filtered::<Entity, With<RenderFeatures>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(bevy_cortao::Cortao::default());
+        let running = Heavy::of(
+            &RenderFeatures::default(),
+            &bevy_cortao::Cortao::default(),
+            100.0,
+            false,
+            true,
+        );
+        let mut target = running;
+        target.ao = bevy_render_targets::AoTechnique::Hbao;
+        app.world_mut()
+            .resource_mut::<Staged>()
+            .stage(target, &running);
+
+        assert_eq!(run_to_exit(&mut app), AppExit::Success);
+        let world = app.world_mut();
+        let features = world
+            .query::<&RenderFeatures>()
+            .single(world)
+            .unwrap()
+            .clone();
+        // What the plan set, set at once, without Apply.
+        assert_eq!(
+            features.upscaler,
+            bevy_render_targets::UpscalerTechnique::Fsr31
+        );
+        assert_eq!(
+            features.upscaler_quality,
+            bevy_render_targets::UpscalerQuality::Performance
+        );
+        assert_eq!(features.lighting, LightingTechnique::Solari);
+        assert!(!world.resource::<Presentation>().vsync);
+        // Nothing asks to be confirmed; what the menu staged waits, unapplied.
+        assert!(world.resource::<DisplayConfirm>().0.is_none());
+        assert_eq!(features.ao, bevy_render_targets::AoTechnique::Cortao);
+        assert_eq!(world.resource::<Staged>().fields(), [Field::Ao]);
+        // And the run neither reads nor writes the settings file, nor starts
+        // in safe mode.
+        let plan = |name: &str| (name == "BISTRO_PLAN").then(|| "plan.toml".to_string());
+        assert!(crate::persist::automation(&plan, false).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn a_plan_runs_its_steps_through_the_menus_paths_and_exits() {
         let folder = test_folder("run");
         let mut app = plan_app(

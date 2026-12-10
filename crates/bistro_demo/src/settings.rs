@@ -28,28 +28,31 @@ use bevy_render_targets::{
 };
 
 use crate::{
-    CameraMode, ContactShadowLights, DayNight, DisplayState, PerfKnobs, SceneDetail, SkyRequest,
-    SunLight, camera_presets,
+    CameraMode, ContactShadowLights, DayNight, PerfKnobs, SceneDetail, SkyRequest, SunLight,
+    apply::{ApplyCheck, ApplyMode, DisplayConfirm, Field, Heavy, HeavyRead, PanelButton, Staged},
+    camera_presets,
     clouds::Clouds,
     display::{DebugView, FPS_LIMITS, Presentation},
-    is_fullscreen, set_fullscreen,
+    is_fullscreen,
     street_probe::ReflectionResolution,
 };
 
-const PANEL_BG: Color = Color::srgba(0.025, 0.035, 0.055, 0.94);
-const PANEL_BORDER: Color = Color::srgba(0.28, 0.34, 0.44, 0.7);
-const LABEL_COLOR: Color = Color::srgb(0.72, 0.78, 0.9);
-const VALUE_COLOR: Color = Color::srgb(0.95, 0.82, 0.4);
-const HINT_COLOR: Color = Color::srgb(0.52, 0.58, 0.7);
+pub(crate) const PANEL_BG: Color = Color::srgba(0.025, 0.035, 0.055, 0.94);
+pub(crate) const PANEL_BORDER: Color = Color::srgba(0.28, 0.34, 0.44, 0.7);
+pub(crate) const LABEL_COLOR: Color = Color::srgb(0.72, 0.78, 0.9);
+pub(crate) const VALUE_COLOR: Color = Color::srgb(0.95, 0.82, 0.4);
+pub(crate) const HINT_COLOR: Color = Color::srgb(0.52, 0.58, 0.7);
 const SLIDER_TRACK: Color = Color::srgb(0.22, 0.25, 0.31);
 const SLIDER_THUMB: Color = Color::srgb(0.35, 0.85, 0.95);
-const PASS_IDLE: Color = Color::srgb(0.1, 0.12, 0.16);
+pub(crate) const PASS_IDLE: Color = Color::srgb(0.1, 0.12, 0.16);
 const PASS_HOVER: Color = Color::srgb(0.2, 0.24, 0.31);
 const PASS_SELECTED: Color = Color::srgb(0.12, 0.4, 0.5);
-const PASS_BORDER: Color = Color::srgb(0.28, 0.33, 0.4);
+pub(crate) const PASS_BORDER: Color = Color::srgb(0.28, 0.33, 0.4);
 const PASS_SELECTED_BORDER: Color = Color::srgb(0.35, 0.85, 1.0);
-const WARN_COLOR: Color = Color::srgb(0.95, 0.55, 0.35);
-const OK_COLOR: Color = Color::srgb(0.45, 0.9, 0.55);
+pub(crate) const WARN_COLOR: Color = Color::srgb(0.95, 0.55, 0.35);
+pub(crate) const OK_COLOR: Color = Color::srgb(0.45, 0.9, 0.55);
+/// A staged value, waiting for Apply.
+pub(crate) const PENDING_COLOR: Color = Color::srgb(1.0, 0.62, 0.15);
 const THUMB_SIZE: f32 = 10.0;
 
 /// Default sun placement, matching the original upstream light transform.
@@ -270,9 +273,46 @@ struct PanelState {
     quality_refused: Vec<UpscalerQuality>,
     /// The quality the camera runs at when the one it asks for did not fit.
     quality_held: Option<UpscalerQuality>,
+    /// The street cubemap's size, in percent of the view's height.
+    reflection_percent: f32,
 }
 
 impl PanelState {
+    /// The heavy settings in this state.
+    fn heavy(&self) -> Heavy {
+        Heavy {
+            upscaler: self.features.upscaler,
+            upscaler_quality: self.features.upscaler_quality,
+            frame_generation: self.features.frame_generation,
+            ao: self.features.ao,
+            cacao_half: self.features.cacao_half_resolution,
+            hbao_half: self.features.hbao_half_resolution,
+            cortao_half: self.cortao_half,
+            lighting: self.features.lighting,
+            denoiser: self.features.solari_denoiser,
+            restir: self.features.solari_restir,
+            reflection_percent: self.reflection_percent,
+            fullscreen: self.fullscreen,
+            vsync: self.presentation.vsync,
+        }
+    }
+
+    /// This state with `heavy`'s values: what runs once the staged set is
+    /// applied. The menu shows it, and the arrows step on from it.
+    fn with_heavy(&self, heavy: &Heavy) -> Self {
+        let mut state = self.clone();
+        // A quality staged is shown, not the one the gate holds the camera at.
+        if heavy.upscaler_quality != self.features.upscaler_quality {
+            state.quality_held = None;
+        }
+        state.features = heavy.features(&self.features);
+        state.cortao_half = heavy.cortao_half;
+        state.reflection_percent = heavy.reflection_percent;
+        state.fullscreen = heavy.fullscreen;
+        state.presentation.vsync = heavy.vsync;
+        state
+    }
+
     /// Solari lights the camera.
     fn solari(&self) -> bool {
         self.features.lighting == LightingTechnique::Solari
@@ -298,6 +338,113 @@ const KNOBS_DEFAULT: PerfKnobs = PerfKnobs {
 };
 
 impl SelectorKind {
+    /// The heavy settings the row changes: a heavy row's change is staged
+    /// and applied with the others (`apply.rs`); a light row's is made at
+    /// once. Heavy is what rebuilds large GPU resources:
+    ///
+    /// - Anti-aliasing: the upscaler, and its SDK context (DLSS, XeSS, FSR:
+    ///   hundreds of MB at 4K).
+    /// - Upscaler quality: the render size, and every target at it.
+    /// - Frame generation: optical flow and the presenter's frames.
+    /// - Ambient occlusion: the technique's targets and pipelines; the AO
+    ///   resolution rows the size of those targets.
+    /// - Lighting (Solari's scene and working set, 1 to 2 GB), its Denoiser
+    ///   and ReSTIR (reservoirs).
+    /// - Window: the output size and the swapchain. VSync: the swapchain is
+    ///   made again with the new present mode. Both are kept only once
+    ///   confirmed.
+    ///
+    /// Light, made at once: the AO quality rows (sample counts in a uniform:
+    /// nothing is reallocated), shadows (Bevy resizes a shadow map of at
+    /// most 48 MB in place, and switches the sun's and contact shadows with
+    /// a flag), lamp range and cloud quality (uniforms), lamps, translucency,
+    /// clouds, cloud shade, day cycle, auto exposure, the camera, the FPS
+    /// limit (the CPU waits), and the Debug rows: the overlays; bloom and
+    /// glass transmission, whose targets are small and at the render size;
+    /// street reflections (the cubemap is kept, only the probes stop reading
+    /// it); the CORTAO buffer view. The sliders are light too, except
+    /// reflection resolution, which reallocates the street cubemap (up to
+    /// 200 MB) and is staged.
+    fn fields(self) -> &'static [Field] {
+        match self {
+            Self::Upscaler => &[Field::Upscaler],
+            Self::UpscalerQuality => &[Field::UpscalerQuality],
+            Self::FrameGen => &[Field::FrameGeneration],
+            Self::Ao => &[Field::Ao],
+            Self::CacaoResolution => &[Field::CacaoResolution],
+            Self::HbaoResolution => &[Field::HbaoResolution],
+            Self::CortaoResolution => &[Field::CortaoResolution],
+            Self::Lighting => &[Field::Lighting],
+            Self::Denoiser => &[Field::Denoiser],
+            Self::Restir => &[Field::Restir],
+            Self::WindowMode => &[Field::Fullscreen],
+            Self::Vsync => &[Field::Vsync],
+            Self::VbaoQuality
+            | Self::CacaoQuality
+            | Self::HbaoQuality
+            | Self::SunShadows
+            | Self::ShadowQuality
+            | Self::ContactShadows
+            | Self::LampRange
+            | Self::CloudQuality
+            | Self::Lamps
+            | Self::Translucency
+            | Self::Clouds
+            | Self::CloudShade
+            | Self::DayCycle
+            | Self::AutoExposure
+            | Self::Mode
+            | Self::StaticCamera
+            | Self::FpsLimit
+            | Self::Stats
+            | Self::PlaceReadout
+            | Self::BloomPass
+            | Self::TransmissionPass
+            | Self::StreetReflections
+            | Self::AoView => &[],
+        }
+    }
+
+    /// The row's change is staged (see [`Self::fields`]).
+    fn heavy(self) -> bool {
+        !self.fields().is_empty()
+    }
+
+    /// Takes `choice` into `heavy`, as the row would make it: the
+    /// denoiser brings the ReSTIR setting it was measured best with, and
+    /// under Ray Reconstruction the quality row selects the upscaler.
+    fn stage(self, choice: Choice, heavy: &mut Heavy, state: &PanelState) {
+        match (self, choice) {
+            (Self::Upscaler, Choice::Upscaler(value)) => heavy.upscaler = value,
+            (Self::UpscalerQuality, Choice::UpscalerQuality(value)) => {
+                heavy.upscaler_quality = value;
+                // Under Ray Reconstruction the quality counts only with an
+                // upscaler selected (none means full resolution).
+                if state.ray_reconstruction() {
+                    heavy.upscaler = if value == UpscalerQuality::NativeAa {
+                        UpscalerTechnique::Off
+                    } else {
+                        UpscalerTechnique::Dlss
+                    };
+                }
+            }
+            (Self::FrameGen, Choice::Flag(value)) => heavy.frame_generation = value,
+            (Self::Ao, Choice::Ao(value)) => heavy.ao = value,
+            (Self::CacaoResolution, Choice::Flag(value)) => heavy.cacao_half = value,
+            (Self::HbaoResolution, Choice::Flag(value)) => heavy.hbao_half = value,
+            (Self::CortaoResolution, Choice::Flag(value)) => heavy.cortao_half = value,
+            (Self::Lighting, Choice::Lighting(value)) => heavy.lighting = value,
+            (Self::Denoiser, Choice::Denoiser(value)) => {
+                heavy.denoiser = value;
+                heavy.restir = value.default_restir();
+            }
+            (Self::Restir, Choice::Flag(value)) => heavy.restir = value,
+            (Self::WindowMode, Choice::Flag(value)) => heavy.fullscreen = value,
+            (Self::Vsync, Choice::Flag(value)) => heavy.vsync = value,
+            _ => {}
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Upscaler => "Anti-aliasing (U)",
@@ -794,6 +941,7 @@ impl Plugin for SettingsPlugin {
                     update_status_text,
                     update_lighting_status,
                     update_memory_status,
+                    sync_reflection_slider,
                 ),
             )
             .add_observer(on_menu_header)
@@ -801,49 +949,90 @@ impl Plugin for SettingsPlugin {
             .add_observer(on_selector_arrow)
             .add_observer(on_param_change);
         if let Some(fuzz) = MenuFuzz::from_env() {
+            if fuzz.immediate {
+                app.insert_resource(ApplyMode { immediate: true });
+            }
             app.insert_resource(fuzz).add_systems(Update, menu_fuzz);
         }
     }
 }
 
-/// Development aid: `BISTRO_MENU_FUZZ=<frames>[,<seed>[,<Row>|<Row>...]]` presses a random arrow
-/// of the settings menu every `<frames>` frames once the scene is ready to
-/// render, through the same `Activate` event a click sends, and logs each
-/// press. It is how a player browsing the settings is reproduced: every row
-/// the menu has, in any order, as fast as wanted. Rows named (as logged, e.g.
-/// `ShadowQuality|WindowMode`) limit it to those rows.
-#[derive(Resource)]
+/// Development aid: `BISTRO_MENU_FUZZ=<frames>[,<seed>][,<Row>|<Row>...][,immediate]`
+/// presses a random arrow of the settings menu every `<frames>` frames once
+/// the scene is ready to render, through the same `Activate` event a click
+/// sends, and logs each press. It is how a player browsing the settings is
+/// reproduced: every row the menu has, in any order, as fast as wanted. Rows
+/// named (as logged, e.g. `ShadowQuality|WindowMode`) limit it to those rows.
+///
+/// By default it uses the menu as a player does: a heavy row's press is
+/// staged, and every 1 to 4 presses (from the seed) it presses Apply, or
+/// Revert when the staged set does not fit in GPU memory; a display change's
+/// confirmation is answered Keep or Revert. `immediate` makes every change at
+/// once, without Apply or confirmation, as the menu did before staging: to
+/// stress the renderer with one rebuild per press.
+#[derive(Resource, Debug, PartialEq)]
 struct MenuFuzz {
     every: u32,
     frame: u32,
     rng: u64,
     presses: u64,
     rows: Vec<String>,
+    /// Each change is made at once ([`ApplyMode::immediate`]).
+    immediate: bool,
+    /// Presses left before the next Apply.
+    until_apply: u64,
 }
 
 impl MenuFuzz {
     fn from_env() -> Option<Self> {
-        let value = std::env::var("BISTRO_MENU_FUZZ").ok()?;
-        let mut parts = value.split(',');
-        let every = parts.next()?.trim().parse::<u32>().ok()?.max(1);
-        let seed = parts
-            .next()
-            .and_then(|seed| seed.trim().parse::<u64>().ok())
-            .unwrap_or(1);
-        let rows: Vec<String> = parts
-            .next()
-            .map(|rows| rows.split('|').map(|row| row.trim().to_string()).collect())
-            .unwrap_or_default();
+        let fuzz = Self::parse(&std::env::var("BISTRO_MENU_FUZZ").ok()?)?;
         info!(
-            "menu fuzz: a random settings arrow every {every} frames, seed {seed}, rows {rows:?}"
+            "menu fuzz: a random settings arrow every {} frames, seed {}, rows {:?}, {}",
+            fuzz.every,
+            fuzz.rng,
+            fuzz.rows,
+            if fuzz.immediate {
+                "each change at once"
+            } else {
+                "heavy changes staged and applied"
+            }
         );
-        Some(Self {
+        Some(fuzz)
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let mut parts = value.split(',').map(str::trim);
+        let every = parts.next()?.parse::<u32>().ok()?.max(1);
+        let mut seed = 1;
+        let mut rows = Vec::new();
+        let mut immediate = false;
+        for (index, part) in parts.enumerate() {
+            match part {
+                "" => {}
+                "immediate" => immediate = true,
+                "staged" | "apply" => immediate = false,
+                _ if index == 0 && part.parse::<u64>().is_ok() => {
+                    seed = part.parse().unwrap_or(1);
+                }
+                rows_named => {
+                    rows = rows_named
+                        .split('|')
+                        .map(|row| row.trim().to_string())
+                        .collect();
+                }
+            }
+        }
+        let mut fuzz = Self {
             every,
             frame: 0,
             rng: seed.max(1),
             presses: 0,
             rows,
-        })
+            immediate,
+            until_apply: 0,
+        };
+        fuzz.until_apply = fuzz.presses_before_apply();
+        Some(fuzz)
     }
 
     /// xorshift64: enough to pick arrows, and the same sequence for a seed.
@@ -853,12 +1042,21 @@ impl MenuFuzz {
         self.rng ^= self.rng << 17;
         self.rng
     }
+
+    fn presses_before_apply(&mut self) -> u64 {
+        1 + self.next() % 4
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn menu_fuzz(
     mut fuzz: ResMut<MenuFuzz>,
     readiness: Option<Res<bevy_render_targets::RenderReadiness>>,
     arrows: Query<(Entity, &SelectorArrow)>,
+    buttons: Query<(Entity, &PanelButton)>,
+    staged: Res<Staged>,
+    check: Res<ApplyCheck>,
+    confirm: Res<DisplayConfirm>,
     mut commands: Commands,
 ) {
     if readiness.is_some_and(|readiness| !readiness.ready()) {
@@ -867,6 +1065,38 @@ fn menu_fuzz(
     fuzz.frame += 1;
     if !fuzz.frame.is_multiple_of(fuzz.every) {
         return;
+    }
+    let press = |commands: &mut Commands, wanted: PanelButton| {
+        if let Some((entity, _)) = buttons.iter().find(|(_, button)| **button == wanted) {
+            commands.trigger(Activate { entity });
+        }
+    };
+    if !fuzz.immediate {
+        // A display change on trial: answer it.
+        if confirm.0.is_some() {
+            let answer = if fuzz.next().is_multiple_of(2) {
+                PanelButton::Keep
+            } else {
+                PanelButton::RevertDisplay
+            };
+            info!("menu fuzz: display confirmation, {answer:?}");
+            press(&mut commands, answer);
+            return;
+        }
+        if !staged.is_empty() && fuzz.until_apply == 0 {
+            fuzz.until_apply = fuzz.presses_before_apply();
+            match &check.refusal {
+                None => {
+                    info!("menu fuzz: Apply {:?}", staged.fields());
+                    press(&mut commands, PanelButton::Apply);
+                }
+                Some(refusal) => {
+                    info!("menu fuzz: Revert {:?} ({refusal})", staged.fields());
+                    press(&mut commands, PanelButton::Revert);
+                }
+            }
+            return;
+        }
     }
     let mut all: Vec<(Entity, SelectorArrow)> = arrows
         .iter()
@@ -886,9 +1116,17 @@ fn menu_fuzz(
     all.sort_by_key(|(entity, _)| entity.to_bits());
     let (entity, arrow) = all[(fuzz.next() % all.len() as u64) as usize];
     fuzz.presses += 1;
+    fuzz.until_apply = fuzz.until_apply.saturating_sub(1);
     info!(
-        "menu fuzz {}: {:?} {:+}",
-        fuzz.presses, arrow.kind, arrow.delta
+        "menu fuzz {}: {:?} {:+}{}",
+        fuzz.presses,
+        arrow.kind,
+        arrow.delta,
+        if arrow.kind.heavy() && !fuzz.immediate {
+            " (staged)"
+        } else {
+            ""
+        }
     );
     commands.trigger(Activate { entity });
 }
@@ -899,8 +1137,10 @@ struct MenuSettings<'w, 's> {
     detail: Option<ResMut<'w, SceneDetail>>,
     presentation: ResMut<'w, Presentation>,
     debug: ResMut<'w, DebugView>,
-    display: ResMut<'w, DisplayState>,
-    windows: Query<'w, 's, &'static mut Window, With<PrimaryWindow>>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    reflection: Option<Res<'w, ReflectionResolution>>,
+    /// Where a heavy row's change goes.
+    staged: ResMut<'w, Staged>,
 }
 
 /// The same, to read.
@@ -910,6 +1150,8 @@ struct MenuSettingsRead<'w, 's> {
     presentation: Res<'w, Presentation>,
     debug: Res<'w, DebugView>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    reflection: Option<Res<'w, ReflectionResolution>>,
+    staged: Res<'w, Staged>,
 }
 
 /// A heading was pressed: open its menu, or close it if it is open.
@@ -1754,6 +1996,8 @@ fn on_widget_button(
 }
 
 /// An arrow of a selector was pressed: step to the next value that can run.
+/// A heavy row's value is staged, to be applied with the others
+/// (`apply.rs`); a light row's is made at once.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn on_selector_arrow(
     activate: On<Activate>,
@@ -1787,7 +2031,7 @@ fn on_selector_arrow(
     else {
         return;
     };
-    let state = PanelState {
+    let running = PanelState {
         features: features.clone(),
         capabilities: *capabilities,
         denoisers: denoisers.clone(),
@@ -1808,44 +2052,33 @@ fn on_selector_arrow(
         quality_held: memory
             .as_deref()
             .and_then(|memory| memory.held_quality(camera)),
+        reflection_percent: menu
+            .reflection
+            .as_deref()
+            .map_or(100.0, |reflection| reflection.percent),
     };
+    // The arrows step on from what is staged.
+    let running_heavy = running.heavy();
+    let staged_heavy = menu.staged.overlay(&running_heavy);
+    let state = running.with_heavy(&staged_heavy);
     let Some(choice) = arrow.kind.stepped(&state, arrow.delta) else {
         return;
     };
+    if arrow.kind.heavy() {
+        let mut target = staged_heavy;
+        arrow.kind.stage(choice, &mut target, &state);
+        menu.staged.stage(target, &running_heavy);
+        return;
+    }
 
     match (arrow.kind, choice) {
-        (SelectorKind::Upscaler, Choice::Upscaler(value)) => features.upscaler = value,
-        (SelectorKind::UpscalerQuality, Choice::UpscalerQuality(value)) => {
-            features.upscaler_quality = value;
-            // Under Ray Reconstruction the quality counts only with an
-            // upscaler selected (none means full resolution).
-            if state.ray_reconstruction() {
-                features.upscaler = if value == UpscalerQuality::NativeAa {
-                    UpscalerTechnique::Off
-                } else {
-                    UpscalerTechnique::Dlss
-                };
-            }
-        }
-        (SelectorKind::FrameGen, Choice::Flag(value)) => features.frame_generation = value,
-        (SelectorKind::Ao, Choice::Ao(value)) => features.ao = value,
         (SelectorKind::VbaoQuality, Choice::VbaoQuality(value)) => features.gtao_quality = value,
         (SelectorKind::CacaoQuality, Choice::CacaoQuality(value)) => {
             features.cacao_quality = value;
         }
-        (SelectorKind::CacaoResolution, Choice::Flag(value)) => {
-            features.cacao_half_resolution = value;
-        }
         (SelectorKind::HbaoQuality, Choice::HbaoQuality(value)) => {
             features.hbao_quality = value;
         }
-        (SelectorKind::HbaoResolution, Choice::Flag(value)) => {
-            features.hbao_half_resolution = value;
-        }
-        (SelectorKind::CortaoResolution, Choice::Flag(value)) => cortao.half_resolution = value,
-        (SelectorKind::Lighting, Choice::Lighting(value)) => features.lighting = value,
-        (SelectorKind::Denoiser, Choice::Denoiser(value)) => select_denoiser(&mut features, value),
-        (SelectorKind::Restir, Choice::Flag(value)) => features.solari_restir = value,
         (SelectorKind::ShadowQuality, Choice::Flag(value)) => {
             if let Some(detail) = menu.detail.as_mut() {
                 detail.shadows_high = value;
@@ -1866,12 +2099,6 @@ fn on_selector_arrow(
                 detail.clouds_high = value;
             }
         }
-        (SelectorKind::WindowMode, Choice::Flag(value)) => {
-            if let Ok(mut window) = menu.windows.single_mut() {
-                set_fullscreen(&mut window, &mut menu.display, value);
-            }
-        }
-        (SelectorKind::Vsync, Choice::Flag(value)) => menu.presentation.vsync = value,
         (SelectorKind::FpsLimit, Choice::FpsLimit(value)) => menu.presentation.fps_limit = value,
         (SelectorKind::Stats, Choice::Flag(value)) => menu.debug.stats = value,
         (SelectorKind::PlaceReadout, Choice::Flag(value)) => menu.debug.place = value,
@@ -1927,7 +2154,9 @@ fn on_selector_arrow(
 }
 
 /// Keeps every selector showing what runs, and no row at all where there is
-/// nothing to choose.
+/// nothing to choose. A heavy row with a staged value shows both, in amber:
+/// `TAA -> FSR 3.1`; the rows show what runs once the staged set is applied
+/// (the Frame generation row, say, follows a staged upscaler).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_selectors(
     cameras: Query<(Entity, &RenderFeatures, &Cortao, &Transform), crate::MainView>,
@@ -1942,7 +2171,7 @@ fn update_selectors(
     mut shown_camera: ResMut<ShownCamera>,
     mut street_probe: Local<Option<bool>>,
     mut rows: Query<(&SelectorRow, &mut Node)>,
-    mut values: Query<(&SelectorValue, &mut Text)>,
+    mut values: Query<(&SelectorValue, &mut Text, &mut TextColor)>,
     mut arrows: Query<
         (&Hovered, Has<Pressed>, &mut BackgroundColor),
         (With<SelectorArrow>, Without<WidgetButton>),
@@ -1980,7 +2209,13 @@ fn update_selectors(
         quality_held: memory
             .as_deref()
             .and_then(|memory| memory.held_quality(camera)),
+        reflection_percent: menu
+            .reflection
+            .as_deref()
+            .map_or(100.0, |reflection| reflection.percent),
     };
+    let running = state;
+    let state = running.with_heavy(&menu.staged.overlay(&running.heavy()));
 
     for (row, mut node) in &mut rows {
         let wanted = if row.0.options(&state).len() > 1 {
@@ -1992,10 +2227,27 @@ fn update_selectors(
             node.display = wanted;
         }
     }
-    for (value, mut text) in &mut values {
-        let label = value.0.text(value.0.shown(&state));
+    for (value, mut text, mut color) in &mut values {
+        let kind = value.0;
+        let staged = kind
+            .fields()
+            .iter()
+            .any(|field| menu.staged.contains(*field));
+        let label = if staged {
+            format!(
+                "{} -> {}",
+                kind.text(kind.shown(&running)),
+                kind.text(kind.shown(&state))
+            )
+        } else {
+            kind.text(kind.shown(&state))
+        };
         if text.0 != label {
             text.0 = label;
+        }
+        let wanted = if staged { PENDING_COLOR } else { Color::WHITE };
+        if color.0 != wanted {
+            color.0 = wanted;
         }
     }
     for (hovered, pressed, mut background) in &mut arrows {
@@ -2011,18 +2263,21 @@ fn update_selectors(
 }
 
 /// Shows the selected AO technique's settings, and the upscaler options while
-/// an upscaler is selected.
+/// an upscaler is selected: what is staged, as the rows show it.
 #[allow(clippy::type_complexity)]
 fn update_groups(
+    heavy: HeavyRead,
+    staged: Res<Staged>,
     cameras: Query<&RenderFeatures, crate::MainView>,
     capabilities: Res<RendererCapabilities>,
     denoisers: Res<SolariDenoiserReasons>,
     mut ao_groups: Query<(&AoGroup, &mut Node), Without<UpscalerOptions>>,
     mut upscaler_options: Query<&mut Node, (With<UpscalerOptions>, Without<AoGroup>)>,
 ) {
-    let Ok(features) = cameras.single() else {
+    let (Ok(features), Some(running)) = (cameras.single(), heavy.running()) else {
         return;
     };
+    let features = &staged.overlay(&running).features(features);
     let display = |shown: bool| if shown { Display::Flex } else { Display::None };
     for (group, mut node) in &mut ao_groups {
         // The settings of what runs: nothing for a technique that cannot.
@@ -2231,7 +2486,10 @@ fn on_param_change(
     mut lighting: ResMut<LightingState>,
     mut day_night: ResMut<DayNight>,
     mut clouds: ResMut<Clouds>,
-    reflection: Option<ResMut<ReflectionResolution>>,
+    reflection: Option<Res<ReflectionResolution>>,
+    presentation: Res<Presentation>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut staged: ResMut<Staged>,
 ) {
     let Ok(slider) = sliders.get(change.source) else {
         return;
@@ -2289,10 +2547,48 @@ fn on_param_change(
             }
         }
         ParamKind::CloudCover => clouds.cover = value,
+        // It reallocates the street cubemap: staged, as a heavy row is.
         ParamKind::ReflectionResolution => {
-            if let Some(mut reflection) = reflection {
-                reflection.percent = value;
-            }
+            let running = Heavy::of(
+                &features,
+                &cortao,
+                reflection.map_or(100.0, |reflection| reflection.percent),
+                windows.single().is_ok_and(is_fullscreen),
+                presentation.vsync,
+            );
+            let mut target = staged.overlay(&running);
+            target.reflection_percent = value;
+            staged.stage(target, &running);
+        }
+    }
+}
+
+/// The reflection resolution slider shows what is staged (in orange), and
+/// goes back to what runs on Revert.
+fn sync_reflection_slider(
+    heavy: HeavyRead,
+    staged: Res<Staged>,
+    mut commands: Commands,
+    sliders: Query<(Entity, &ParamSlider, &SliderValue)>,
+    mut texts: Query<(&ParamSlider, &mut TextColor), With<ParamValueText>>,
+) {
+    let Some(running) = heavy.running() else {
+        return;
+    };
+    let wanted = staged.overlay(&running).reflection_percent;
+    for (entity, kind, value) in &sliders {
+        if kind.0 == ParamKind::ReflectionResolution && (value.0 - wanted).abs() > 0.01 {
+            commands.entity(entity).insert(SliderValue(wanted));
+        }
+    }
+    let color = if staged.contains(Field::ReflectionResolution) {
+        PENDING_COLOR
+    } else {
+        VALUE_COLOR
+    };
+    for (kind, mut text_color) in &mut texts {
+        if kind.0 == ParamKind::ReflectionResolution && text_color.0 != color {
+            text_color.0 = color;
         }
     }
 }
@@ -2431,7 +2727,7 @@ fn update_button_visuals(
     }
 }
 
-fn style_button(
+pub(crate) fn style_button(
     background: &mut BackgroundColor,
     border: &mut BorderColor,
     selected: bool,
@@ -2501,6 +2797,7 @@ mod tests {
             street_probe: true,
             quality_refused: Vec::new(),
             quality_held: None,
+            reflection_percent: 100.0,
         }
     }
 
@@ -2771,45 +3068,153 @@ mod tests {
     }
 
     #[test]
+    fn heavy_rows_are_staged_and_light_rows_are_not() {
+        let heavy: Vec<SelectorKind> = ALL_ROWS.into_iter().filter(|kind| kind.heavy()).collect();
+        assert_eq!(
+            heavy,
+            [
+                SelectorKind::Upscaler,
+                SelectorKind::UpscalerQuality,
+                SelectorKind::FrameGen,
+                SelectorKind::Ao,
+                SelectorKind::CacaoResolution,
+                SelectorKind::HbaoResolution,
+                SelectorKind::CortaoResolution,
+                SelectorKind::Lighting,
+                SelectorKind::Denoiser,
+                SelectorKind::Restir,
+                SelectorKind::WindowMode,
+                SelectorKind::Vsync,
+            ]
+        );
+        // Only the window and vsync ask to be confirmed.
+        let display: Vec<SelectorKind> = ALL_ROWS
+            .into_iter()
+            .filter(|kind| kind.fields().iter().any(|field| field.display()))
+            .collect();
+        assert_eq!(display, [SelectorKind::WindowMode, SelectorKind::Vsync]);
+    }
+
+    #[test]
+    fn the_arrows_step_on_from_what_is_staged() {
+        let running = amd_on_vulkan();
+        let mut staged = Staged::default();
+        // Two presses of the Anti-aliasing arrow: TAA -> FSR 1 -> FSR 3.1,
+        // and nothing runs yet.
+        for _ in 0..2 {
+            let state = running.with_heavy(&staged.overlay(&running.heavy()));
+            let choice = SelectorKind::Upscaler
+                .stepped(&state, 1)
+                .expect("an upscaler");
+            let mut target = staged.overlay(&running.heavy());
+            SelectorKind::Upscaler.stage(choice, &mut target, &state);
+            staged.stage(target, &running.heavy());
+        }
+        assert_eq!(staged.fields(), [Field::Upscaler]);
+        let state = running.with_heavy(&staged.overlay(&running.heavy()));
+        assert_eq!(
+            SelectorKind::Upscaler.shown(&state),
+            Choice::Upscaler(UpscalerTechnique::Fsr31)
+        );
+        assert_eq!(running.features.upscaler, UpscalerTechnique::Off);
+        // The staged upscaler has frame generation: its row is offered.
+        assert_eq!(
+            SelectorKind::FrameGen.stepped(&state, 1),
+            Some(Choice::Flag(true))
+        );
+        // A staged denoiser brings its ReSTIR setting, as the row did.
+        let mut target = staged.overlay(&running.heavy());
+        target.lighting = LightingTechnique::Solari;
+        let solari = running.with_heavy(&target);
+        SelectorKind::Denoiser.stage(Choice::Denoiser(SolariDenoiser::Svgf), &mut target, &solari);
+        assert_eq!(target.restir, SolariDenoiser::Svgf.default_restir());
+    }
+
+    #[test]
+    fn a_staged_quality_is_shown_over_the_one_the_gate_holds() {
+        let mut running = amd_on_vulkan();
+        running.features.upscaler = UpscalerTechnique::Xess;
+        running.features.upscaler_quality = UpscalerQuality::NativeAa;
+        running.quality_held = Some(UpscalerQuality::Quality);
+        let mut target = running.heavy();
+        target.upscaler_quality = UpscalerQuality::Performance;
+        assert_eq!(
+            SelectorKind::UpscalerQuality.shown(&running.with_heavy(&target)),
+            Choice::UpscalerQuality(UpscalerQuality::Performance)
+        );
+        // Nothing staged: the held quality is what runs and what is shown.
+        assert_eq!(
+            SelectorKind::UpscalerQuality.shown(&running.with_heavy(&running.heavy())),
+            Choice::UpscalerQuality(UpscalerQuality::Quality)
+        );
+    }
+
+    #[test]
+    fn the_menu_fuzz_stages_by_default_and_can_apply_at_once() {
+        let fuzz = MenuFuzz::parse("30").expect("parsed");
+        assert_eq!((fuzz.every, fuzz.immediate), (30, false));
+        assert!(fuzz.rows.is_empty());
+        let fuzz = MenuFuzz::parse("30,7,Upscaler|Lighting").expect("parsed");
+        assert_eq!(fuzz.rows, ["Upscaler", "Lighting"]);
+        assert!(!fuzz.immediate);
+        let fuzz = MenuFuzz::parse("30,7,Upscaler|Lighting,immediate").expect("parsed");
+        assert_eq!(fuzz.rows, ["Upscaler", "Lighting"]);
+        assert!(fuzz.immediate);
+        // Rows may be left out.
+        let fuzz = MenuFuzz::parse("10,3,,immediate").expect("parsed");
+        assert!(fuzz.rows.is_empty() && fuzz.immediate);
+        assert!(MenuFuzz::parse("x").is_none());
+        // The same seed gives the same presses.
+        assert_eq!(
+            MenuFuzz::parse("30,7").map(|mut fuzz| fuzz.next()),
+            MenuFuzz::parse("30,7").map(|mut fuzz| fuzz.next())
+        );
+        assert!((1..=4).contains(&MenuFuzz::parse("30,7").expect("parsed").until_apply));
+    }
+
+    /// Every row of the menus.
+    const ALL_ROWS: [SelectorKind; 35] = [
+        SelectorKind::Upscaler,
+        SelectorKind::UpscalerQuality,
+        SelectorKind::FrameGen,
+        SelectorKind::Ao,
+        SelectorKind::VbaoQuality,
+        SelectorKind::CacaoQuality,
+        SelectorKind::CacaoResolution,
+        SelectorKind::HbaoQuality,
+        SelectorKind::HbaoResolution,
+        SelectorKind::CortaoResolution,
+        SelectorKind::Lighting,
+        SelectorKind::Denoiser,
+        SelectorKind::Restir,
+        SelectorKind::SunShadows,
+        SelectorKind::ShadowQuality,
+        SelectorKind::ContactShadows,
+        SelectorKind::LampRange,
+        SelectorKind::CloudQuality,
+        SelectorKind::Lamps,
+        SelectorKind::Translucency,
+        SelectorKind::Clouds,
+        SelectorKind::CloudShade,
+        SelectorKind::DayCycle,
+        SelectorKind::AutoExposure,
+        SelectorKind::Mode,
+        SelectorKind::StaticCamera,
+        SelectorKind::WindowMode,
+        SelectorKind::Vsync,
+        SelectorKind::FpsLimit,
+        SelectorKind::Stats,
+        SelectorKind::PlaceReadout,
+        SelectorKind::BloomPass,
+        SelectorKind::TransmissionPass,
+        SelectorKind::StreetReflections,
+        SelectorKind::AoView,
+    ];
+
+    #[test]
     fn every_selector_names_its_values() {
         let state = amd_on_vulkan();
-        for kind in [
-            SelectorKind::Upscaler,
-            SelectorKind::UpscalerQuality,
-            SelectorKind::FrameGen,
-            SelectorKind::Ao,
-            SelectorKind::VbaoQuality,
-            SelectorKind::CacaoQuality,
-            SelectorKind::CacaoResolution,
-            SelectorKind::HbaoQuality,
-            SelectorKind::HbaoResolution,
-            SelectorKind::CortaoResolution,
-            SelectorKind::Lighting,
-            SelectorKind::Denoiser,
-            SelectorKind::Restir,
-            SelectorKind::SunShadows,
-            SelectorKind::ShadowQuality,
-            SelectorKind::ContactShadows,
-            SelectorKind::LampRange,
-            SelectorKind::CloudQuality,
-            SelectorKind::Lamps,
-            SelectorKind::Translucency,
-            SelectorKind::Clouds,
-            SelectorKind::CloudShade,
-            SelectorKind::DayCycle,
-            SelectorKind::AutoExposure,
-            SelectorKind::Mode,
-            SelectorKind::StaticCamera,
-            SelectorKind::WindowMode,
-            SelectorKind::Vsync,
-            SelectorKind::FpsLimit,
-            SelectorKind::Stats,
-            SelectorKind::PlaceReadout,
-            SelectorKind::BloomPass,
-            SelectorKind::TransmissionPass,
-            SelectorKind::StreetReflections,
-            SelectorKind::AoView,
-        ] {
+        for kind in ALL_ROWS {
             assert!(!kind.label().is_empty());
             let choices = kind.choices();
             assert!(choices.contains(&kind.current(&state)), "{kind:?}");

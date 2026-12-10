@@ -30,7 +30,7 @@ use bevy::{
     },
     prelude::*,
     render::render_resource::Face,
-    window::{MonitorSelection, PrimaryWindow, WindowMode, WindowPosition},
+    window::{MonitorSelection, WindowMode, WindowPosition},
     world_serialization::WorldInstanceReady,
 };
 use bevy_cortao::{Cortao, CortaoDisplay};
@@ -41,6 +41,7 @@ use bevy_render_targets::{
 
 #[cfg(feature = "solari")]
 mod ao_reference;
+mod apply;
 mod bench;
 mod capture;
 mod capture_plan;
@@ -49,6 +50,7 @@ mod clouds;
 mod display;
 mod loading;
 mod pause;
+mod persist;
 mod settings;
 mod solari_reference;
 mod street_probe;
@@ -69,6 +71,15 @@ fn main() -> AppExit {
     ) {
         eprintln!("{refusal}");
         std::process::exit(2);
+    }
+
+    // The settings file and the safe mode (`persist.rs`): read before the
+    // window is made, which takes its mode and present mode from it.
+    let persistence = persist::Persistence::begin(cli.benchmark());
+    let fullscreen = persistence.start.fullscreen().unwrap_or(cli.fullscreen());
+    let mut presentation = display::Presentation::from_env();
+    if let Some(vsync) = persistence.start.vsync() {
+        presentation.vsync = vsync;
     }
 
     let mut app = App::new();
@@ -102,7 +113,7 @@ fn main() -> AppExit {
                 title: "Bistro".into(),
                 resolution: bevy::window::WindowResolution::new(cli.width(), cli.height())
                     .with_scale_factor_override(1.0),
-                mode: if cli.fullscreen() {
+                mode: if fullscreen {
                     // `Current` can fail before the window has a monitor on the
                     // Intel display; the primary monitor is the laptop panel.
                     WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
@@ -111,7 +122,7 @@ fn main() -> AppExit {
                 },
                 // Vsync, except in a benchmark (see `bench`); `BISTRO_PRESENT`
                 // fixes the mode for both.
-                present_mode: display::Presentation::from_env().mode(),
+                present_mode: presentation.mode(),
                 ..default()
             }),
             ..default()
@@ -144,6 +155,8 @@ fn main() -> AppExit {
             elevation_deg: cli.sun_elevation(),
         })
         .add_plugins(display::DisplayPlugin)
+        .insert_resource(persistence)
+        .add_plugins((apply::ApplyPlugin, persist::PersistPlugin))
         .add_plugins(SettingsPlugin)
         .add_plugins(pause::PausePlugin)
         .add_plugins(bench::BenchPlugin {
@@ -244,7 +257,15 @@ fn main() -> AppExit {
 
     // The plan's exit code (3 for a step that failed) is the process's:
     // `AppExit` is a `Termination`.
-    app.run()
+    let exit = app.run();
+    // A clean exit ends the session (`persist.rs`; the last frame did it
+    // already, where it saw the exit).
+    if exit == AppExit::Success
+        && let Some(mut persistence) = app.world_mut().get_resource_mut::<persist::Persistence>()
+    {
+        persistence.end_session();
+    }
+    exit
 }
 
 /// The GPU's class: it picks the starting values of [`SceneDetail`].
@@ -1272,6 +1293,13 @@ pub(crate) struct DisplayState {
     windowed_position: Option<IVec2>,
 }
 
+impl DisplayState {
+    /// The window's size before it went fullscreen.
+    pub(crate) fn windowed_size(&self) -> Option<Vec2> {
+        self.windowed_size
+    }
+}
+
 const GRAPH_BARS: usize = 88;
 const GRAPH_HEIGHT: f32 = 48.0;
 const GRAPH_MAX_MS: f32 = 33.3;
@@ -1783,13 +1811,17 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The keys. `U`, `Y`, `F`, `L` and `O` change heavy settings: like their
+/// menu rows they stage the change (`apply.rs`), and `Enter` applies what is
+/// staged.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     capabilities: Res<RendererCapabilities>,
     memory: Option<Res<bevy_render_targets::GpuMemoryGate>>,
     mut mode: ResMut<CameraMode>,
-    mut features: Query<&mut RenderFeatures, crate::MainView>,
+    heavy: apply::HeavyRead,
+    mut staged: ResMut<apply::Staged>,
     mut cameras: Query<(Entity, &mut Transform), crate::MainView>,
     mut free_cameras: Query<&mut FreeCameraState, crate::MainView>,
     paused: Res<pause::Paused>,
@@ -1858,9 +1890,18 @@ pub(crate) fn controls(
         }
     }
 
-    let Ok(mut features) = features.single_mut() else {
+    // Enter (not Alt+Enter, the window): apply what is staged.
+    if !alt_pressed
+        && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter))
+    {
+        staged.request_apply();
+    }
+
+    // The heavy keys step on from what is staged, and stage.
+    let Some(running) = heavy.running() else {
         return;
     };
+    let mut features = staged.overlay(&running);
 
     if keys.just_pressed(KeyCode::KeyL) {
         let next = match features.lighting {
@@ -1924,6 +1965,10 @@ pub(crate) fn controls(
 
     if keys.just_pressed(KeyCode::KeyF) && !alt_pressed {
         features.frame_generation = !features.frame_generation;
+    }
+
+    if features != staged.overlay(&running) {
+        staged.stage(features, &running);
     }
 }
 
@@ -2007,10 +2052,12 @@ fn frame_color(ms: f32) -> Color {
     }
 }
 
+/// `Alt+Enter`: windowed or fullscreen, staged as the Window row stages it
+/// (`Enter` or Apply makes it; it is kept once confirmed).
 fn toggle_fullscreen(
     keys: Res<ButtonInput<KeyCode>>,
-    mut display: ResMut<DisplayState>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    heavy: apply::HeavyRead,
+    mut staged: ResMut<apply::Staged>,
 ) {
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     let enter = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter);
@@ -2018,11 +2065,12 @@ fn toggle_fullscreen(
         return;
     }
 
-    let Ok(mut window) = windows.single_mut() else {
+    let Some(running) = heavy.running() else {
         return;
     };
-    let fullscreen = is_fullscreen(&window);
-    set_fullscreen(&mut window, &mut display, !fullscreen);
+    let mut target = staged.overlay(&running);
+    target.fullscreen = !target.fullscreen;
+    staged.stage(target, &running);
 }
 
 pub(crate) fn is_fullscreen(window: &Window) -> bool {
