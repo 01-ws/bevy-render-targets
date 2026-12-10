@@ -241,11 +241,25 @@ benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
   2. from the exposure the plan started with (or the day clock's), the
      demo's auto exposure runs, adapting `metering.speed` stops a second
      (default 6; Bevy's own is 1 to 3);
-  3. its result is read back from the GPU every 0.25 s (a `bevy_post_process`
-     patch, `AutoExposureReadings`); when it moves less than
-     `metering.stable_threshold` stops (default 0.005) four times in a row,
-     or after `metering.max_seconds` (default 20), it is taken: auto exposure
-     adds that many stops, so the camera's `Exposure::ev100` is lowered by it;
+  3. every frame auto exposure works out a *target* from that frame's
+     picture alone (its luminance histogram, the darkest and brightest tenth
+     left out, then the demo's compensation curve) and moves its exposure
+     towards it at `metering.speed`. The target is read back from the GPU (a
+     `bevy_post_process` patch, `AutoExposureReadings`), not the exposure:
+     where the exposure has got to when sampling stops depends on the frame
+     rate, the target does not. Readings are averaged over the newest second
+     (at least 8 readings); when the mean of the window's newer half is
+     within `metering.stable_threshold` stops (default 0.005) of the older
+     half's, and the street's reflection cubemap is the one for this
+     exposure (metering puts the camera back to its starting exposure, and
+     the street probe takes a new cubemap for that after a rest of up to
+     2 s; readings before it is in do not count), the window's mean is
+     taken. After `metering.max_seconds` (default 20) the newest window is
+     taken as it is. Auto exposure adds that many stops, so the camera's
+     `Exposure::ev100` is lowered by it. Noise (TAA jitter, CORTAO's
+     rotation, a mean that sits on a step of the compensation curve's
+     256-entry table) averages out in the window; a picture still settling
+     does not, and is waited out;
   4. auto exposure goes off, the exposure is held there (the day clock does
      not move it), and the camera is put back in the state the plan asked
      for, from a camera cut. The plan's next `settle` follows.
@@ -263,10 +277,22 @@ metering = { max_seconds = 20, stable_threshold = 0.005, speed = 6, set = { ao =
 Each line records `exposure_ev100` (the camera's exposure while it was
 captured), `exposure_mode` (`metered`, `fixed`, or `auto` when auto exposure
 ran) and `exposure_plan`. The first line after a metering has `metering`:
-`camera`, `ev100`, `from_ev100`, `auto_exposure_stops`, `seconds`, `frames`,
-`samples`, `last_samples`, `converged` (`false` when `max_seconds` was up:
-the log warns), `cached` (`true` when taken from an earlier metering, or
-from `exposure_from`, then with `from_run`).
+`camera`, `ev100`, `from_ev100`, `auto_exposure_stops` (the stops taken),
+`target_stops` (the same: they come from the target), `target_drift` (the
+newer half's mean less the older half's, in stops), `window_readings` and
+`window_seconds` (the window averaged), `adapted_stops` (where the exposure
+itself had got to in the last reading: not used, for comparison),
+`seconds`, `frames`, `samples` (frames read back), `last_samples` (the last
+five targets), `converged` (`false` when `max_seconds` was up: the log
+warns), `cached` (`true` when taken from an earlier metering, or from
+`exposure_from`, then with `from_run`).
+
+Two runs metering the same camera, in separate processes and at any frame
+rate, freeze the same EV100 to within about `stable_threshold`, as long as
+the picture they meter is the same. Metering used to take the exposure
+itself once it moved less than `stable_threshold` between 0.25 s samples,
+four times in a row; at 45 fps two runs of the same cameras differed by up
+to 0.66 stops.
 
 `exposure_from = "<another run>.jsonl"` (relative to the plan) takes the
 exposures that run metered (its lines' `exposure_ev100`, by camera and

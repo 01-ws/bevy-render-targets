@@ -19,8 +19,10 @@ pub(super) struct AutoExposureBuffers {
 pub(super) struct AutoExposureBuffer {
     pub(super) state: StorageBuffer<f32>,
     pub(super) settings: UniformBuffer<AutoExposureUniform>,
-    // bevy-render-targets patch: `state` is copied here and read back for
-    // `AutoExposureReadings`; `readback_state` is one of the `READBACK_*`.
+    // bevy-render-targets patch: what the shader metered this frame (its `Metered`).
+    pub(super) metered: Buffer,
+    // bevy-render-targets patch: `state` and `metered` are copied here (`READBACK_SIZE`)
+    // and read back for `AutoExposureReadings`; `readback_state` is one of the `READBACK_*`.
     pub(super) readback: Buffer,
     pub(super) readback_state: Arc<AtomicU8>,
     /// The main-world camera.
@@ -31,6 +33,11 @@ pub(super) struct AutoExposureBuffer {
 pub(super) const READBACK_IDLE: u8 = 0;
 pub(super) const READBACK_COPIED: u8 = 1;
 pub(super) const READBACK_MAPPING: u8 = 2;
+
+/// bevy-render-targets patch: the size of the shader's `Metered` (four 4-byte fields).
+pub(super) const METERED_SIZE: u64 = 16;
+/// bevy-render-targets patch: the read-back holds the state (an `f32`), then `Metered`.
+pub(super) const READBACK_SIZE: u64 = 4 + METERED_SIZE;
 
 #[derive(Resource)]
 pub(super) struct ExtractedStateBuffers {
@@ -98,9 +105,16 @@ pub(super) fn prepare_buffers(
                 let value = entry.insert(AutoExposureBuffer {
                     state,
                     settings: UniformBuffer::from(settings),
+                    // bevy-render-targets patch: written by the shader, copied out.
+                    metered: device.create_buffer(&BufferDescriptor {
+                        label: Some("auto exposure metered"),
+                        size: METERED_SIZE,
+                        usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    }),
                     readback: device.create_buffer(&BufferDescriptor {
                         label: Some("auto exposure readback"),
-                        size: 4,
+                        size: READBACK_SIZE,
                         usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),

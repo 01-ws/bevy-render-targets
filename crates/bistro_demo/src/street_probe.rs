@@ -251,6 +251,18 @@ impl Capture {
     pub(crate) fn settled(&self) -> bool {
         self.taken >= 2 && self.queued == 0 && self.face.is_none() && self.filter == 0
     }
+
+    /// Settled, and no new cubemap is due: the light now (the exposure among
+    /// it) is not different enough from the one the cubemap was taken under
+    /// to take another. One that is due waits until [`REST`] seconds after
+    /// the last one began.
+    pub(crate) fn current(&self) -> bool {
+        self.settled()
+            && match (self.now, self.light) {
+                (Some(now), Some(taken)) => !now.differs(taken),
+                _ => true,
+            }
+    }
 }
 
 pub(crate) struct StreetProbePlugin;
@@ -916,6 +928,40 @@ mod tests {
                 assert!(face_size(height, percent).is_power_of_two());
             }
         }
+    }
+
+    #[test]
+    fn a_cubemap_due_for_another_exposure_is_not_current() {
+        let light = Light {
+            sun: Vec3::new(0.3, -0.8, 0.5).normalize(),
+            lux: 100_000.0,
+            lamps: 0.0,
+            ev100: 13.5,
+            shade: 1.0,
+            clouds: false,
+        };
+        let mut capture = Capture {
+            taken: 3,
+            light: Some(light),
+            now: Some(light),
+            ..default()
+        };
+        assert!(capture.settled() && capture.current());
+        // A metering puts the camera back to its starting exposure, two
+        // stops from the one the cubemap was taken with: a new one is due,
+        // after the rest.
+        capture.now = Some(Light {
+            ev100: 11.5,
+            ..light
+        });
+        assert!(capture.settled());
+        assert!(!capture.current());
+        // Within half a stop it is not.
+        capture.now = Some(Light {
+            ev100: 13.2,
+            ..light
+        });
+        assert!(capture.current());
     }
 
     #[test]

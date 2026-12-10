@@ -400,13 +400,34 @@ does.
 
 Bevy keeps auto exposure's result in a GPU buffer only. Capture plans with
 `exposure = "metered"` (docs/capture-plan.md) need it on the CPU, to freeze
-it into the camera's `Exposure`:
+it into the camera's `Exposure`.
 
-- each view's buffer gets a 4-byte `MAP_READ` copy; the node copies the
-  state into it after its passes when the last copy has been read
-  (`buffers.rs`, `READBACK_*`), and `map_readbacks` maps it in
-  `RenderSystems::Cleanup`, after the frame is submitted, as `gpu_readback`
-  does;
-- the value, in stops added to the view's exposure, goes to
-  `AutoExposureReadings`, a resource shared by the main and render worlds,
-  by main-world camera. It is a frame or two late.
+`compute_average` (`auto_exposure.wesl`) works out a target exposure every
+frame from that frame's histogram (the mean log2 luminance between the
+`filter` percentiles, then the compensation curve), and moves the smoothed
+state towards it at `speed_brighten`/`speed_darken`, exponentially within
+`exponential_transition_distance` of it. The state is only where the
+adaptation has got to; the target is what it settles at, and depends on the
+picture alone. Metering reads the target:
+
+- the shader writes `Metered` (binding 9, 16 bytes: `target_exposure`,
+  `avg_log_lum`, `count`, `frame` = `globals.frame_count`) next to the
+  state; `pipeline.rs` has the binding, `buffers.rs` the buffer
+  (`METERED_SIZE`);
+- each view's buffers get a 20-byte `MAP_READ` copy (`READBACK_SIZE`): the
+  node copies the state to bytes 0-3 and `Metered` to 4-19 after its passes
+  when the last copy has been read (`READBACK_*`), and `map_readbacks` maps
+  it in `RenderSystems::Cleanup`, after the frame is submitted, as
+  `gpu_readback` does;
+- the values go to `AutoExposureReadings`, a resource shared by the main and
+  render worlds, by main-world camera. `get` is the state in stops added to
+  the view's exposure, as before; `reading` is an `AutoExposureReading` with
+  the state (`stops`), the target (`target_stops`), `mean_log_luminance`,
+  `count` and the `frame` it was computed on (a new frame is a new reading;
+  frames whose copy would land on one still being read have none). It is a
+  frame or two late.
+  `insert(camera, stops)` stands in for the GPU in tests: a new frame with
+  state and target both at `stops`.
+
+Tests in `mod.rs` check the read-back's layout
+(`cargo test -p bevy_post_process --lib auto_exposure`).

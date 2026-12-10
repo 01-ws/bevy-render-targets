@@ -387,10 +387,16 @@ enum RunPhase {
         key: MeterKey,
         started: Instant,
         frames: u32,
-        next_sample: Instant,
-        /// Auto exposure's readings, in stops, one per sample.
-        samples: Vec<f32>,
-        calm: u32,
+        /// The GPU frame of the last reading taken.
+        last_frame: Option<u32>,
+        /// Auto exposure's target, one per frame read back: seconds since
+        /// metering started, stops. Cleared while the street's cubemap is
+        /// not the one for this light.
+        targets: Vec<(f32, f32)>,
+        /// All the targets read, for the line.
+        readings_taken: u32,
+        /// Where the adaptation had got to in the last reading, in stops.
+        adapted: Option<f32>,
     },
     Saving {
         line: String,
@@ -832,38 +838,52 @@ fn step(
             key,
             started,
             frames,
-            mut next_sample,
-            mut samples,
-            mut calm,
+            mut last_frame,
+            mut targets,
+            mut readings_taken,
+            mut adapted,
         } => {
             let frames = frames + 1;
-            let threshold = run.plan.metering.stable_threshold;
-            if now >= next_sample {
-                next_sample = now + SAMPLE_EVERY;
-                let reading =
-                    camera_entity(controls).and_then(|camera| controls.readings.get(camera));
-                if let Some(stops) = reading {
-                    match samples.last() {
-                        Some(last) if (stops - last).abs() < threshold => calm += 1,
-                        Some(_) => calm = 0,
-                        None => {}
-                    }
-                    samples.push(stops);
-                }
-            }
             let waited = (now - started).as_secs_f32();
-            let still = calm >= STILL_SAMPLES && frames >= 10;
+            let reading =
+                camera_entity(controls).and_then(|camera| controls.readings.reading(camera));
+            if let Some(reading) = reading.filter(|reading| Some(reading.frame) != last_frame) {
+                last_frame = Some(reading.frame);
+                adapted = Some(reading.stops);
+                readings_taken += 1;
+                // A new cubemap changes the picture: what was read before it
+                // does not count.
+                if !reflections_current(controls, readings) {
+                    targets.clear();
+                }
+                targets.push((waited, reading.target_stops));
+            }
+            let window = meter_window(&targets);
+            let still = window.is_some_and(|window| {
+                window.still(run.plan.metering.stable_threshold)
+                    && reflections_current(controls, readings)
+            });
             if still || waited >= run.plan.metering.max_seconds {
-                finish_metering(run, key, waited, frames, &samples, still, controls)?;
+                let metered = Metered {
+                    seconds: waited,
+                    frames,
+                    readings: readings_taken,
+                    targets: &targets,
+                    window,
+                    adapted,
+                    still,
+                };
+                finish_metering(run, key, &metered, controls)?;
                 RunPhase::Next
             } else {
                 RunPhase::Metering {
                     key,
                     started,
                     frames,
-                    next_sample,
-                    samples,
-                    calm,
+                    last_frame,
+                    targets,
+                    readings_taken,
+                    adapted,
                 }
             }
         }
@@ -1084,9 +1104,10 @@ fn meter_if_new(
         key,
         started: now,
         frames: 0,
-        next_sample: now + SAMPLE_EVERY,
-        samples: Vec::new(),
-        calm: 0,
+        last_frame: None,
+        targets: Vec::new(),
+        readings_taken: 0,
+        adapted: None,
     }))
 }
 
@@ -1096,13 +1117,13 @@ fn meter_if_new(
 fn finish_metering(
     run: &mut PlanRun,
     key: MeterKey,
-    seconds: f32,
-    frames: u32,
-    samples: &[f32],
-    still: bool,
+    metered: &Metered,
     controls: &mut Controls,
 ) -> Result<(), String> {
-    let Some(&stops) = samples.last() else {
+    let seconds = metered.seconds;
+    // The target over the window; after `max_seconds` without one that
+    // held still, over the newest window there is (or what was read).
+    let Some(stops) = metered.stops() else {
         return Err(format!(
             "camera {}: auto exposure gave no reading in {:.0} s",
             key.0, seconds
@@ -1120,29 +1141,42 @@ fn finish_metering(
     freeze_exposure(controls, ev100);
     run.metered.insert(key, ev100);
     run.metered_key = Some(key);
-    if !still {
+    let last: Vec<f64> = metered
+        .targets
+        .iter()
+        .rev()
+        .take(5)
+        .rev()
+        .map(|&(_, target)| round3(target))
+        .collect();
+    if !metered.still {
         warn!(
-            "plan: camera {}: auto exposure still moving after {seconds:.1} s (last samples {:?})",
+            "plan: camera {}: auto exposure's target still moving after {seconds:.1} s (drift {:?} stops, last targets {last:?})",
             key.0,
-            &samples[samples.len().saturating_sub(4)..]
+            metered.window.map(|window| window.drift),
         );
     }
     info!(
-        "plan: camera {}: metered EV100 {ev100:.3} ({from:.3} {:+.3} stops) in {seconds:.2} s, {} samples",
+        "plan: camera {}: metered EV100 {ev100:.3} ({from:.3} {:+.3} stops, target over {} readings) in {seconds:.2} s",
         key.0,
         -stops,
-        samples.len()
+        metered.window.map_or(0, |window| window.readings),
     );
     run.metering_note = Some(json!({
         "camera": key.0,
         "ev100": round3(ev100),
         "from_ev100": round3(from),
         "auto_exposure_stops": round3(stops),
+        "target_stops": round3(stops),
+        "target_drift": metered.window.map(|window| round4(window.drift)),
+        "window_readings": metered.window.map(|window| window.readings),
+        "window_seconds": metered.window.map(|window| round3(window.seconds)),
+        "adapted_stops": metered.adapted.map(round3),
         "seconds": round3(seconds),
-        "frames": frames,
-        "samples": samples.len(),
-        "last_samples": samples.iter().rev().take(5).rev().map(|s| round3(*s)).collect::<Vec<_>>(),
-        "converged": still,
+        "frames": metered.frames,
+        "samples": metered.readings,
+        "last_samples": last,
+        "converged": metered.still,
         "cached": false,
     }));
     // Back to what the plan asked for, from a cut.
@@ -1250,14 +1284,27 @@ fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String>
 
 /// The street's reflection cubemap is finished, or there is none to wait for.
 fn reflections_settled(controls: &Controls, readings: &Readings) -> bool {
-    let solari = controls.cameras.single().is_ok_and(|(_, features, ..)| {
+    // Solari traces its reflections and has no use for the cubemap.
+    solari_lit(controls) || readings.probe.as_ref().is_none_or(|probe| probe.settled())
+}
+
+/// As [`reflections_settled`], and no new cubemap is due either: the light
+/// (or the exposure) is the one the cubemap was taken under. Metering puts
+/// the camera back to the exposure it starts from, and the street probe takes
+/// a new cubemap for that only once [`street_probe`]'s rest is over: until it
+/// is in, the picture is not the one to meter.
+fn reflections_current(controls: &Controls, readings: &Readings) -> bool {
+    solari_lit(controls) || readings.probe.as_ref().is_none_or(|probe| probe.current())
+}
+
+/// The camera is lit by Solari (which this machine can run).
+fn solari_lit(controls: &Controls) -> bool {
+    controls.cameras.single().is_ok_and(|(_, features, ..)| {
         features.lighting == LightingTechnique::Solari
             && controls
                 .capabilities
                 .supports_lighting(LightingTechnique::Solari)
-    });
-    // Solari traces its reflections and has no use for the cubemap.
-    solari || readings.probe.as_ref().is_none_or(|probe| probe.settled())
+    })
 }
 
 fn window_size(window: &WindowControl) -> Option<[u32; 2]> {
@@ -1396,6 +1443,89 @@ fn capture_line(
         line = bench::with_field(&line, key, value.to_string());
     }
     Ok(line)
+}
+
+/// Metering reads auto exposure's target, not its exposure: the exposure
+/// only moves towards the target (at `metering.speed`, exponentially near
+/// it), so where it is when sampling stops depends on the frame rate and on
+/// when the sampling started. The target is computed from each frame's
+/// picture alone. It is averaged over the newest window of readings: at
+/// least [`METER_SPAN`] seconds and [`METER_READINGS`] readings.
+const METER_SPAN: f32 = 1.0;
+const METER_READINGS: usize = 8;
+
+/// Auto exposure's target over the newest window of readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MeterWindow {
+    /// The mean target, in stops: what metering freezes.
+    mean: f32,
+    /// The mean of the window's newer half less that of its older half: how
+    /// far the target moved across the window.
+    drift: f32,
+    readings: usize,
+    /// From the window's first reading to its last.
+    seconds: f32,
+}
+
+impl MeterWindow {
+    /// The target holds still: it moved less than `threshold` stops across
+    /// the window. Noise (TAA jitter, CORTAO's rotation, a mean that sits on
+    /// a step of the compensation curve's 256-entry table) averages out in
+    /// the halves; a picture still settling, or one that changed in the
+    /// window, does not.
+    fn still(&self, threshold: f32) -> bool {
+        self.drift.abs() < threshold
+    }
+}
+
+/// The window of `targets` (seconds since metering started, stops) that ends
+/// at the newest one: back to the first reading at least [`METER_SPAN`]
+/// before it, and at least [`METER_READINGS`] readings. `None` while there
+/// are not that many.
+fn meter_window(targets: &[(f32, f32)]) -> Option<MeterWindow> {
+    let &(newest, _) = targets.last()?;
+    if targets.len() < METER_READINGS {
+        return None;
+    }
+    let start = targets
+        .iter()
+        .rposition(|&(seconds, _)| newest - seconds >= METER_SPAN)?
+        .min(targets.len() - METER_READINGS);
+    let window = &targets[start..];
+    let mean = |part: &[(f32, f32)]| {
+        part.iter().map(|&(_, stops)| f64::from(stops)).sum::<f64>() / part.len() as f64
+    };
+    let (older, newer) = window.split_at(window.len() / 2);
+    Some(MeterWindow {
+        mean: mean(window) as f32,
+        drift: (mean(newer) - mean(older)) as f32,
+        readings: window.len(),
+        seconds: newest - window[0].0,
+    })
+}
+
+/// How a metering went: what [`finish_metering`] freezes, and the line.
+struct Metered<'a> {
+    seconds: f32,
+    frames: u32,
+    /// Frames read back.
+    readings: u32,
+    /// The targets that count (since the street's cubemap was last current).
+    targets: &'a [(f32, f32)],
+    window: Option<MeterWindow>,
+    /// Where the exposure had got to in the last reading.
+    adapted: Option<f32>,
+    still: bool,
+}
+
+impl Metered<'_> {
+    /// The stops metered: the window's mean target, or the last target
+    /// read if there was no window by `max_seconds`.
+    fn stops(&self) -> Option<f32> {
+        self.window
+            .map(|window| window.mean)
+            .or_else(|| self.targets.last().map(|&(_, stops)| stops))
+    }
 }
 
 /// Where a frame read back from the GPU leaves its block luma.
@@ -1551,6 +1681,10 @@ impl Settled {
 
 fn round3(value: f32) -> f64 {
     (f64::from(value) * 1000.0).round() / 1000.0
+}
+
+fn round4(value: f32) -> f64 {
+    (f64::from(value) * 10000.0).round() / 10000.0
 }
 
 fn mean(values: &[f32]) -> f32 {
@@ -2203,6 +2337,12 @@ mod tests {
         assert_eq!(lines[0]["metering"]["auto_exposure_stops"], 2.0);
         assert_eq!(lines[0]["metering"]["from_ev100"], 13.5);
         assert_eq!(lines[0]["metering"]["converged"], true);
+        // From the target, over a second of readings.
+        assert_eq!(lines[0]["metering"]["target_stops"], 2.0);
+        assert_eq!(lines[0]["metering"]["target_drift"], 0.0);
+        assert_eq!(lines[0]["metering"]["adapted_stops"], 2.0);
+        assert!(lines[0]["metering"]["window_readings"].as_u64().unwrap() >= 8);
+        assert!(lines[0]["metering"]["window_seconds"].as_f64().unwrap() >= 1.0);
         // Metered in the reference state, captured in the one asked for.
         assert_eq!(lines[0]["ao"], "Hbao");
         // The same camera: the same exposure, no metering.
@@ -2215,6 +2355,93 @@ mod tests {
         assert_eq!(ev(&lines[3]), 11.5);
         assert_eq!(lines[3]["metering"]["cached"], true);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Reads `target` (stops, by seconds) `rate` times a second from `phase`
+    /// on, as the metering phase does, until the window holds still: when,
+    /// and the window. `None` if not in 20 s.
+    fn meter(rate: f32, phase: f32, target: impl Fn(f32) -> f32) -> Option<(f32, MeterWindow)> {
+        let mut targets = Vec::new();
+        for i in 0..(20.0 * rate) as usize {
+            let seconds = phase + i as f32 / rate;
+            targets.push((seconds, target(seconds)));
+            if let Some(window) = meter_window(&targets).filter(|window| window.still(0.005)) {
+                return Some((seconds, window));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_still_target_is_metered_after_a_second_of_readings() {
+        // Not a second yet.
+        let targets: Vec<_> = (0..12).map(|i| (i as f32 * 0.05, 1.25)).collect();
+        assert_eq!(meter_window(&targets), None);
+        // A second, but fewer than eight readings (a slow machine).
+        let targets: Vec<_> = (0..6).map(|i| (i as f32 * 0.3, 1.25)).collect();
+        assert_eq!(meter_window(&targets), None);
+        let targets: Vec<_> = (0..30).map(|i| (i as f32 / 20.0, 1.25)).collect();
+        let window = meter_window(&targets).unwrap();
+        assert_eq!(window.mean, 1.25);
+        assert_eq!(window.drift, 0.0);
+        assert!(window.still(0.005));
+        // The newest second only.
+        assert_eq!(window.readings, 21);
+        assert!((window.seconds - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_target_on_a_step_of_the_curve_is_metered_at_its_mean() {
+        // The mean luminance sits on a step of the compensation table: the
+        // target flips between two entries (0.02 stops apart) from frame to
+        // frame. Readings never agree with one another to 0.005; their mean
+        // holds still.
+        let flip = |seconds: f32| {
+            if ((seconds * 40.0).round() as u32).is_multiple_of(3) {
+                0.52
+            } else {
+                0.5
+            }
+        };
+        let (_, window) = meter(40.0, 0.0, flip).unwrap();
+        assert!((window.mean - 0.5067).abs() < 0.003, "{window:?}");
+    }
+
+    #[test]
+    fn metering_waits_out_a_picture_that_is_still_settling() {
+        // The picture settling after the cut (temporal history): the target
+        // goes to 0.8 stops exponentially, 0.6 s time constant.
+        let settling = |seconds: f32| 0.8 - 0.6 * (-seconds / 0.6).exp();
+        let mut metered = Vec::new();
+        // About 45 and 150 frames a second (a reading every two or three
+        // frames), sampled from different phases.
+        for (rate, phase) in [(15.0, 0.0), (20.0, 0.013), (60.0, 0.004), (75.0, 0.009)] {
+            let (seconds, window) = meter(rate, phase, settling).unwrap();
+            assert!(seconds > 2.5, "{seconds} {window:?}");
+            metered.push(window.mean);
+        }
+        for stops in &metered {
+            assert!((stops - 0.8).abs() < 0.01, "{metered:?}");
+        }
+        // Runs at any frame rate agree to well within 0.02 stops.
+        let spread = metered.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            - metered.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(spread < 0.01, "{metered:?}");
+    }
+
+    #[test]
+    fn a_change_of_picture_in_the_window_is_waited_out() {
+        // Still at 0.5, then a new picture (a cubemap landing) at 0.9.
+        let step = |seconds: f32| if seconds >= 2.0 { 0.9 } else { 0.5 };
+        let targets: Vec<_> = (0..=40)
+            .map(|i| (i as f32 / 20.0, step(i as f32 / 20.0)))
+            .collect();
+        let window = meter_window(&targets).unwrap();
+        assert!(!window.still(0.005), "{window:?}");
+        // Metered once the window is all the new picture.
+        let (seconds, window) = meter(20.0, 1.05, step).unwrap();
+        assert!(seconds > 2.95, "{seconds}");
+        assert_eq!(window.mean, 0.9);
     }
 
     #[test]
