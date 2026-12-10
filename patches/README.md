@@ -2,8 +2,10 @@
 
 The workspace `Cargo.toml` replaces these crates through `[patch.crates-io]`.
 Each one is a copy of the published crate with the changes listed here, marked
-`bevy-render-targets patch` in the source. To drop the patch, delete both folders and their
-`[patch.crates-io]` lines.
+`bevy-render-targets patch` in the source. To drop a patch, delete that crate's folder and its
+`[patch.crates-io]` line. Five crates are patched: `wgpu-hal` and the four Bevy crates
+(`bevy_render`, `bevy_render_macros`, `bevy_pbr`, `bevy_post_process`). `bevy_render` and
+`bevy_render_macros` share one change (bindless materials on DX12) and go together.
 
 ## `wgpu-hal` 30.0.2: core Vulkan features for XeSS
 
