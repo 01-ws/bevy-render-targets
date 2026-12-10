@@ -39,7 +39,7 @@ TOML. Top-level keys, all optional:
 | `reference` | none | `"pathtraced"`: every capture is the path-traced Solari reference (see "Path-traced reference"). Needs `deterministic = true` |
 | `reference_samples` | `4096` | With `reference`: the samples per pixel every `settle` waits for (a settle's `samples` overrides it) |
 | `reference_max_seconds` | `3600` | With `reference`: the longest a settle waits for them; a settle cut short is recorded `converged: false` |
-| `warmup_seconds` | `10` | Seconds after the scene is in (both glTF scenes and their lights) before the first step: pipelines compile, the street's reflections are taken |
+| `warmup_seconds` | `10` | Seconds after the scene is ready to render (the loading screen's readiness: files loaded, scenes placed, uploads done, pipelines compiled, the street's reflections taken, 10 calm frames; see `docs/bistro.md`, "Loading screen") before the first step: upscaler history and exposure settle |
 | `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
 | `screenshots` | `<out without .jsonl>/` | The folder for `<capture name>.png` (relative to the plan) |
 | `[defaults]` | | What `settle`, `capture` and `matrix` steps leave out: `settle_frames` (60), `settle_seconds` (1.0), `settle_max_seconds` (30), `settle_until_stable` (false), `settle_stable_threshold` (0.05), `capture_frames` (240) |
@@ -215,7 +215,11 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
   blank frame or window that stays wrong; and whatever else stops a plan:
   a rendering error (the swapchain refusing an exclusive mode, a surface
   lost on the mode change: the plan replaces Bevy's render error handler),
-  a panic (a hook prints the panic, then exits 3), or no frame for 60 s.
+  a panic (a hook prints the panic, then exits 3), or no frame for 60 s;
+  and a scene that is not ready to render within `BISTRO_READY_TIMEOUT`
+  seconds (120 by default): the message names what was still pending
+  ("error: BISTRO_PLAN step 1: the scene was not ready to render after
+  120 s, still pending: pipelines (2140 ready, 12 compiling)").
 
 A plan never hangs once it is over: if the app has not quit 10 s after the
 plan asked it to (seen on macOS after a failed fullscreen request), the

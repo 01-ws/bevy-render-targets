@@ -5,9 +5,13 @@
 //! `bistro_bench.jsonl`), and exits. The matrix scripts use this instead of
 //! reading the FPS counter off a screenshot.
 //!
-//! - The scene is "ready" when both glTF scenes are instanced and their
-//!   practical lights are placed; `BISTRO_BENCH_WARMUP` (default 12 s) more
-//!   seconds let pipelines compile and the upscaler history settle.
+//! - Nothing is timed before the scene is ready to render and the loading
+//!   screen is gone (`loading.rs`: files loaded, scenes placed, textures and
+//!   meshes uploaded, pipelines compiled, the street's reflections taken, then
+//!   10 calm frames). `BISTRO_BENCH_WARMUP` (default 12 s) more seconds let
+//!   the upscaler history and auto exposure settle. If the scene is not ready
+//!   by `BISTRO_READY_TIMEOUT` (120 s) the benchmark exits with code 3 and
+//!   what was still pending, and writes no line.
 //! - `BISTRO_GPU_TIMINGS=1` adds Bevy's per-pass GPU timestamps
 //!   (`RenderDiagnosticsPlugin`) to the output, when the adapter supports
 //!   timestamp queries. Timestamps cost a little, so they are opt-in.
@@ -76,7 +80,7 @@ use bevy::{
 #[cfg(feature = "upscaling")]
 pub(crate) use bevy_render_targets::bevy_upscalers::prelude::Upscaling;
 use bevy_render_targets::{
-    CameraCut, LightingReasons, LightingTechnique, RenderFeatures, SolariDenoiser,
+    CameraCut, LightingReasons, LightingTechnique, RenderFeatures, RenderReadiness, SolariDenoiser,
     SolariDenoiserReasons, UpscalerReasons, UpscalerTechnique,
 };
 /// Stand-in so the query type is the same without the upscaling feature.
@@ -86,6 +90,7 @@ pub(crate) struct Upscaling {
     technique: (),
 }
 
+use crate::loading::LoadingScreen;
 use crate::tour::Tour;
 use crate::{DayNight, SceneLightsPending};
 
@@ -261,7 +266,7 @@ pub(crate) struct BenchResult(pub String);
 
 /// `BISTRO_BENCH_SWITCH_LIGHTING`: see the module documentation.
 fn switch_lighting(
-    scene: Res<SceneReady>,
+    readiness: Res<RenderReadiness>,
     time: Res<Time<Real>>,
     mut waited: Local<f32>,
     mut done: Local<bool>,
@@ -270,7 +275,7 @@ fn switch_lighting(
     let Some(after) = env_f32("BISTRO_BENCH_SWITCH_LIGHTING") else {
         return;
     };
-    if *done || !scene.ready {
+    if *done || !readiness.finished() {
         return;
     }
     *waited += time.delta_secs();
@@ -307,14 +312,16 @@ impl SceneReady {
         self.ready
     }
 
-    /// The scene as if loaded, for tests that have none.
-    #[cfg(test)]
-    pub(crate) fn loaded() -> Self {
-        Self {
-            roots: 1,
-            instanced: 1,
-            lights_pending: 0,
-            ready: true,
+    /// What is still missing, for the loading screen.
+    pub(crate) fn detail(&self) -> String {
+        if self.roots == 0 {
+            "no scene yet".into()
+        } else if self.instanced < self.roots {
+            format!("{} of {} scenes placed", self.instanced, self.roots)
+        } else if self.lights_pending > 0 {
+            "placing the lamps' lights".into()
+        } else {
+            format!("{} scenes placed", self.roots)
         }
     }
 }
@@ -778,7 +785,7 @@ fn run_bench(
     mut bench: ResMut<Bench>,
     time: Res<Time<Real>>,
     phases: Res<FramePhases>,
-    scene: Res<SceneReady>,
+    ready: (Res<RenderReadiness>, Option<Res<LoadingScreen>>),
     paused: Res<crate::pause::Paused>,
     diagnostics: Res<DiagnosticsStore>,
     adapter: Option<Res<RenderAdapterInfo>>,
@@ -809,9 +816,19 @@ fn run_bench(
     };
     match &mut bench.phase {
         Phase::Loading => {
-            if scene.ready {
+            let (readiness, loading) = ready;
+            if readiness.timed_out() && !bench.player {
+                // A measurement of a scene still loading would mean nothing.
+                error!("bench: {}", readiness.summary());
+                eprintln!(
+                    "error: the scene was not ready to render, no benchmark: {}",
+                    readiness.pending_text()
+                );
+                exit.write(AppExit::from_code(3));
+                bench.phase = Phase::Done;
+            } else if readiness.finished() && loading.is_none_or(|screen| screen.gone()) {
                 info!(
-                    "bench: scene ready, warming up for {:.0}s",
+                    "bench: scene ready to render, warming up for {:.0}s",
                     warmup.as_secs_f32()
                 );
                 if bench.motion == Motion::Tour {
@@ -1344,7 +1361,8 @@ mod tests {
         app.world_mut().resource_mut::<ToInstance>().0.extend(roots);
         assert!(
             ready_after(&mut app, 3),
-            "with practical lights off the scene never became ready"
+            "with practical lights off the scene never became ready: {}",
+            app.world().resource::<SceneReady>().detail()
         );
     }
 

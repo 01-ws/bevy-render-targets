@@ -36,7 +36,7 @@ use bevy::{
 use bevy_cortao::{Cortao, CortaoDisplay};
 use bevy_render_targets::{
     AoTechnique, CameraCut, LightingTechnique, RenderExtrasPlugin, RenderExtrasPrePlugin,
-    RenderFeatures, RendererCapabilities, UpscalerQuality, UpscalerTechnique,
+    RenderFeatures, RenderReadiness, RendererCapabilities, UpscalerQuality, UpscalerTechnique,
 };
 
 #[cfg(feature = "solari")]
@@ -47,6 +47,7 @@ mod capture_plan;
 mod cli;
 mod clouds;
 mod display;
+mod loading;
 mod pause;
 mod settings;
 mod solari_reference;
@@ -143,6 +144,8 @@ fn main() -> AppExit {
         // `BISTRO_PLAN` and `BISTRO_DETERMINISTIC` (capture.rs). Read before
         // the window opens: a plan that does not read exits here.
         .add_plugins(capture::CapturePlugin)
+        // The loading screen, and the render readiness it waits for (`loading.rs`).
+        .add_plugins(loading::LoadingPlugin)
         .add_plugins(clouds::CloudsPlugin);
     // `BISTRO_AO_REFERENCE=1`: the ambient occlusion is ray-traced, to measure
     // the screen-space techniques against (see `ao_reference.rs`).
@@ -880,11 +883,19 @@ fn gpu_only_textures(settings: &mut bevy::gltf::GltfLoaderSettings) {
     settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
 }
 
-/// Loads a glTF file's first scene with [`gpu_only_textures`].
+/// Loads a glTF file's first scene with [`gpu_only_textures`], and has the
+/// readiness wait for the file and everything in it. The file itself is what
+/// is tracked: its `#Scene0` lists the meshes but not the textures.
 fn load_scene(
     asset_server: &AssetServer,
+    readiness: &mut RenderReadiness,
     path: &'static str,
 ) -> Handle<bevy::world_serialization::WorldAsset> {
+    let file: Handle<bevy::gltf::Gltf> = asset_server
+        .load_builder()
+        .with_settings(gpu_only_textures)
+        .load(path);
+    readiness.track_asset(path, file.untyped());
     asset_server
         .load_builder()
         .with_settings(gpu_only_textures)
@@ -893,13 +904,18 @@ fn load_scene(
 
 /// An environment map, on the GPU only like the scene's textures: Bevy reads
 /// only its size and format in the main world.
-fn load_environment_map(asset_server: &AssetServer, path: &'static str) -> Handle<Image> {
+fn load_environment_map(
+    asset_server: &AssetServer,
+    readiness: &mut RenderReadiness,
+    path: &'static str,
+) -> Handle<Image> {
     let handle: Handle<Image> = asset_server
         .load_builder()
         .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
             settings.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
         })
         .load(path);
+    readiness.track_asset(path, handle.clone().untyped());
     handle
 }
 
@@ -910,6 +926,7 @@ fn setup(
     lighting: Res<LightingState>,
     cli: Res<Cli>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    mut readiness: ResMut<RenderReadiness>,
 ) {
     let profile = ScaleProfile::detect(adapter.as_deref());
     info!("Scene profile: {profile:?} (BISTRO_PROFILE=full|igpu overrides)");
@@ -929,13 +946,18 @@ fn setup(
 
     commands.spawn(WorldAssetRoot(load_scene(
         &asset_server,
+        &mut readiness,
         "bistro/BistroExterior.gltf",
     )));
     // The interior is visible through the cafe/shop windows and carries its
     // own practical lights. The original Bistro demo loads both scenes.
     if std::env::var_os("BISTRO_NO_INTERIOR").is_none() {
         commands.spawn((
-            WorldAssetRoot(load_scene(&asset_server, "bistro/BistroInterior_Wine.gltf")),
+            WorldAssetRoot(load_scene(
+                &asset_server,
+                &mut readiness,
+                "bistro/BistroInterior_Wine.gltf",
+            )),
             InteriorScene,
             interior_fit(),
         ));
@@ -950,6 +972,7 @@ fn setup(
         commands.spawn((
             WorldAssetRoot(load_scene(
                 &asset_server,
+                &mut readiness,
                 "bistro/BistroExteriorFakeGI.gltf",
             )),
             FakeGiRoot,
@@ -1131,8 +1154,8 @@ fn setup(
         }
     } else if !no_ibl {
         commands.entity(camera).insert(EnvironmentMapLight {
-            diffuse_map: load_environment_map(&asset_server, ENV_DIFFUSE),
-            specular_map: load_environment_map(&asset_server, ENV_SPECULAR),
+            diffuse_map: load_environment_map(&asset_server, &mut readiness, ENV_DIFFUSE),
+            specular_map: load_environment_map(&asset_server, &mut readiness, ENV_SPECULAR),
             intensity: ibl_intensity,
             ..default()
         });
@@ -1141,7 +1164,11 @@ fn setup(
     // Diagnostic: show the IBL cubemap itself so its orientation is visible.
     if !use_atmosphere && std::env::var_os("BISTRO_SKYBOX").is_some() {
         commands.entity(camera).insert(Skybox {
-            image: Some(load_environment_map(&asset_server, ENV_SPECULAR)),
+            image: Some(load_environment_map(
+                &asset_server,
+                &mut readiness,
+                ENV_SPECULAR,
+            )),
             // The IBL intensity is far too bright for a visible skybox with
             // scene exposure; default to a readable diagnostic brightness.
             brightness: std::env::var("BISTRO_SKYBOX_BRIGHTNESS")

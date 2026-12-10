@@ -251,6 +251,25 @@ impl Capture {
     pub(crate) fn settled(&self) -> bool {
         self.taken >= 2 && self.queued == 0 && self.face.is_none() && self.filter == 0
     }
+
+    /// How far the first two cubemaps are, for the loading screen.
+    pub(crate) fn progress(&self) -> String {
+        if self.settled() {
+            format!("{} cubemaps taken", self.taken)
+        } else if self.queued > 0 || self.face.is_some() {
+            format!(
+                "cubemap {} of 2: face {} of 6",
+                (self.taken + 1).min(2),
+                6 - self.queued
+            )
+        } else if self.filter > 0 {
+            format!("cubemap {} of 2: filtering", self.taken.clamp(1, 2))
+        } else if self.taken == 0 {
+            "waiting for the scene to be complete".into()
+        } else {
+            format!("cubemap {} of 2", (self.taken + 1).min(2))
+        }
+    }
 }
 
 pub(crate) struct StreetProbePlugin;
