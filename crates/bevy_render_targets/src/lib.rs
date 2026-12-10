@@ -51,8 +51,8 @@ pub use hbao::{Hbao, HbaoQuality};
 use policy::{DeviceSupport, EnvironmentPolicy};
 pub use policy::{RenderTarget, RenderTargetPolicy};
 pub use readiness::{
-    ReadinessCondition, ReadinessOutcome, ReadinessSystems, RenderReadiness, RenderReadinessAppExt,
-    RenderReadinessPlugin,
+    PipelineCounts, ReadinessCondition, ReadinessOutcome, ReadinessSystems, RenderReadiness,
+    RenderReadinessAppExt, RenderReadinessPlugin, RenderSide,
 };
 #[cfg(feature = "solari")]
 pub use solari::{

@@ -546,9 +546,34 @@ impl RenderReadiness {
     }
 }
 
-/// What the render world reports to the main world, shared by both.
+/// What the render world reports to the main world, shared by both. In
+/// the main world where there is a render world.
 #[derive(Resource, Clone, Default)]
-struct RenderSide(Arc<RenderStatus>);
+pub struct RenderSide(Arc<RenderStatus>);
+
+/// The pipelines in Bevy's `PipelineCache` as of the render world's last
+/// frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PipelineCounts {
+    /// Every pipeline asked for so far (the cache never drops one).
+    pub total: usize,
+    /// Queued or being compiled.
+    pub waiting: usize,
+    /// Failed, and not retried.
+    pub failed: usize,
+}
+
+impl RenderSide {
+    /// The pipeline cache's counts.
+    pub fn pipelines(&self) -> PipelineCounts {
+        let status = &self.0;
+        PipelineCounts {
+            total: status.pipelines_total.load(Ordering::Relaxed),
+            waiting: status.pipelines_waiting.load(Ordering::Relaxed),
+            failed: status.pipelines_failed.load(Ordering::Relaxed),
+        }
+    }
+}
 
 #[derive(Default)]
 struct RenderStatus {
