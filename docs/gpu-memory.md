@@ -19,7 +19,7 @@ What happened before the gate (December 2026):
 
 Code: `crates/bevy_render_targets/src/gpu_memory/` (`mod.rs` the systems and
 resources, `query.rs` the graphics API queries, `costs.rs` the table, `gate.rs`
-the decision). Based on the memory-failure experiments in CHALLENGES W22.
+the decision). The failures behind it are recorded in CHALLENGES W22.
 
 ## The budget
 
