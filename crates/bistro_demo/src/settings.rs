@@ -839,7 +839,7 @@ fn menu_fuzz(
         return;
     }
     fuzz.frame += 1;
-    if fuzz.frame % fuzz.every != 0 {
+    if !fuzz.frame.is_multiple_of(fuzz.every) {
         return;
     }
     let mut all: Vec<(Entity, SelectorArrow)> = arrows
