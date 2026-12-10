@@ -127,6 +127,14 @@ impl CommandLists {
     }
 }
 
+// Releasing an allocator or a list the GPU still executes removes the device. Whoever owns these
+// may also wait first (before destroying a context the lists use), and then this is quick.
+impl Drop for CommandLists {
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
+
 /// Has `f` record into a command list and executes it on wgpu's queue.
 ///
 /// `kept` are textures the recording uses: they live until the GPU is done.

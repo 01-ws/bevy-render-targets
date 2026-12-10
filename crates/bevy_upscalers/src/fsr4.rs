@@ -232,6 +232,17 @@ impl Fsr4Upscaler {
     }
 }
 
+impl Drop for Fsr4Upscaler {
+    fn drop(&mut self) {
+        // The context's resources may still be in use by submitted frames: wait for them before
+        // the fields go, the context first. Rebuilding on a quality change dropped it while the
+        // GPU still ran it, and DirectX 12 then lost the device.
+        if let Some(lists) = &mut self.lists {
+            lists.wait();
+        }
+    }
+}
+
 fn transition<'a>(
     encoder: &mut wgpu::CommandEncoder,
     inputs: impl IntoIterator<Item = &'a wgpu::Texture>,
