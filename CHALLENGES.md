@@ -175,9 +175,13 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
   10 s in, with "Out of memory".
 - **Cause:** as P8. A pool is reset without `RELEASE_RESOURCES`.
 - **Change:** a recording past 64 command buffers continues on a
-  `BigCommandPool` that the device lends out.
+  `BigCommandPool` that the device lends out. One reset in 256 of each pool
+  passes `RELEASE_RESOURCES` (`RELEASE_EVERY`), so a pool gives back the
+  memory of a heavy stretch instead of keeping its biggest recording for the
+  rest of the run.
 - **Measured:** Iris Xe: 13.2 FPS rendered, 60 s clean. A first version that
-  freed the buffers cost the RX 6850M XT a quarter of its frame rate.
+  freed the buffers cost the RX 6850M XT a quarter of its frame rate. The
+  periodic release is not measured yet.
 - **Upstream:** none recorded.
 
 #### P10. Every staging buffer is a committed resource on the Iris Xe
@@ -273,6 +277,45 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
   creases.
 - **Upstream:** a candidate for Bevy, with the measurement.
 
+#### P15. A generated environment map's filter state outlives it
+
+- **Where:** `bevy_pbr` 0.20.1 (`light_probe/generate.rs`, the
+  `SyncComponent` target of `GeneratedEnvironmentMapLight`).
+- **Symptom:** GPU memory stayed up after the street probe's filter was done.
+  At a face of 2048 the intermediate cubemap alone is 256 MiB, and the bind
+  groups kept the source cubemap and the last filtered maps with it, also
+  after a resolution change had replaced them.
+- **Cause:** removing the component removes `RenderEnvironmentMap` from the
+  render entity and nothing else. `IntermediateTextures` and
+  `GeneratorBindGroups` stay, holding their textures after the texture cache
+  has let them go.
+- **Change:** both are part of the component's sync target and go with it.
+- **Upstream:** a Bevy bug report and fix.
+
+#### P16. The transmission texture stays when transmission is off
+
+- **Where:** `bevy_pbr` 0.20.1 (`transmission/texture.rs`,
+  `prepare_core_3d_transmission_textures`; `transmission/mod.rs`).
+- **Symptom:** with `ScreenSpaceTransmission::steps` at 0 (the demo's Debug
+  row), or no transmissive mesh in view, the view kept its copy of the main
+  texture: 66 MiB at 4K.
+- **Cause:** the system skips such a view without taking off the
+  `ViewTransmissionTexture` it inserted before, and removing the component
+  leaves it too.
+- **Change:** a skipped view loses the texture, and it is part of the
+  component's sync target.
+- **Upstream:** a Bevy bug report and fix.
+
+#### P17. Bloom's texture stays after `Bloom` is removed
+
+- **Where:** `bevy_post_process` 0.20.1 (`bloom/settings.rs`, the
+  `SyncComponent` target of `Bloom`).
+- **Symptom:** the bloom mip chain (a few MiB) and its bind groups stayed on
+  the view after bloom was switched off.
+- **Cause:** the sync target lists `Bloom` and `BloomUniforms` only.
+- **Change:** `BloomTexture` and `BloomBindGroups` are in the target.
+- **Upstream:** a Bevy bug report and fix.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size
@@ -363,6 +406,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | S9  | Solari does not output diffuse and specular light apart. Mirrors and polished metal keep noise longer under SVGF. | None. | Open | `docs/svgf.md` |
 | S10 | The guide-buffer shader (`resolve_dlss_rr_textures.wesl`) compiles only under Bevy's own `dlss` feature. | Own guide pass (R5). It has no primary surface replacement: a mirror is described as the mirror. | Re-implemented, part Open | `crates/bevy_render_targets/src/solari_denoise.rs` |
 | S11 | Solari's picture is exposed, and the G-buffer's emission is not. | The SVGF shader scales the emission by the camera's exposure. An exposure change lags by the history length. | Worked around | `docs/svgf.md` |
+| S15 | `bevy_solari` builds a BLAS for every mesh with its layout, traced or not, and keeps it until the mesh changes; the TLAS buffers keep their largest size. The meshes `make_ready` converts keep the layout (S5). The first activation therefore adds GPU memory that switching Solari off does not return. | Documented in `solari.rs` and logged on the first activation (`solari: N meshes ... converted`). Conversion stays lazy: converting at load would charge every run on a ray-query GPU. | Open | `crates/bevy_render_targets/src/solari.rs`; `bevy_solari` `scene/blas.rs` |
 
 ### 5. Vendor SDKs and third-party crates
 
@@ -506,6 +550,7 @@ fact, but each mattered only for this scene.
 | B24 | Screen-space reflections need deferred rendering and do not apply to transmissive surfaces. The sky's environment map has no houses in it, so glass reflected the horizon. | The demo captures a cubemap of the street (R9). | Re-implemented | `docs/bistro.md` ("What the street reflects") |
 | B25 | `GeneratedEnvironmentMapLight` sizes its filtered maps from the first cubemap it is given, needs a power-of-two face, and costs time every frame while it is on the entity. | `follow_resolution` removes it and retakes the cubemap on a size change. `light_probes` keeps it for 4 frames after each cubemap. | Worked around | `crates/bistro_demo/src/street_probe.rs` |
 | B26 | A sun or moon disc in the captured cubemap is too bright for the format and comes out of the filter as speckle. A few very bright texels come out as glints on every bumpy surface. | `DiscCover` hides the discs from the capture. `copy_face` holds each texel under 16. Archway, 4K, TAA, RTX 4090: mean frame-to-frame change 0.24 to 0.08. | Worked around | `crates/bistro_demo/src/street_probe.rs` |
+| B50 | Bevy takes only the camera's own components off an inactive camera's render entity (`extract_cameras`). What the render systems inserted for its view stays: main and depth textures, shadow maps, the view bind group, all held after the texture cache has let them go. The street probe's capture camera is off most of the time. | `release_idle_capture_view` takes them off while it is off; they are made again when it draws. | Worked around | `crates/bistro_demo/src/street_probe.rs` |
 | B27 | A `LightProbe` is a box. The bistro's room and the street are not. | Three boxes indoors and three outdoors. | Worked around | `crates/bistro_demo/src/main.rs` (`spawn_interior_probe`); `street_probe.rs` |
 | B28 | Sky light has no shadows. At full strength the atmosphere's sky light washed the scene out, and it filled the closed dining room with blue light. | `AtmosphereEnvironmentMapLight` at 0.35. Solid-colour probes in the dining room. | Worked around | `crates/bistro_demo/src/main.rs` (`setup`, `spawn_interior_probe`) |
 | B29 | A captured cubemap's faces must be in Bevy's order: Bevy looks cubemaps up with Z turned round. | The `FACES` table. | Worked around | `crates/bistro_demo/src/street_probe.rs` |
