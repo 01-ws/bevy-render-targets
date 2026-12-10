@@ -1,9 +1,12 @@
-//! `cargo xtask fidelity <reference> <candidate>`: com        self.rgb.as_chunks::<3>().0.iter().copied()ares two capture runs
+//! `cargo xtask fidelity <reference> <candidate>`: compares two capture runs
 //! (`BISTRO_PLAN`, docs/capture-plan.md) screenshot by screenshot.
 //!
 //! Each input is a run's JSON lines file or a folder. A folder's `*.jsonl`
 //! files are read; a folder without any is taken as `<name>.png` files.
-//! Screenshots are paired by step name (`step`, else `label`).
+//! Screenshots are paired by step name (`step`, else `label`), or with
+//! `--by-camera` every candidate against the reference's capture of the same
+//! camera (a ground-truth run: the path-traced Solari reference, the
+//! ray-traced AO reference).
 //!
 //! Per pair: PSNR over RGB, SSIM on luma (Gaussian window 11, sigma 1.5),
 //! CIEDE2000 colour difference after sRGB -> CIELAB (D65) (mean, 99th
@@ -20,7 +23,8 @@ use serde_json::Value;
 pub const USAGE: &str = "usage: cargo xtask fidelity <reference dir|jsonl> <candidate dir|jsonl> \
 [--out report.md] [--csv report.csv] [--heatmaps <dir>] [--ppd <pixels per degree>] \
 [--min-psnr <dB>] [--min-ssim <0..1>] [--max-mean-delta-e <dE>] [--max-delta-e <dE>] \
-[--max-p99-delta-e <dE>] [--max-flip <0..1>] [--jobs <n>]";
+[--max-p99-delta-e <dE>] [--max-flip <0..1>] [--jobs <n>] \
+[--by-camera [--reference-name <name with {camera}>]]";
 
 /// An 8-bit sRGB picture, RGB interleaved, rows top to bottom.
 #[derive(Clone, Debug, PartialEq)]
@@ -585,6 +589,105 @@ fn read_lines(
     Ok(())
 }
 
+/// The camera a capture shows: its line's `camera`, else a name ending in
+/// `cam<N>` (a folder of PNGs).
+pub fn camera_of(shot: &Shot) -> Option<u64> {
+    if let Some(camera) = shot.line.as_ref().and_then(|line| line["camera"].as_u64()) {
+        return Some(camera);
+    }
+    let (_, digits) = shot.name.rsplit_once("cam")?;
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// Pairs of (reference, candidate), and the names left unpaired in each.
+pub type Pairing = (Vec<(Shot, Shot)>, Vec<String>, Vec<String>);
+
+/// Pairs by step name.
+pub fn pair_by_name(reference: &[Shot], candidate: &[Shot]) -> Pairing {
+    let names_b: std::collections::HashMap<&str, &Shot> = candidate
+        .iter()
+        .map(|shot| (shot.name.as_str(), shot))
+        .collect();
+    let names_a: std::collections::HashSet<&str> =
+        reference.iter().map(|shot| shot.name.as_str()).collect();
+    let pairs = reference
+        .iter()
+        .filter_map(|a| {
+            names_b
+                .get(a.name.as_str())
+                .map(|b| (a.clone(), (*b).clone()))
+        })
+        .collect();
+    let only_reference = reference
+        .iter()
+        .map(|shot| shot.name.clone())
+        .filter(|name| !names_b.contains_key(name.as_str()))
+        .collect();
+    let only_candidate = candidate
+        .iter()
+        .map(|shot| shot.name.clone())
+        .filter(|name| !names_a.contains(name.as_str()))
+        .collect();
+    (pairs, only_reference, only_candidate)
+}
+
+/// Every candidate against the reference's capture of the same camera. The
+/// reference must have one capture per camera, or `name` (`{camera}` for the
+/// number) picks it among several.
+pub fn pair_by_camera(
+    reference: &[Shot],
+    candidate: &[Shot],
+    name: Option<&str>,
+) -> Result<Pairing, String> {
+    let mut by_camera: std::collections::BTreeMap<u64, Vec<&Shot>> = Default::default();
+    for shot in reference {
+        let Some(camera) = camera_of(shot) else {
+            continue;
+        };
+        if name.is_none_or(|name| name.replace("{camera}", &camera.to_string()) == shot.name) {
+            by_camera.entry(camera).or_default().push(shot);
+        }
+    }
+    let mut chosen = std::collections::BTreeMap::new();
+    for (camera, shots) in by_camera {
+        if let [shot] = shots.as_slice() {
+            chosen.insert(camera, *shot);
+        } else {
+            return Err(format!(
+                "the reference has {} captures of camera {camera} ({}): pick one with --reference-name",
+                shots.len(),
+                shots
+                    .iter()
+                    .map(|shot| shot.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    let mut pairs = Vec::new();
+    let mut only_candidate = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    for shot in candidate {
+        match camera_of(shot).and_then(|camera| chosen.get(&camera)) {
+            Some(reference) => {
+                used.insert(reference.name.clone());
+                pairs.push(((*reference).clone(), shot.clone()));
+            }
+            None => only_candidate.push(shot.name.clone()),
+        }
+    }
+    let only_reference = reference
+        .iter()
+        .map(|shot| shot.name.clone())
+        .filter(|name| !used.contains(name))
+        .collect();
+    Ok((pairs, only_reference, only_candidate))
+}
+
 struct Options {
     reference: PathBuf,
     candidate: PathBuf,
@@ -594,6 +697,10 @@ struct Options {
     ppd: f32,
     jobs: usize,
     thresholds: Thresholds,
+    /// Pair every candidate with the reference's capture of its camera.
+    by_camera: bool,
+    /// Which of the reference's captures of a camera, `{camera}` its number.
+    reference_name: Option<String>,
 }
 
 fn parse_args(args: Vec<String>) -> Result<Options, String> {
@@ -601,6 +708,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     let mut out = PathBuf::from("fidelity-report.md");
     let mut csv = None;
     let mut heatmaps = None;
+    let mut by_camera = false;
+    let mut reference_name = None;
     let mut ppd = flip_rs::DEFAULT_PPD;
     let mut jobs = std::thread::available_parallelism().map_or(4, |n| n.get());
     let mut thresholds = Thresholds::default();
@@ -631,6 +740,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             "--max-p99-delta-e" => thresholds.max_p99_delta_e = Some(number(&arg, value(&arg)?)?),
             "--max-delta-e" => thresholds.max_delta_e = Some(number(&arg, value(&arg)?)?),
             "--max-flip" => thresholds.max_flip = Some(number(&arg, value(&arg)?)?),
+            "--by-camera" => by_camera = true,
+            "--reference-name" => reference_name = Some(value("--reference-name")?),
             "-h" | "--help" => return Err(USAGE.into()),
             other if other.starts_with("--") => {
                 return Err(format!("unknown option {other}\n{USAGE}"));
@@ -644,6 +755,9 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     if !(ppd.is_finite() && ppd > 0.0) {
         return Err("--ppd must be positive".into());
     }
+    if reference_name.is_some() && !by_camera {
+        return Err("--reference-name goes with --by-camera".into());
+    }
     Ok(Options {
         reference,
         candidate,
@@ -653,6 +767,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
         ppd,
         jobs,
         thresholds,
+        by_camera,
+        reference_name,
     })
 }
 
@@ -671,32 +787,19 @@ pub fn run(args: Vec<String>) -> Result<bool, String> {
     let (reference, mut warnings) = read_run(&options.reference)?;
     let (candidate, more) = read_run(&options.candidate)?;
     warnings.extend(more);
-    let names_b: std::collections::HashMap<&str, &Shot> = candidate
-        .iter()
-        .map(|shot| (shot.name.as_str(), shot))
-        .collect();
-    let names_a: std::collections::HashSet<&str> =
-        reference.iter().map(|shot| shot.name.as_str()).collect();
-    let pairs: Vec<(Shot, Shot)> = reference
-        .iter()
-        .filter_map(|a| {
-            names_b
-                .get(a.name.as_str())
-                .map(|b| (a.clone(), (*b).clone()))
-        })
-        .collect();
-    let only_reference: Vec<&str> = reference
-        .iter()
-        .map(|shot| shot.name.as_str())
-        .filter(|name| !names_b.contains_key(name))
-        .collect();
-    let only_candidate: Vec<&str> = candidate
-        .iter()
-        .map(|shot| shot.name.as_str())
-        .filter(|name| !names_a.contains(name))
-        .collect();
+    let (pairs, only_reference, only_candidate) = if options.by_camera {
+        pair_by_camera(&reference, &candidate, options.reference_name.as_deref())?
+    } else {
+        pair_by_name(&reference, &candidate)
+    };
+    let only_reference: Vec<&str> = only_reference.iter().map(String::as_str).collect();
+    let only_candidate: Vec<&str> = only_candidate.iter().map(String::as_str).collect();
     if pairs.is_empty() {
-        return Err("no screenshot names are in both runs".into());
+        return Err(if options.by_camera {
+            "no camera is in both runs".into()
+        } else {
+            "no screenshot names are in both runs".into()
+        });
     }
     if let Some(dir) = &options.heatmaps {
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -724,7 +827,7 @@ pub fn run(args: Vec<String>) -> Result<bool, String> {
                         let (metrics, heatmap) = compare(&image_a, &image_b, options.ppd)?;
                         if let Some(dir) = &options.heatmaps {
                             save_png(
-                                &dir.join(format!("{}.flip.png", a.name)),
+                                &dir.join(format!("{}.flip.png", b.name)),
                                 metrics.width,
                                 metrics.height,
                                 &heatmap,
@@ -751,7 +854,7 @@ pub fn run(args: Vec<String>) -> Result<bool, String> {
                 Err(error) => vec![error.clone()],
             };
             Row {
-                name: reference.name.clone(),
+                name: candidate.name.clone(),
                 reference,
                 candidate,
                 result,
@@ -829,7 +932,7 @@ fn number(value: f64) -> String {
 fn csv(rows: &[Row]) -> String {
     let mut out = String::from(
         "name,status,width,height,psnr_db,ssim,delta_e_mean,delta_e_p99,delta_e_max,delta_e_over_2_3_pct,flip_mean,flags,\
-reference_fps,candidate_fps,reference_upscaler_running,candidate_upscaler_running,reference_image,candidate_image\n",
+reference_fps,candidate_fps,reference_upscaler_running,candidate_upscaler_running,reference_image,candidate_image,reference_name\n",
     );
     for row in rows {
         let status = if row.result.is_err() {
@@ -856,7 +959,7 @@ reference_fps,candidate_fps,reference_upscaler_running,candidate_upscaler_runnin
         };
         let _ = writeln!(
             out,
-            "{},{status},{metrics},{},{},{},{},{},{},{}",
+            "{},{status},{metrics},{},{},{},{},{},{},{},{}",
             csv_text(&row.name),
             csv_text(&row.flags.join("; ")),
             field(&row.reference.line, "fps"),
@@ -865,6 +968,7 @@ reference_fps,candidate_fps,reference_upscaler_running,candidate_upscaler_runnin
             csv_text(&field(&row.candidate.line, "upscaler_running")),
             csv_text(&row.reference.image.to_string_lossy()),
             csv_text(&row.candidate.image.to_string_lossy()),
+            csv_text(&row.reference.name),
         );
     }
     out
@@ -952,6 +1056,11 @@ fn markdown(
         );
         let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|");
         for row in rows {
+            let step = if row.reference.name == row.candidate.name {
+                row.name.clone()
+            } else {
+                format!("{} vs {}", row.candidate.name, row.reference.name)
+            };
             let fps = format!(
                 "{} / {}",
                 field(&row.reference.line, "fps"),
@@ -962,7 +1071,7 @@ fn markdown(
                     let _ = writeln!(
                         out,
                         "| {} | {} | {:.4} | {:.3} | {:.3} | {:.2} | {:.2}% | {:.4} | {fps} | {} |",
-                        row.name,
+                        step,
                         if m.psnr.is_infinite() {
                             "inf".to_string()
                         } else {
@@ -978,7 +1087,7 @@ fn markdown(
                     );
                 }
                 Err(error) => {
-                    let _ = writeln!(out, "| {} | | | | | | | | {fps} | {error} |", row.name);
+                    let _ = writeln!(out, "| {step} | | | | | | | | {fps} | {error} |");
                 }
             }
         }
@@ -1252,6 +1361,79 @@ mod tests {
         assert!(report.contains("**2 flagged**"), "{report}");
         assert!(report.contains("## Flagged"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn shot(name: &str, camera: Option<u64>) -> Shot {
+        Shot {
+            name: name.into(),
+            image: PathBuf::from(format!("{name}.png")),
+            line: camera.map(|camera| serde_json::json!({ "step": name, "camera": camera })),
+        }
+    }
+
+    #[test]
+    fn every_candidate_pairs_with_the_reference_of_its_camera() {
+        // A path-traced reference run, and a Solari run (lines, and PNGs).
+        let reference = [
+            shot("pathtraced-cam0", Some(0)),
+            shot("pathtraced-cam5", Some(5)),
+            shot("pathtraced-cam6", Some(6)),
+        ];
+        let candidate = [
+            shot("raster-native-cam0", Some(0)),
+            shot("solari-svgf-restir-off-native-cam0", Some(0)),
+            shot("solari-dlss-rr-restir-on-quality-cam5", None),
+            shot("solari-none-restir-on-native-cam2", Some(2)),
+            shot("no-camera", None),
+        ];
+        let (pairs, only_reference, only_candidate) =
+            pair_by_camera(&reference, &candidate, None).unwrap();
+        let names: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(a, b)| (a.name.as_str(), b.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("pathtraced-cam0", "raster-native-cam0"),
+                ("pathtraced-cam0", "solari-svgf-restir-off-native-cam0"),
+                ("pathtraced-cam5", "solari-dlss-rr-restir-on-quality-cam5"),
+            ]
+        );
+        assert_eq!(only_reference, ["pathtraced-cam6"]);
+        assert_eq!(
+            only_candidate,
+            ["solari-none-restir-on-native-cam2", "no-camera"]
+        );
+
+        // Two captures of a camera (a convergence check): one is picked.
+        let reference = [
+            shot("pathtraced-cam5-n2048", Some(5)),
+            shot("pathtraced-cam5", Some(5)),
+        ];
+        let candidate = [shot("solari-svgf-cam5", Some(5))];
+        let error = pair_by_camera(&reference, &candidate, None).unwrap_err();
+        assert!(error.contains("--reference-name"), "{error}");
+        let (pairs, only_reference, _) =
+            pair_by_camera(&reference, &candidate, Some("pathtraced-cam{camera}")).unwrap();
+        assert_eq!(pairs[0].0.name, "pathtraced-cam5");
+        assert_eq!(only_reference, ["pathtraced-cam5-n2048"]);
+
+        // By name, as before.
+        let (pairs, only_reference, only_candidate) =
+            pair_by_name(&[shot("a", None), shot("b", None)], &[shot("b", None)]);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(only_reference, ["a"]);
+        assert!(only_candidate.is_empty());
+        assert!(
+            parse_args(vec![
+                "a".into(),
+                "b".into(),
+                "--reference-name".into(),
+                "x".into()
+            ])
+            .is_err()
+        );
     }
 
     #[test]
