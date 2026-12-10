@@ -647,7 +647,10 @@ fn step(
         } => {
             let frames = frames + 1;
             let waited = (now - started).as_secs_f32();
-            let reflections = reflections_settled(controls, readings);
+            // Current, not only settled: a new exposure can make a cubemap due that is
+            // still waiting out its rest, and a capture taken before it lands would
+            // differ from run to run (the metering fix, the same cause).
+            let reflections = reflections_current(controls, readings);
             if settle.until_stable {
                 stability.poll(now, settle.stable_threshold, &mut controls.commands);
             }
@@ -1282,13 +1285,8 @@ fn apply(set: &Set, strict: bool, controls: &mut Controls) -> Result<(), String>
     Ok(())
 }
 
-/// The street's reflection cubemap is finished, or there is none to wait for.
-fn reflections_settled(controls: &Controls, readings: &Readings) -> bool {
-    // Solari traces its reflections and has no use for the cubemap.
-    solari_lit(controls) || readings.probe.as_ref().is_none_or(|probe| probe.settled())
-}
-
-/// As [`reflections_settled`], and no new cubemap is due either: the light
+/// The street's reflection cubemap is finished (or there is none to wait for,
+/// or Solari traces its reflections), and no new cubemap is due either: the light
 /// (or the exposure) is the one the cubemap was taken under. Metering puts
 /// the camera back to the exposure it starts from, and the street probe takes
 /// a new cubemap for that only once [`street_probe`]'s rest is over: until it
