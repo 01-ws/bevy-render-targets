@@ -221,7 +221,14 @@ pub enum BloomCompositeMode {
 }
 
 impl SyncComponent<RenderApp> for Bloom {
-    type Target = (Self, BloomUniforms);
+    // bevy-render-targets patch: the texture and its bind groups go with the component; they
+    // stayed on the view after bloom was switched off.
+    type Target = (
+        Self,
+        BloomUniforms,
+        super::BloomTexture,
+        super::BloomBindGroups,
+    );
 }
 
 impl ExtractComponent<RenderApp> for Bloom {
