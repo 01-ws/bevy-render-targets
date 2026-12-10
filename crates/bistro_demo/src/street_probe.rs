@@ -119,9 +119,9 @@ const SKY_LIGHT: f32 = 0.35;
 const LAMP_LIT: f32 = 0.35;
 /// Frames between two faces of a cubemap that is taken while the demo runs.
 const FACE_GAP: u32 = 7;
-/// How long the filter runs after the last face is not a constant: the
-/// convolution is time-sliced one item a frame (bevy_pbr's `filter_frames`),
-/// so the length follows the face size. See `capture`.
+// How long the filter runs after the last face is not a constant: the
+// convolution is time-sliced one item a frame (bevy_pbr's `filter_frames`),
+// so the length follows the face size. See `capture`.
 
 /// Which way each face of a cubemap looks and where its top is, in the order
 /// of the texture's layers. Bevy looks cubemaps up with Z turned round.

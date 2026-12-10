@@ -230,6 +230,23 @@ marked `CORTAO patch` in the source. Detail and tables are in
 - **Upstream:** a candidate for Bevy, as time-sliced filtering of generated
   environment maps.
 
+#### P13. Taking `AutoExposure` off a camera does not stop auto exposure
+
+- **Where:** `bevy_post_process` 0.20.1 (`auto_exposure/buffers.rs`,
+  `auto_exposure/mod.rs`).
+- **Symptom:** with auto exposure switched off (the menu row,
+  `BISTRO_AUTO_EXPOSURE`, or a capture plan's determinism mode), the
+  picture kept adapting for about ten seconds after a camera cut. After a cut
+  into the Bar, the block luminance went from 20 to 78.
+- **Cause:** `extract_buffers` collects removals as main-world entities, and
+  `prepare_buffers` removes them from a map keyed by render-world entities,
+  so nothing is removed. `queue_view_auto_exposure_pipelines` only ever
+  inserts the per-view pipeline, so the pass keeps running.
+- **Change:** removals are mapped to their render entities, and the stale
+  pipeline component is taken off views without `AutoExposure`. Tested; the
+  same cut is still within about a second.
+- **Upstream:** a Bevy bug report and fix.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size
