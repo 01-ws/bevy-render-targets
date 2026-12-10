@@ -15,6 +15,7 @@ mod cacao;
 mod denoiser;
 mod hbao;
 mod policy;
+pub mod readiness;
 #[cfg(feature = "solari")]
 mod solari;
 #[cfg(all(feature = "solari", feature = "upscaling"))]
@@ -44,11 +45,15 @@ pub use denoiser::{active_solari_denoiser, SolariDenoiser, SolariDenoiserReasons
 pub use hbao::{Hbao, HbaoQuality};
 use policy::{DeviceSupport, EnvironmentPolicy};
 pub use policy::{RenderTarget, RenderTargetPolicy};
+pub use readiness::{
+    ReadinessCondition, ReadinessOutcome, ReadinessSystems, RenderReadiness, RenderReadinessAppExt,
+    RenderReadinessPlugin,
+};
 #[cfg(feature = "solari")]
 pub use solari::{
     make_ready as make_mesh_raytraceable, material_blocks_rays, material_emits,
     material_joins as material_joins_raytracing, solari_wanted, NoRaytracing, SolariCamera,
-    SolariLightingOff, SolariMesh, SolariSceneRules,
+    SolariLightingOff, SolariMesh, SolariSceneProgress, SolariSceneRules,
 };
 
 /// What lights a camera's picture.
