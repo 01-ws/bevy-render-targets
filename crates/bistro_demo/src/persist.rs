@@ -922,7 +922,7 @@ impl Persistence {
         let env = |name: &str| var(name).is_some();
         let from_file = file.without_env(&env);
         persistence.notes.push(format!(
-            "settings: {} ({} of {} entries used; the environment sets the rest)",
+            "settings: {} ({} of {} entries read; the environment sets the rest)",
             path.display(),
             from_file.len(),
             file.len()
@@ -1037,7 +1037,18 @@ impl Plugin for PersistPlugin {
             )
             .add_systems(PostStartup, spawn_notice)
             .add_systems(Update, (restore, update_notice))
-            .add_systems(Last, save_settings)
+            // After `bevy_window`'s `exit_on_all_closed` (Last, `ExitSystems`)
+            // and Bevy's `OnAppExitSystems`: the AppExit of a window that was
+            // closed is written there, in this same schedule, and without the
+            // order `save_settings` reads the exit before it exists: the
+            // session marker then stays behind, and the next run starts in
+            // safe mode after a perfectly clean exit.
+            .add_systems(
+                Last,
+                save_settings
+                    .after(bevy::window::ExitSystems)
+                    .after(bevy::app::OnAppExitSystems),
+            )
             .add_observer(on_restore_button);
     }
 }
@@ -1270,7 +1281,9 @@ fn spawn_notice(mut commands: Commands, persistence: Res<Persistence>) {
                 ..default()
             },
             Pickable::IGNORE,
-            GlobalZIndex(5),
+            // Above the menus (GlobalZIndex(10), settings.rs): with a menu
+            // open, Restore must still be clickable.
+            GlobalZIndex(20),
         ))
         .with_children(|root| {
             root.spawn((

@@ -244,6 +244,11 @@ written until Restore or an Apply. A `BISTRO_*` variable still wins in safe
 mode. `BISTRO_NO_SAFE_MODE=1` skips the check and the marker, for automation
 that wants neither.
 
+Known gap: on macOS, Cmd-Q and Dock > Quit end the process without a clean
+exit (winit does not turn the application-terminate event into a window
+close), so the next start is in safe mode. Esc > Quit and closing the window
+are clean on every platform.
+
 The **performance overlay (top left)** replaces the original Bistro help
 overlay. It shows smoothed FPS, frame time in milliseconds, and an 88-frame
 frame-time graph: green at 60 FPS or better, yellow down to 30 FPS, red below

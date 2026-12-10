@@ -257,15 +257,10 @@ fn main() -> AppExit {
 
     // The plan's exit code (3 for a step that failed) is the process's:
     // `AppExit` is a `Termination`.
-    let exit = app.run();
-    // A clean exit ends the session (`persist.rs`; the last frame did it
-    // already, where it saw the exit).
-    if exit == AppExit::Success
-        && let Some(mut persistence) = app.world_mut().get_resource_mut::<persist::Persistence>()
-    {
-        persistence.end_session();
-    }
-    exit
+    // A clean exit ends the session in the last frame, where `persist.rs`
+    // sees the exit: after `App::run` the app is empty (Bevy swaps in
+    // `App::empty()`), so nothing can be done here.
+    app.run()
 }
 
 /// The GPU's class: it picks the starting values of [`SceneDetail`].
