@@ -687,6 +687,43 @@ The preparation script:
    change to these steps, change it too.
 5. Runs `bistro_texprep` (below) to give every texture a full mip chain.
 
+### Scene textures live on the GPU only
+
+The scene's textures are 1.75 GB of BC7 (`assets/bistro/Textures`, with their mip
+chains). Bevy's glTF loader keeps a copy of every texture in the main world
+by default (`GltfLoaderSettings::load_materials` is
+`RenderAssetUsages::default()`, both worlds, and the loader hands it to each
+texture as its `asset_usage`), so the demo held those 1.75 GB twice: once in
+VRAM and once in ordinary memory. On a GPU that shares its memory with the
+CPU (Apple silicon, AMD APUs, Intel integrated graphics) both copies come out
+of the same pool, so the copy cost as much graphics memory as the textures
+themselves.
+
+The demo loads the three glTF files with `load_materials =
+RenderAssetUsages::RENDER_WORLD` (`gpu_only_textures` in `main.rs`): Bevy
+uploads each texture and drops its pixels from the main world, which keeps
+only the image's size and format. Nothing reads scene texels on the CPU:
+
+- The material fixes at load (`fix_scene_materials`, `stage_lamps`,
+  `stage_translucency`) change `StandardMaterial` parameters and texture
+  handles, never images. A changed material is prepared again from the
+  textures already in the render world; no texture is uploaded again.
+- Solari reads meshes on the CPU, not textures. The only `Assets<Image>`
+  users in the workspace (`clouds.rs`, `street_probe.rs`,
+  `spawn_interior_probe`, Bevy's `GeneratedEnvironmentMapLight` for the
+  street cubemap) work on images of their own, or read only an image's size.
+- The prefiltered environment maps (`BISTRO_NO_ATMOSPHERE=1`) are loaded the
+  same way (`ImageLoaderSettings::asset_usage`): only the GPU reads them.
+
+The meshes keep their main-world copy (`load_meshes` stays at both worlds,
+~241 MB): Solari reads them on the CPU and rewrites their vertex layout
+(`make_mesh_raytraceable`).
+
+A texture without a main-world copy cannot be uploaded again. Bevy's
+renderer recovery (`RenderErrorPolicy::Recover`, which re-extracts every
+asset after a lost device) would lose the scene's textures; the demo does not
+use it (a lost device ends the run).
+
 ### Texture mip chains (`bistro_texprep`)
 
 The qian-o KTX2 textures are UASTC with **only mip level 0**. Without mips,
@@ -1107,7 +1144,8 @@ removed. The two inside are at eye height for the scene (it is built about
   copy, and reports "runtime not found" elsewhere.
 - The scene is about 3.7M triangles and ~745 MB of assets (1.8 GB of BC7
   textures once `bistro_texprep` has added mips); expect a slow first load and
-  several GB of VRAM.
+  several GB of VRAM. The textures are held on the GPU only (see "Scene
+  textures live on the GPU only" above); the meshes are in memory twice.
 - **DX12 used to be 2-4x slower than Vulkan** because Bevy turned bindless
   materials off on DX12. The workspace patches Bevy for that
   (`patches/README.md`): AMD DX12 went from 35 to 70 FPS. The Iris Xe on DX12

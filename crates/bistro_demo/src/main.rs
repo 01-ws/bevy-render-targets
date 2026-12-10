@@ -855,6 +855,54 @@ fn log_bindless(device: Option<Res<bevy::render::renderer::RenderDevice>>) {
     );
 }
 
+/// The sky's environment maps, when the atmosphere is off (`BISTRO_NO_ATMOSPHERE`).
+const ENV_DIFFUSE: &str = "environment_maps/san_giuseppe_bridge_4k_diffuse.ktx2";
+const ENV_SPECULAR: &str = "environment_maps/san_giuseppe_bridge_4k_specular.ktx2";
+
+/// The scene's textures are kept on the GPU only.
+///
+/// Bevy's glTF loader keeps a main-world (CPU) copy of every texture by
+/// default (`GltfLoaderSettings::load_materials` is both worlds, and it
+/// becomes each texture's `asset_usage`). The Bistro's textures are 1.75 GB
+/// of BC7, and nothing here reads their texels on the CPU: the materials are
+/// changed through their parameters (`fix_scene_materials`), which keeps the
+/// texture handles and does not touch the images, and `prepare_asset` of a
+/// material finds the textures in the render world whether or not the main
+/// world has their data. Without the copy the main world keeps each image's
+/// size and format only. On a GPU that shares memory with the CPU (Apple,
+/// AMD APUs, Intel integrated) the copy was taken from the same pool as the
+/// GPU's. See docs/bistro.md, "Assets".
+///
+/// The meshes keep theirs (`load_meshes` stays at both worlds, ~241 MB):
+/// Solari reads them on the CPU and rewrites their vertex layout
+/// (`bevy_render_targets::make_mesh_raytraceable`).
+fn gpu_only_textures(settings: &mut bevy::gltf::GltfLoaderSettings) {
+    settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+}
+
+/// Loads a glTF file's first scene with [`gpu_only_textures`].
+fn load_scene(
+    asset_server: &AssetServer,
+    path: &'static str,
+) -> Handle<bevy::world_serialization::WorldAsset> {
+    asset_server
+        .load_builder()
+        .with_settings(gpu_only_textures)
+        .load(format!("{path}#Scene0"))
+}
+
+/// An environment map, on the GPU only like the scene's textures: Bevy reads
+/// only its size and format in the main world.
+fn load_environment_map(asset_server: &AssetServer, path: &'static str) -> Handle<Image> {
+    let handle: Handle<Image> = asset_server
+        .load_builder()
+        .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+            settings.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+        })
+        .load(path);
+    handle
+}
+
 fn setup(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -879,14 +927,15 @@ fn setup(
         commands.spawn(Atmosphere::earth(medium));
     }
 
-    commands.spawn(WorldAssetRoot(
-        asset_server.load("bistro/BistroExterior.gltf#Scene0"),
-    ));
+    commands.spawn(WorldAssetRoot(load_scene(
+        &asset_server,
+        "bistro/BistroExterior.gltf",
+    )));
     // The interior is visible through the cafe/shop windows and carries its
     // own practical lights. The original Bistro demo loads both scenes.
     if std::env::var_os("BISTRO_NO_INTERIOR").is_none() {
         commands.spawn((
-            WorldAssetRoot(asset_server.load("bistro/BistroInterior_Wine.gltf#Scene0")),
+            WorldAssetRoot(load_scene(&asset_server, "bistro/BistroInterior_Wine.gltf")),
             InteriorScene,
             interior_fit(),
         ));
@@ -899,7 +948,10 @@ fn setup(
     // props. They are opt-in for comparison with the upstream demo.
     if cli.fake_gi() {
         commands.spawn((
-            WorldAssetRoot(asset_server.load("bistro/BistroExteriorFakeGI.gltf#Scene0")),
+            WorldAssetRoot(load_scene(
+                &asset_server,
+                "bistro/BistroExteriorFakeGI.gltf",
+            )),
             FakeGiRoot,
         ));
     }
@@ -1079,9 +1131,8 @@ fn setup(
         }
     } else if !no_ibl {
         commands.entity(camera).insert(EnvironmentMapLight {
-            diffuse_map: asset_server.load("environment_maps/san_giuseppe_bridge_4k_diffuse.ktx2"),
-            specular_map: asset_server
-                .load("environment_maps/san_giuseppe_bridge_4k_specular.ktx2"),
+            diffuse_map: load_environment_map(&asset_server, ENV_DIFFUSE),
+            specular_map: load_environment_map(&asset_server, ENV_SPECULAR),
             intensity: ibl_intensity,
             ..default()
         });
@@ -1090,7 +1141,7 @@ fn setup(
     // Diagnostic: show the IBL cubemap itself so its orientation is visible.
     if !use_atmosphere && std::env::var_os("BISTRO_SKYBOX").is_some() {
         commands.entity(camera).insert(Skybox {
-            image: Some(asset_server.load("environment_maps/san_giuseppe_bridge_4k_specular.ktx2")),
+            image: Some(load_environment_map(&asset_server, ENV_SPECULAR)),
             // The IBL intensity is far too bright for a visible skybox with
             // scene exposure; default to a readable diagnostic brightness.
             brightness: std::env::var("BISTRO_SKYBOX_BRIGHTNESS")
