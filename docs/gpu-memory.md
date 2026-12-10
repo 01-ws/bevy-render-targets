@@ -7,19 +7,19 @@ reported.
 
 What happened before the gate (December 2026):
 
-- RTX 3050 Ti laptop, 4 GB, Vulkan, 1920x1200: switching Solari on from the
+- RTX 3050 Ti, 4 GB, Vulkan, 1920x1200: switching Solari on from the
   menu quit with `OutOfMemory` and an invalid `solari_lighting_bind_group`
-  (asus menu fuzz, group h).
+  (menu fuzz, group h).
 - The same GPU, capture plan: XeSS context creation failed with
   `XESS_RESULT_ERROR_UNKNOWN` (-1000) with 213 MiB free; it had worked with
-  601 MiB free (asus triage, `oom-2/xess-slope`).
+  601 MiB free (driver triage, XeSS memory slope).
 - The same GPU, menu fuzz on the Upscaler and Upscaler quality rows: +750 MiB
   over 23 presses, up to the 3.7 GB ceiling.
 - RTX 4090: a player browsing the settings hung the GPU.
 
 Code: `crates/bevy_render_targets/src/gpu_memory/` (`mod.rs` the systems and
 resources, `query.rs` the graphics API queries, `costs.rs` the table, `gate.rs`
-the decision). Based on asus-opencode's oom-2 patch.
+the decision). Based on the memory-failure experiments in CHALLENGES W22.
 
 ## The budget
 
@@ -57,7 +57,7 @@ less than an `OutOfMemory`.
 | Rasterised view | 0 | 0 | 64 B | HDR colour twice, depth, prepasses, bloom, AO, transmission copy; only its change with the render size counts |
 | Solari | 256 MiB + 384 MiB once | 0 | 200 B | Measured: working set 1.5-2 GB at 4K, plus a few hundred MB for the scene's BLAS and mesh slabs. Modelled: 1.8 GiB at native 4K, 2.2 GiB with the scene |
 | SVGF | 0 | 0 | 48 B | Six `Rgba16Float` textures at the render size |
-| DLSS Ray Reconstruction | 96 MiB | 96 B | 20 B | Measured on the RTX 3050 Ti at 1920x1200: NGX ~160 MiB plus 20 B/px of guides (oom-2); grows with the output ("hundreds of MB at 4K") |
+| DLSS Ray Reconstruction | 96 MiB | 96 B | 20 B | Measured on the RTX 3050 Ti at 1920x1200: NGX ~160 MiB plus 20 B/px of guides; grows with the output ("hundreds of MB at 4K") |
 | MetalFX denoiser | 64 MiB | 64 B | 20 B | Ray Reconstruction's guides and a scaler of the same kind |
 | DLSS | 64 MiB | 40 B | 12 B | NGX feature, hundreds of MB at 4K; 12 B/render px of upscaler inputs for every temporal upscaler |
 | XeSS | 96 MiB | 120 B | 12 B | Measured at 1920x1200 on the RTX 3050 Ti: failed with 213 MiB free, ran with 601 MiB; the model asks 360 MiB there |
@@ -188,10 +188,10 @@ Solari rule off, to reproduce a failure.
   `RenderErrorHandler` turns into a quit: a cleaner failure, not a refusal.
   It is not set here.
 
-## Validating on the 4 GB RTX 3050 Ti laptop
+## Validating on a 4 GB RTX 3050 Ti
 
 Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
-1920x1200 borderless as the asus fuzz did, with
+1920x1200 borderless as the menu fuzz did, with
 `RUST_LOG=info,bevy_render_targets=debug`.
 
 1. At start-up the log has `GPU memory: 3.9 GB of local memory` (about 4),
@@ -216,7 +216,7 @@ Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
 5. `BISTRO_UPSCALER=xess` at start-up with the scene loaded and others
    tight: the line under Anti-aliasing says `XeSS: not available. needs about ...` or
    XeSS runs; never -1000.
-6. A capture plan over the raster matrix (the `oom-2` slope plan): lines for
+6. A capture plan over the raster matrix (the memory slope plan): lines for
    refused cells carry `upscaler_unavailable` (or the plan's warning) with the
    memory reason and `gpu_memory_refused`; the run completes.
 7. `BEVY_RENDER_TARGETS_MEMORY_GATE=off` reproduces the old behaviour, to
