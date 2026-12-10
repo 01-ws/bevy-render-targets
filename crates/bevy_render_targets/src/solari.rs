@@ -66,6 +66,15 @@ pub struct SolariMesh;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct NoRaytracing;
 
+/// On a camera whose [`RenderFeatures::lighting`] is Solari: everything is
+/// set up for Solari (the raytraced scene, a main texture a compute pass can
+/// write, no MSAA, and whatever an application stages for it), but Solari's
+/// real-time lighting pass, and with it its denoisers, does not run. The
+/// rasterised lighting draws the picture unless an application's own pass
+/// replaces it: a path-traced reference to measure Solari against.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct SolariLightingOff;
+
 pub(crate) fn build(app: &mut App) {
     // Solari's plugin makes every opaque material deferred, for the whole app.
     // Here that only holds while a camera uses Solari.
@@ -169,6 +178,7 @@ fn sync_lighting(
             Option<&CameraMainTextureUsages>,
             Option<&Msaa>,
             Has<DeferredPrepass>,
+            Has<SolariLightingOff>,
         ),
         With<Camera3d>,
     >,
@@ -177,19 +187,29 @@ fn sync_lighting(
     mut deferred: Local<bool>,
 ) {
     let mut any = false;
-    for (entity, features, lighting, ours, usages, msaa, has_deferred) in &mut cameras {
+    for (entity, features, lighting, ours, usages, msaa, has_deferred, pass_off) in &mut cameras {
         let wanted = solari_wanted(features, &capabilities);
         any |= wanted;
+        let lighting_pass = || SolariLighting {
+            restir: features.solari_restir,
+            primary_di_samples: primary_di_samples(features.solari_restir),
+            ..default()
+        };
         match (wanted, lighting, ours) {
-            (true, None, _) => {
+            // Set up for Solari, without its lighting pass.
+            (true, Some(_), Some(_)) if pass_off => {
+                commands.entity(entity).remove::<SolariLighting>();
+            }
+            (true, None, Some(_)) if pass_off => {}
+            // The pass back on a camera set up already.
+            (true, None, Some(_)) => {
+                commands.entity(entity).insert(lighting_pass());
+            }
+            (true, None, None) => {
                 let mut with_storage = usages.copied().unwrap_or_default();
                 with_storage.0 |= TextureUsages::STORAGE_BINDING;
-                commands.entity(entity).insert((
-                    SolariLighting {
-                        restir: features.solari_restir,
-                        primary_di_samples: primary_di_samples(features.solari_restir),
-                        ..default()
-                    },
+                let mut camera = commands.entity(entity);
+                camera.insert((
                     with_storage,
                     Msaa::Off,
                     SolariCamera {
@@ -198,6 +218,9 @@ fn sync_lighting(
                         previous_msaa: msaa.copied(),
                     },
                 ));
+                if !pass_off {
+                    camera.insert(lighting_pass());
+                }
             }
             (true, Some(mut lighting), _) => {
                 if lighting.restir != features.solari_restir {
@@ -568,6 +591,49 @@ mod tests {
             reason,
             "this GPU or graphics API lacks ray queries, arrays of buffers"
         );
+    }
+
+    #[test]
+    fn a_camera_can_be_set_up_for_solari_without_its_lighting_pass() {
+        let mut app = App::new();
+        app.insert_resource(RendererCapabilities {
+            lighting_solari: true,
+            ..default()
+        })
+        .insert_resource(DefaultOpaqueRendererMethod::forward())
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, sync_lighting);
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                RenderFeatures {
+                    lighting: LightingTechnique::Solari,
+                    ..default()
+                },
+                SolariLightingOff,
+            ))
+            .id();
+        app.update();
+        let entity = app.world().entity(camera);
+        assert!(entity.get::<SolariCamera>().is_some());
+        assert!(entity.get::<SolariLighting>().is_none());
+        assert!(entity
+            .get::<CameraMainTextureUsages>()
+            .is_some_and(|usages| usages.0.contains(TextureUsages::STORAGE_BINDING)));
+        assert_eq!(entity.get::<Msaa>(), Some(&Msaa::Off));
+
+        // The pass on again, and off again.
+        app.world_mut()
+            .entity_mut(camera)
+            .remove::<SolariLightingOff>();
+        app.update();
+        assert!(app.world().entity(camera).get::<SolariLighting>().is_some());
+        app.world_mut().entity_mut(camera).insert(SolariLightingOff);
+        app.update();
+        let entity = app.world().entity(camera);
+        assert!(entity.get::<SolariLighting>().is_none());
+        assert!(entity.get::<SolariCamera>().is_some());
     }
 
     #[test]

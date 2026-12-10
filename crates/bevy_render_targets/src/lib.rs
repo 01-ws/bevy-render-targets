@@ -48,7 +48,7 @@ pub use policy::{RenderTarget, RenderTargetPolicy};
 pub use solari::{
     make_ready as make_mesh_raytraceable, material_blocks_rays, material_emits,
     material_joins as material_joins_raytracing, solari_wanted, NoRaytracing, SolariCamera,
-    SolariMesh, SolariSceneRules,
+    SolariLightingOff, SolariMesh, SolariSceneRules,
 };
 
 /// What lights a camera's picture.

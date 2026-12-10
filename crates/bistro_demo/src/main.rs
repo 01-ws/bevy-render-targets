@@ -49,6 +49,7 @@ mod clouds;
 mod display;
 mod pause;
 mod settings;
+mod solari_reference;
 mod street_probe;
 mod tour;
 
@@ -148,6 +149,22 @@ fn main() -> AppExit {
     #[cfg(feature = "solari")]
     if env_parse::<u32>("BISTRO_AO_REFERENCE").is_some_and(|on| on != 0) {
         app.add_plugins(ao_reference::AoReferencePlugin);
+    }
+    // `BISTRO_SOLARI_REFERENCE=1`, or a plan's `reference = "pathtraced"`:
+    // under Solari lighting, bevy_solari's path tracer draws the picture, the
+    // ground truth Solari is measured against (see `solari_reference.rs`).
+    if env_parse::<u32>("BISTRO_SOLARI_REFERENCE").is_some_and(|on| on != 0)
+        || capture::plan_wants_reference(&app)
+    {
+        #[cfg(feature = "solari")]
+        app.add_plugins(solari_reference::SolariReferencePlugin);
+        #[cfg(not(feature = "solari"))]
+        {
+            eprintln!(
+                "error: the path-traced Solari reference needs the `solari` feature in this build"
+            );
+            std::process::exit(2);
+        }
     }
     app.add_systems(PostUpdate, frame_generation_debug)
         .insert_resource(GlobalAmbientLight {
@@ -1996,10 +2013,15 @@ type UpscalingActive = ();
 /// Keep TAA as the denoiser whenever no upscaler runs: with the upscaler Off,
 /// and also when the selected upscaler is unavailable (it is not replaced by
 /// another one; the camera renders natively). `sync_upscaler` removes TAA
-/// while an upscaler is running.
-fn sync_taa(
+/// while an upscaler is running. Not while the path-traced reference draws
+/// (`solari_reference`): its picture has no jitter.
+#[allow(clippy::type_complexity)]
+pub(crate) fn sync_taa(
     mut commands: Commands,
-    cameras: Query<(Entity, Has<TemporalAntiAliasing>, UpscalingActive), With<RenderFeatures>>,
+    cameras: Query<
+        (Entity, Has<TemporalAntiAliasing>, UpscalingActive),
+        (With<RenderFeatures>, Without<solari_reference::PathTraced>),
+    >,
 ) {
     for (entity, has_taa, upscaling) in &cameras {
         #[cfg(feature = "upscaling")]
