@@ -8,7 +8,7 @@ use bevy_render::{
     render_asset::{RenderAssetPlugin, RenderAssets},
     render_resource::{
         BindGroupEntries, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
-        ComputePassDescriptor, PipelineCache, ShaderType, SpecializedComputePipelines,
+        ComputePassDescriptor, MapMode, PipelineCache, ShaderType, SpecializedComputePipelines,
     },
     renderer::{RenderContext, RenderDevice, ViewQuery},
     texture::{FallbackImage, GpuImage},
@@ -57,6 +57,9 @@ impl Plugin for AutoExposurePlugin {
             .unwrap();
 
         app.add_plugins(ExtractComponentPlugin::<AutoExposure>::default());
+        // CORTAO patch: what auto exposure reached, for the main world.
+        let readings = AutoExposureReadings::default();
+        app.insert_resource(readings.clone());
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -65,6 +68,7 @@ impl Plugin for AutoExposurePlugin {
         render_app
             .init_gpu_resource::<SpecializedComputePipelines<AutoExposurePipeline>>()
             .init_resource::<AutoExposureBuffers>()
+            .insert_resource(readings)
             .add_systems(
                 RenderStartup,
                 (init_auto_exposure_pipeline, init_auto_exposure_resources),
@@ -75,6 +79,7 @@ impl Plugin for AutoExposurePlugin {
                 (
                     prepare_buffers.in_set(RenderSystems::Prepare),
                     queue_view_auto_exposure_pipelines.in_set(RenderSystems::Queue),
+                    map_readbacks.in_set(RenderSystems::Cleanup),
                 ),
             )
             .add_systems(
@@ -83,6 +88,75 @@ impl Plugin for AutoExposurePlugin {
                     .before(tonemapping)
                     .in_set(Core3dSystems::PostProcess),
             );
+    }
+}
+
+/// CORTAO patch: the exposure auto exposure has reached for each camera
+/// (main-world entity), in stops added to the camera's exposure: the camera
+/// shows the same picture with `Exposure::ev100` lowered by it and auto
+/// exposure off. Read back from the GPU a frame or two late; kept after
+/// auto exposure is taken off, until [`forget`](Self::forget).
+#[derive(Resource, Clone, Default, Debug)]
+pub struct AutoExposureReadings(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<Entity, f32>>>,
+);
+
+impl AutoExposureReadings {
+    /// The last exposure read back for `camera`, in stops.
+    pub fn get(&self, camera: Entity) -> Option<f32> {
+        self.0.lock().unwrap().get(&camera).copied()
+    }
+
+    /// Drops what was read for `camera`, to wait for a fresh reading.
+    pub fn forget(&self, camera: Entity) {
+        self.0.lock().unwrap().remove(&camera);
+    }
+
+    /// Records a reading for `camera` (the read-back does; tests may).
+    pub fn insert(&self, camera: Entity, stops: f32) {
+        self.0.lock().unwrap().insert(camera, stops);
+    }
+}
+
+/// CORTAO patch: maps the copies the node made this frame, after they are
+/// submitted (as `gpu_readback` does).
+fn map_readbacks(buffers: Res<AutoExposureBuffers>, readings: Res<AutoExposureReadings>) {
+    use std::sync::atomic::Ordering;
+    for buffer in buffers.buffers.values() {
+        if buffer
+            .readback_state
+            .compare_exchange(
+                buffers::READBACK_COPIED,
+                buffers::READBACK_MAPPING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        let readback = buffer.readback.clone();
+        let state = buffer.readback_state.clone();
+        let readings = readings.clone();
+        let camera = buffer.camera;
+        buffer
+            .readback
+            .slice(..)
+            .map_async(MapMode::Read, move |result| {
+                if result.is_ok() {
+                    let stops = readback
+                        .slice(..)
+                        .get_mapped_range()
+                        .ok()
+                        .and_then(|data| data.get(..4).map(|b| [b[0], b[1], b[2], b[3]]))
+                        .map(f32::from_le_bytes);
+                    readback.unmap();
+                    if let Some(stops) = stops {
+                        readings.insert(camera, stops);
+                    }
+                }
+                state.store(buffers::READBACK_IDLE, Ordering::Release);
+            });
     }
 }
 
@@ -213,6 +287,23 @@ fn auto_exposure(
         );
         compute_pass.set_pipeline(average_pipeline);
         compute_pass.dispatch_workgroups(1, 1, 1);
+    }
+
+    // CORTAO patch: copy the exposure out for `AutoExposureReadings`, unless
+    // the last copy is still being read.
+    if let Some(state) = auto_exposure_buffer.state.buffer()
+        && auto_exposure_buffer
+            .readback_state
+            .compare_exchange(
+                buffers::READBACK_IDLE,
+                buffers::READBACK_COPIED,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    {
+        ctx.command_encoder()
+            .copy_buffer_to_buffer(state, 0, &auto_exposure_buffer.readback, 0, 4);
     }
 
     time_span.end(ctx.command_encoder());

@@ -32,6 +32,7 @@ TOML. Top-level keys, all optional:
 | `output` | none | `[width, height]` in physical pixels: the window's size, and so the screenshots'. See "Output size" |
 | `fullscreen` | `true` | Fullscreen (borderless, or exclusive for an `output` the monitor is not). `false`: a window, of `output` if given |
 | `hide_ui` | `true` | Hide the menu bar (`H`) and the performance overlay (`F1`), which would be in the screenshots |
+| `exposure` | `"fixed"` | `"metered"` meters each camera with auto exposure and freezes it (see "Exposure"); `metering = { ... }` sets how |
 | `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
 | `warmup_seconds` | `10` | Seconds after the scene is in (both glTF scenes and their lights) before the first step: pipelines compile, the street's reflections are taken |
 | `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
@@ -199,6 +200,47 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
 Frames are presented without vsync and without the FPS limit while a plan
 runs (the VSync and FPS limit rows are set as the plan starts), as a
 benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
+
+## Exposure
+
+`exposure` (plan level) says how the camera is exposed:
+
+- `"fixed"` (the default): the camera's exposure as the demo starts
+  (`BISTRO_EXPOSURE`, or the day clock's with `time_hours`), auto exposure as
+  the steps set it (off in determinism mode). Interiors are dark: the
+  exposure is the street's by day (the bar's block luma is about 7.5 of 255).
+- `"metered"`: on every camera (or hour, `time_hours`) the plan goes to for
+  the first time, the demo meters it, then freezes the result:
+  1. the camera is put in the metering state: `metering.set`, by default
+     raster lighting, no upscaler, CORTAO (on top of what the plan has set);
+  2. from the exposure the plan started with (or the day clock's), the
+     demo's auto exposure runs, adapting `metering.speed` stops a second
+     (default 6; Bevy's own is 1 to 3);
+  3. its result is read back from the GPU every 0.25 s (a `bevy_post_process`
+     patch, `AutoExposureReadings`); when it moves less than
+     `metering.stable_threshold` stops (default 0.005) four times in a row,
+     or after `metering.max_seconds` (default 20), it is taken: auto exposure
+     adds that many stops, so the camera's `Exposure::ev100` is lowered by it;
+  4. auto exposure goes off, the exposure is held there (the day clock does
+     not move it), and the camera is put back in the state the plan asked
+     for, from a camera cut. The plan's next `settle` follows.
+
+  Every state captured at that camera (upscalers, qualities, AO techniques,
+  Solari) then has the same exposure. Going back to a camera metered before
+  takes its exposure again without metering. A step cannot turn
+  `auto_exposure` on in a metered plan.
+
+```toml
+exposure = "metered"
+metering = { max_seconds = 20, stable_threshold = 0.005, speed = 6, set = { ao = "cortao" } }
+```
+
+Each line records `exposure_ev100` (the camera's exposure while it was
+captured), `exposure_mode` (`metered`, `fixed`, or `auto` when auto exposure
+ran) and `exposure_plan`. The first line after a metering has `metering`:
+`camera`, `ev100`, `from_ev100`, `auto_exposure_stops`, `seconds`, `frames`,
+`samples`, `last_samples`, `converged` (`false` when `max_seconds` was up:
+the log warns), `cached` (`true` when taken from an earlier metering).
 
 ## Determinism
 

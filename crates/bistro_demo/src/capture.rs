@@ -28,9 +28,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::{
+    camera::Exposure,
     camera_controller::free_camera::FreeCameraState,
     diagnostic::DiagnosticsStore,
     ecs::system::SystemParam,
+    post_process::auto_exposure::{
+        AutoExposure, AutoExposureCompensationCurve, AutoExposureReadings,
+    },
     prelude::*,
     render::{
         renderer::RenderAdapterInfo,
@@ -48,12 +52,15 @@ use bevy_render_targets::{
 use serde_json::{Value, json};
 
 use crate::bench::{self, FramePhases, SceneReady, Upscaling};
-use crate::capture_plan::{self, Action, Capture, Plan, Set, Settle};
+use crate::capture_plan::{self, Action, Capture, ExposureMode, Plan, Set, Settle};
 use crate::clouds::Clouds;
 use crate::display::{DebugView, Presentation};
 use crate::settings::{CAMERA_NAMES, SettingsRoot, ShownCamera, go_to_camera, select_denoiser};
 use crate::tour::Tour;
-use crate::{CameraMode, DayNight, DisplayState, MainView, PerfKnobs, street_probe};
+use crate::{
+    CameraMode, DayNight, DisplayState, ExposureHold, MainView, MeteringExposure, PerfKnobs,
+    street_probe,
+};
 
 pub(crate) struct CapturePlugin;
 
@@ -199,7 +206,20 @@ pub(crate) struct PlanRun {
     settled: Option<Settled>,
     /// How long a screenshot may take to be written.
     screenshot_timeout: Duration,
+    /// The camera's exposure as the plan started: where metering starts
+    /// from while the day clock is off.
+    base_ev100: Option<f32>,
+    /// Metered exposures, by camera and hour.
+    metered: std::collections::HashMap<MeterKey, f32>,
+    /// What the exposure is metered for now.
+    metered_key: Option<MeterKey>,
+    /// How the last metering went, for the next line.
+    metering_note: Option<Value>,
+    curve: Option<Handle<AutoExposureCompensationCurve>>,
 }
+
+/// A camera and the hour the plan holds the sky at, if it does.
+type MeterKey = (usize, Option<u32>);
 
 impl PlanRun {
     fn new(plan: Plan, deterministic: bool) -> Self {
@@ -219,6 +239,11 @@ impl PlanRun {
             window_mode: String::new(),
             settled: None,
             screenshot_timeout: Duration::from_secs(10),
+            base_ev100: None,
+            metered: Default::default(),
+            metered_key: None,
+            metering_note: None,
+            curve: None,
         }
     }
 }
@@ -250,6 +275,17 @@ enum RunPhase {
         /// The first frame's time is the one before measuring started.
         started: bool,
     },
+    /// Auto exposure runs on the camera until it settles: see
+    /// [`ExposureMode::Metered`].
+    Metering {
+        key: MeterKey,
+        started: Instant,
+        frames: u32,
+        next_sample: Instant,
+        /// Auto exposure's readings, in stops, one per sample.
+        samples: Vec<f32>,
+        calm: u32,
+    },
     Saving {
         line: String,
         path: PathBuf,
@@ -276,6 +312,7 @@ struct Controls<'w, 's> {
             &'static mut FreeCameraState,
             Option<&'static Upscaling>,
             &'static Camera,
+            &'static mut Exposure,
         ),
         MainView,
     >,
@@ -291,6 +328,9 @@ struct Controls<'w, 's> {
     debug: ResMut<'w, DebugView>,
     settings_ui: Query<'w, 's, &'static mut Visibility, With<SettingsRoot>>,
     commands: Commands<'w, 's>,
+    hold: ResMut<'w, ExposureHold>,
+    readings: Res<'w, AutoExposureReadings>,
+    curves: ResMut<'w, Assets<AutoExposureCompensationCurve>>,
 }
 
 /// The window and the monitor it is shown on.
@@ -365,6 +405,7 @@ fn step(
         } => {
             if since.is_none() {
                 start(run, controls);
+                run.base_ev100 = camera_ev100(controls);
             }
             let since = since.unwrap_or(now);
             if !window_set {
@@ -433,6 +474,9 @@ fn step(
                         run.requested.merge(&set);
                         run.settled = None;
                         run.next += 1;
+                        if let Some(phase) = meter_if_new(run, &set, now, controls)? {
+                            break phase;
+                        }
                     }
                     Action::Settle(settle) => {
                         break RunPhase::Settling {
@@ -535,7 +579,7 @@ fn step(
                 }
             } else {
                 let cpu_phases = readings.phases.stop_recording();
-                let line = capture_line(
+                let mut line = capture_line(
                     run,
                     &capture,
                     &cpu_phases,
@@ -544,6 +588,10 @@ fn step(
                     window,
                     readings,
                 )?;
+                // How the exposure was metered, on the first line after it.
+                if let Some(note) = run.metering_note.take() {
+                    line = bench::with_field(&line, "metering", note.to_string());
+                }
                 let path = run.plan.screenshots.join(format!("{}.png", capture.name));
                 let path = std::path::absolute(&path).unwrap_or(path);
                 let _ = std::fs::remove_file(&path);
@@ -598,6 +646,45 @@ fn step(
             run.next += 1;
             RunPhase::Next
         }
+        RunPhase::Metering {
+            key,
+            started,
+            frames,
+            mut next_sample,
+            mut samples,
+            mut calm,
+        } => {
+            let frames = frames + 1;
+            let threshold = run.plan.metering.stable_threshold;
+            if now >= next_sample {
+                next_sample = now + SAMPLE_EVERY;
+                let reading =
+                    camera_entity(controls).and_then(|camera| controls.readings.get(camera));
+                if let Some(stops) = reading {
+                    match samples.last() {
+                        Some(last) if (stops - last).abs() < threshold => calm += 1,
+                        Some(_) => calm = 0,
+                        None => {}
+                    }
+                    samples.push(stops);
+                }
+            }
+            let waited = (now - started).as_secs_f32();
+            let still = calm >= STILL_SAMPLES && frames >= 10;
+            if still || waited >= run.plan.metering.max_seconds {
+                finish_metering(run, key, waited, frames, &samples, still, controls)?;
+                RunPhase::Next
+            } else {
+                RunPhase::Metering {
+                    key,
+                    started,
+                    frames,
+                    next_sample,
+                    samples,
+                    calm,
+                }
+            }
+        }
         RunPhase::Done => RunPhase::Done,
     }))
 }
@@ -618,6 +705,154 @@ fn start(run: &PlanRun, controls: &mut Controls) {
     }
     // The FPS limit row.
     controls.presentation.fps_limit = None;
+}
+
+/// The exposure the camera has as the plan starts.
+fn camera_ev100(controls: &Controls) -> Option<f32> {
+    controls
+        .cameras
+        .single()
+        .ok()
+        .map(|(.., exposure)| exposure.ev100)
+}
+
+/// The plan's camera.
+fn camera_entity(controls: &Controls) -> Option<Entity> {
+    controls.cameras.single().ok().map(|(camera, ..)| camera)
+}
+
+/// Freezes the camera's exposure at `ev100`: auto exposure off, the day
+/// clock no longer moving it.
+fn freeze_exposure(controls: &mut Controls, ev100: f32) {
+    controls.hold.0 = Some(ev100);
+    if let Ok((.., mut exposure)) = controls.cameras.single_mut() {
+        exposure.ev100 = ev100;
+    }
+}
+
+/// With `exposure = "metered"`, after a `set` that moved the camera (or the
+/// hour) somewhere not metered yet: starts metering it, or takes the
+/// exposure metered there before.
+fn meter_if_new(
+    run: &mut PlanRun,
+    set: &Set,
+    now: Instant,
+    controls: &mut Controls,
+) -> Result<Option<RunPhase>, String> {
+    if run.plan.exposure != ExposureMode::Metered
+        || (set.camera.is_none() && set.time_hours.is_none())
+    {
+        return Ok(None);
+    }
+    let Some(camera) = run.requested.camera else {
+        return Ok(None);
+    };
+    let key = (camera, run.requested.time_hours.map(f32::to_bits));
+    if run.metered_key == Some(key) {
+        return Ok(None);
+    }
+    if let Some(&ev100) = run.metered.get(&key) {
+        freeze_exposure(controls, ev100);
+        run.metered_key = Some(key);
+        run.metering_note =
+            Some(json!({ "camera": camera, "ev100": round3(ev100), "cached": true }));
+        info!("plan: camera {camera}: exposure EV100 {ev100:.3}, metered before");
+        return Ok(None);
+    }
+    let entity = camera_entity(controls).ok_or("there is no camera to meter")?;
+    // The state metered in.
+    let reference = run.plan.metering.set.clone();
+    apply(&reference, false, controls)?;
+    // From the same exposure every time: the day clock's (it writes it while
+    // nothing is held), or the camera's as the plan started.
+    controls.hold.0 = None;
+    if !controls.day_night.enabled
+        && let Some(base) = run.base_ev100
+        && let Ok((.., mut exposure)) = controls.cameras.single_mut()
+    {
+        exposure.ev100 = base;
+    }
+    let curve = run
+        .curve
+        .get_or_insert_with(|| crate::auto_exposure_curve(&mut controls.curves))
+        .clone();
+    controls.readings.forget(entity);
+    controls.commands.entity(entity).insert((
+        crate::metering_auto_exposure(curve, run.plan.metering.speed),
+        MeteringExposure,
+    ));
+    info!(
+        "plan: camera {camera}: metering the exposure in {}",
+        reference.to_json()
+    );
+    Ok(Some(RunPhase::Metering {
+        key,
+        started: now,
+        frames: 0,
+        next_sample: now + SAMPLE_EVERY,
+        samples: Vec::new(),
+        calm: 0,
+    }))
+}
+
+/// Auto exposure has settled (or `max_seconds` is up): its result goes into
+/// the camera's exposure, auto exposure goes off, and the camera is put back
+/// in the state the plan asked for.
+fn finish_metering(
+    run: &mut PlanRun,
+    key: MeterKey,
+    seconds: f32,
+    frames: u32,
+    samples: &[f32],
+    still: bool,
+    controls: &mut Controls,
+) -> Result<(), String> {
+    let Some(&stops) = samples.last() else {
+        return Err(format!(
+            "camera {}: auto exposure gave no reading in {:.0} s",
+            key.0, seconds
+        ));
+    };
+    let entity = camera_entity(controls).ok_or("there is no camera to meter")?;
+    let from = camera_ev100(controls).unwrap_or_default();
+    // Auto exposure adds `stops` to the picture's exposure: the same picture
+    // with a camera exposure that many stops lower.
+    let ev100 = from - stops;
+    controls
+        .commands
+        .entity(entity)
+        .remove::<(AutoExposure, MeteringExposure)>();
+    freeze_exposure(controls, ev100);
+    run.metered.insert(key, ev100);
+    run.metered_key = Some(key);
+    if !still {
+        warn!(
+            "plan: camera {}: auto exposure still moving after {seconds:.1} s (last samples {:?})",
+            key.0,
+            &samples[samples.len().saturating_sub(4)..]
+        );
+    }
+    info!(
+        "plan: camera {}: metered EV100 {ev100:.3} ({from:.3} {:+.3} stops) in {seconds:.2} s, {} samples",
+        key.0,
+        -stops,
+        samples.len()
+    );
+    run.metering_note = Some(json!({
+        "camera": key.0,
+        "ev100": round3(ev100),
+        "from_ev100": round3(from),
+        "auto_exposure_stops": round3(stops),
+        "seconds": round3(seconds),
+        "frames": frames,
+        "samples": samples.len(),
+        "last_samples": samples.iter().rev().take(5).rev().map(|s| round3(*s)).collect::<Vec<_>>(),
+        "converged": still,
+        "cached": false,
+    }));
+    // Back to what the plan asked for, from a cut.
+    let requested = run.requested.clone();
+    apply(&requested, run.plan.strict, controls)
 }
 
 /// Carries out a `set`. A setting this machine cannot run is set all the
@@ -754,7 +989,7 @@ fn capture_line(
         .cameras
         .single()
         .ok()
-        .map(|(_, features, _, _, upscaling, camera)| (features, upscaling, camera));
+        .map(|(_, features, _, _, upscaling, camera, _)| (features, upscaling, camera));
     let features = view.map(|(features, ..)| features);
     if run.plan.strict
         && let Some(features) = features
@@ -830,6 +1065,22 @@ fn capture_line(
     extra.push(("time_hours", controls.day_night.time_hours.into()));
     extra.push(("day_cycle", controls.day_night.enabled.into()));
     extra.push(("clouds_frozen", readings.clouds.frozen().into()));
+    if let Some(ev100) = camera_ev100(controls) {
+        extra.push(("exposure_ev100", round3(ev100).into()));
+    }
+    let mode = if controls.hold.0.is_some() {
+        "metered"
+    } else if controls
+        .knobs
+        .as_deref()
+        .is_some_and(|knobs| knobs.auto_exposure)
+    {
+        "auto"
+    } else {
+        "fixed"
+    };
+    extra.push(("exposure_mode", mode.into()));
+    extra.push(("exposure_plan", run.plan.exposure.name().into()));
     for (key, value) in extra {
         line = bench::with_field(&line, key, value.to_string());
     }
@@ -1201,6 +1452,9 @@ mod tests {
             .init_resource::<DebugView>()
             .init_resource::<DisplayState>()
             .init_resource::<Clouds>()
+            .init_resource::<ExposureHold>()
+            .init_resource::<AutoExposureReadings>()
+            .init_resource::<Assets<AutoExposureCompensationCurve>>()
             .insert_resource(Tour::new())
             .insert_resource(Determinism::default())
             .insert_resource(run)
@@ -1217,6 +1471,7 @@ mod tests {
             RenderFeatures::default(),
             Transform::default(),
             FreeCameraState::default(),
+            Exposure { ev100: 13.5 },
         ));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app
@@ -1341,6 +1596,106 @@ mod tests {
         assert_eq!(lines[1]["requested"]["camera"], 2);
         assert_eq!(lines[2]["step"], "q-ultra");
         assert_eq!(lines[2]["quality"], "UltraPerformance");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_metered_plan_freezes_what_auto_exposure_reached_per_camera() {
+        let folder = test_folder("metered");
+        let mut app = plan_app(
+            r#"
+            warmup_seconds = 0
+            exposure = "metered"
+            [defaults]
+            settle_frames = 2
+            settle_seconds = 0
+            capture_frames = 3
+            [[step]]
+            set = { camera = 2, ao = "hbao" }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "a" }
+            [[step]]
+            set = { upscaler = "fsr31" }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "b" }
+            [[step]]
+            set = { camera = 3 }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "c" }
+            [[step]]
+            set = { camera = 2 }
+            [[step]]
+            settle = {}
+            [[step]]
+            capture = { name = "d" }
+            "#,
+            &folder,
+        );
+        // Stand in for the GPU: auto exposure reaches +2 stops at camera 2
+        // and -1 at camera 3, while it runs.
+        let started = std::time::Instant::now();
+        let exit = loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                break exit;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the plan did not finish"
+            );
+            let world = app.world_mut();
+            let shown = world.resource::<ShownCamera>().0;
+            let metering = world
+                .query_filtered::<Entity, With<MeteringExposure>>()
+                .iter(world)
+                .next();
+            if let Some(camera) = metering {
+                let stops = if shown == 2 { 2.0 } else { -1.0 };
+                world
+                    .resource::<AutoExposureReadings>()
+                    .insert(camera, stops);
+            }
+        };
+        assert_eq!(exit, AppExit::Success);
+        let world = app.world_mut();
+        assert!(
+            world
+                .query_filtered::<(), Or<(With<AutoExposure>, With<MeteringExposure>)>>()
+                .iter(world)
+                .next()
+                .is_none()
+        );
+        assert_eq!(world.resource::<ExposureHold>().0, Some(11.5));
+
+        let text = std::fs::read_to_string(folder.join("plan.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let ev = |line: &Value| line["exposure_ev100"].as_f64().unwrap();
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|line| line["exposure_mode"] == "metered"));
+        assert_eq!(ev(&lines[0]), 11.5);
+        assert_eq!(lines[0]["metering"]["auto_exposure_stops"], 2.0);
+        assert_eq!(lines[0]["metering"]["from_ev100"], 13.5);
+        assert_eq!(lines[0]["metering"]["converged"], true);
+        // Metered in the reference state, captured in the one asked for.
+        assert_eq!(lines[0]["ao"], "Hbao");
+        // The same camera: the same exposure, no metering.
+        assert_eq!(ev(&lines[1]), 11.5);
+        assert!(lines[1]["metering"].is_null());
+        // Another camera, metered from the same starting exposure.
+        assert_eq!(ev(&lines[2]), 14.5);
+        assert_eq!(lines[2]["metering"]["from_ev100"], 13.5);
+        // Back at camera 2: what was metered there.
+        assert_eq!(ev(&lines[3]), 11.5);
+        assert_eq!(lines[3]["metering"]["cached"], true);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

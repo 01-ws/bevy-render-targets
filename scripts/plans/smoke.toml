@@ -10,6 +10,8 @@
 deterministic = true
 output = [1920, 1080]
 warmup_seconds = 10
+# Metered exposure: auto exposure meters the camera, then it is frozen.
+exposure = "metered"
 
 [[step]]
 set = { camera = 0, lighting = "raster", ao = "cortao", upscaler = "off" }

@@ -174,6 +174,7 @@ fn main() {
         .init_resource::<CameraMode>()
         .init_resource::<WalkState>()
         .init_resource::<DayNight>()
+        .init_resource::<ExposureHold>()
         .init_resource::<LampLevel>()
         .init_resource::<LampMaterials>()
         .init_resource::<TranslucentMaterials>()
@@ -446,27 +447,14 @@ const AUTO_EXPOSURE_RANGE: std::ops::RangeInclusive<f32> = -10.0..=6.0;
 fn stage_auto_exposure(
     mut commands: Commands,
     knobs: Option<Res<PerfKnobs>>,
-    cameras: Query<(Entity, Has<AutoExposure>), crate::MainView>,
+    cameras: Query<(Entity, Has<AutoExposure>), (crate::MainView, Without<MeteringExposure>)>,
     mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
     mut curve: Local<Option<Handle<AutoExposureCompensationCurve>>>,
 ) {
     let on = knobs.is_none_or(|knobs| knobs.auto_exposure);
     for (camera, has) in &cameras {
         if on && !has {
-            let floor = env_parse("BISTRO_AUTO_EXPOSURE_FLOOR").unwrap_or(AUTO_EXPOSURE_FLOOR);
-            let handle = curve.get_or_insert_with(|| {
-                // Where the line through AT_ZERO meets the floor.
-                let knee = (floor - AUTO_EXPOSURE_AT_ZERO) / AUTO_EXPOSURE_FOLLOW;
-                let top = *AUTO_EXPOSURE_RANGE.end();
-                curves.add(
-                    AutoExposureCompensationCurve::from_curve(LinearSpline::new([
-                        Vec2::new(*AUTO_EXPOSURE_RANGE.start(), floor),
-                        Vec2::new(knee, floor),
-                        Vec2::new(top, AUTO_EXPOSURE_AT_ZERO + AUTO_EXPOSURE_FOLLOW * top),
-                    ]))
-                    .expect("the curve's points are in order"),
-                )
-            });
+            let handle = curve.get_or_insert_with(|| auto_exposure_curve(&mut curves));
             commands.entity(camera).insert(AutoExposure {
                 range: AUTO_EXPOSURE_RANGE,
                 compensation_curve: handle.clone(),
@@ -477,6 +465,50 @@ fn stage_auto_exposure(
         }
     }
 }
+
+/// The demo's auto exposure curve: see [`AUTO_EXPOSURE_FLOOR`].
+pub(crate) fn auto_exposure_curve(
+    curves: &mut Assets<AutoExposureCompensationCurve>,
+) -> Handle<AutoExposureCompensationCurve> {
+    let floor = env_parse("BISTRO_AUTO_EXPOSURE_FLOOR").unwrap_or(AUTO_EXPOSURE_FLOOR);
+    // Where the line through AT_ZERO meets the floor.
+    let knee = (floor - AUTO_EXPOSURE_AT_ZERO) / AUTO_EXPOSURE_FOLLOW;
+    let top = *AUTO_EXPOSURE_RANGE.end();
+    curves.add(
+        AutoExposureCompensationCurve::from_curve(LinearSpline::new([
+            Vec2::new(*AUTO_EXPOSURE_RANGE.start(), floor),
+            Vec2::new(knee, floor),
+            Vec2::new(top, AUTO_EXPOSURE_AT_ZERO + AUTO_EXPOSURE_FOLLOW * top),
+        ]))
+        .expect("the curve's points are in order"),
+    )
+}
+
+/// The demo's auto exposure, adapting at `speed` stops a second (Bevy's
+/// default is 3 brightening and 1 darkening): what a capture plan meters a
+/// camera with (`capture.rs`).
+pub(crate) fn metering_auto_exposure(
+    curve: Handle<AutoExposureCompensationCurve>,
+    speed: f32,
+) -> AutoExposure {
+    AutoExposure {
+        range: AUTO_EXPOSURE_RANGE,
+        compensation_curve: curve,
+        speed_brighten: speed,
+        speed_darken: speed,
+        ..default()
+    }
+}
+
+/// On a camera whose auto exposure a capture plan runs to meter it:
+/// [`stage_auto_exposure`] leaves it alone.
+#[derive(Component)]
+pub(crate) struct MeteringExposure;
+
+/// An exposure a capture plan metered and froze: while it is set the day
+/// clock does not move the camera's exposure (`day_night_cycle`).
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ExposureHold(pub Option<f32>);
 
 /// The light inside the bistro that is not a lamp's: daylight that came in
 /// through the windows, and what the room's own surfaces pass on.
@@ -1546,6 +1578,7 @@ pub(crate) fn day_night_cycle(
     mut exposure: Query<&mut Exposure, crate::MainView>,
     mut lamps: ResMut<LampLevel>,
     cli: Res<Cli>,
+    hold: Res<ExposureHold>,
 ) {
     if let Some(request) = cycle.request {
         cycle.request = None;
@@ -1617,8 +1650,11 @@ pub(crate) fn day_night_cycle(
             disk.intensity = strength;
             *transform = sun_transform(lighting.azimuth_deg, lighting.elevation_deg);
         }
-        // Night is exposed for the lamps, day for the sun.
-        if let Ok(mut exposure) = exposure.single_mut() {
+        // Night is exposed for the lamps, day for the sun; a capture plan's
+        // metered exposure stays as it was frozen.
+        if hold.0.is_none()
+            && let Ok(mut exposure) = exposure.single_mut()
+        {
             exposure.ev100 = NIGHT_EV + (cycle.day_ev - NIGHT_EV) * daylight(altitude);
         }
     }
@@ -2715,6 +2751,7 @@ mod sky_tests {
                 ..default()
             })
             .init_resource::<LampLevel>()
+            .init_resource::<ExposureHold>()
             .add_systems(Update, day_night_cycle);
         let world = app.world_mut();
         world.spawn((SunLight, DirectionalLight::default(), SunDisk::EARTH));
