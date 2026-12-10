@@ -313,11 +313,16 @@ pub(crate) struct Metering {
     /// The state metered in, on top of what the plan has set: by default
     /// raster lighting, no upscaler, CORTAO.
     pub set: Set,
-    /// Auto exposure is settled when its exposure moves less than this, in
-    /// stops, from one sample (0.25 s) to the next, four times in a row.
+    /// Auto exposure's target holds still when, over the newest second of
+    /// readings (at least eight), the mean of the newer half differs from
+    /// that of the older half by less than this, in stops (`capture.rs`,
+    /// `meter_window`).
     pub stable_threshold: f32,
+    /// After this long the target is taken as it is (`converged: false`).
     pub max_seconds: f32,
-    /// How fast auto exposure adapts while metering, in stops a second.
+    /// How fast auto exposure adapts while metering, in stops a second. The
+    /// metered exposure does not depend on it (the target is read, not
+    /// where the adaptation got to); it is what the picture shows meanwhile.
     pub speed: f32,
 }
 
