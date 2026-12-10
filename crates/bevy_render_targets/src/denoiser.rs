@@ -289,6 +289,7 @@ pub(crate) fn effective_upscaler(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_denoiser_reasons(
     capabilities: Res<RendererCapabilities>,
     upscalers: Res<UpscalerReasons>,

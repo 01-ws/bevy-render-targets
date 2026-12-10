@@ -361,7 +361,7 @@ pub(crate) fn finish(app: &mut App) {
     ) else {
         return;
     };
-    let adapter: &wgpu::Adapter = &adapter;
+    let adapter: &wgpu::Adapter = adapter;
     let integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
     let Some(local) = query::local_memory(device.wgpu_device(), adapter, integrated) else {
         info!("GPU memory: the size of the device's memory is not reported on this backend");
