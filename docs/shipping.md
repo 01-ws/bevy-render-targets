@@ -16,10 +16,11 @@ are inert. DLSS remains a separate build-time opt-in.
 | `--features fsr4` | `fsr-sdk` + AMD signed DX12 runtime | `amd_fidelityfx_upscaler_dx12.dll`, `amd_fidelityfx_loader_dx12.dll` | AMD FSR SDK license |
 | `--features xess` | Intel XeSS SDK runtime | `libxess.dll` | Intel XeSS SDK license |
 | `--features dlss` | `bevy_upscalers` with DLSS | `nvngx_dlss.dll`, `nvngx_dlssg.dll` | NVIDIA DLSS developer license |
-| `--features full` | `dlss` + `dxc` + `fsr4` + `xess` | all vendor DLLs above | all three vendor licenses |
+| `--features solari` | `bevy_solari`, no vendor runtime | none | Bevy's MIT OR Apache-2.0 |
+| `--features full` | `dlss` + `dxc` + `fsr4` + `xess` + `solari` | all vendor DLLs above | all three vendor licenses |
 
-`dlss` implies `upscaling`; `full` implies `dlss` + `dxc` + `fsr4` + `xess`.
-`bistro_demo` defaults to `upscaling` + `dxc` + `fsr4` + `xess`: FSR 3.1/4 and
+`dlss` implies `upscaling`; `full` implies `dlss` + `dxc` + `fsr4` + `xess` + `solari`.
+`bistro_demo` defaults to `upscaling` + `dxc` + `fsr4` + `xess` + `solari`: FSR 3.1/4 and
 XeSS are compiled in, but only load if their signed runtime DLLs are staged, so
 a clean checkout still builds without any vendor SDK download. DLSS remains
 opt-in through `full` because of its build-time SDK download.
