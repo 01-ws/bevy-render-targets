@@ -3,7 +3,7 @@
 format = 1
 id = "sponza"
 name = "Sponza"
-version = "0.5.5"
+version = "0.5.6"
 summary = "The 2022 Sponza atrium with its add-ons as layers to switch in and out: curtains, ivy, a cypress, ten thousand candles."
 card = "card.jpg"
 # The archive carries the CC BY 4.0 text, and above it Intel's own line: "For
@@ -125,6 +125,42 @@ clarity = 0.7
 waves = 0.4
 rise_from = 0.35
 rise_seconds = 14.0
+
+# The engine's water again, and not level: let in at one end of the court,
+# it runs over the floor and fills the building as far as the floor lets it.
+[[layer]]
+id = "flood"
+name = "Flood"
+summary = "Water let in at one end of the court: it runs over the floor, round the columns and into the arcades, stands, and drains away. Computed while it runs."
+
+# Its height here is its brim: a metre over the floor.
+[[water]]
+layer = "flood"
+centre = [0.0, 1.0, 0.0]
+size = [44.0, 24.0]
+color = [0.36, 0.33, 0.24]
+clarity = 0.7
+waves = 0.4
+fills = true
+
+# A turn is 150 seconds: water comes in for 70, stands for 20, and drains
+# for 60.
+[[spring]]
+layer = "flood"
+position = [-11.0, 0.0, 0.0]
+rate = 3.0
+radius = 0.8
+every = 150.0
+until = 70.0
+
+[[spring]]
+layer = "flood"
+position = [11.0, 0.0, 0.0]
+rate = -5.0
+radius = 1.2
+every = 150.0
+from = 90.0
+until = 150.0
 
 [[file]]
 path = "curtains/NewSponza_Curtains_glTF.gltf"

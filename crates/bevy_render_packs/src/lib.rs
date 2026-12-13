@@ -123,9 +123,15 @@ pub struct Manifest {
     /// demand: a scene's add-ons, each a [[file]] or several that name it.
     #[serde(default, rename = "layer")]
     pub layers: Vec<Layer>,
-    /// Sheets of water in the scene: a pond, a canal, high water.
+    /// Sheets of water in the scene: a pond, a canal, high water, a sea.
     #[serde(default, rename = "water")]
     pub water: Vec<WaterSheet>,
+    /// What rides the water: nodes of the scene's files, by name.
+    #[serde(default, rename = "float")]
+    pub floats: Vec<Float>,
+    /// Where water is let into a sheet that fills, or out of it.
+    #[serde(default, rename = "spring")]
+    pub springs: Vec<Spring>,
     /// Geometry caches: meshes that are a different mesh every frame (a
     /// simulated flood, a collapse).
     #[serde(default, rename = "sequence")]
@@ -279,9 +285,12 @@ impl Sequence {
     }
 }
 
-/// A level sheet of water. It is not a file: the engine makes it. In a
-/// [`Layer`] it is an add-on like any other (a flood that can be let in and
-/// out); without one it is part of the scene.
+/// A sheet of water. It is not a file: the engine makes it. In a [`Layer`]
+/// it is an add-on like any other (high water that can be let in and out);
+/// without one it is part of the scene. With a `swell` its surface moves
+/// about the height given; without one it is level. With `fills` it is not
+/// a level sheet at all: it runs over the ground from the scene's
+/// [`Spring`]s, and the height given is the highest it can stand.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WaterSheet {
@@ -309,9 +318,132 @@ pub struct WaterSheet {
     pub rise_from: f32,
     #[serde(default)]
     pub rise_seconds: f32,
+    /// How high its larger waves stand, trough to crest, in metres. 0: the
+    /// surface is level.
+    #[serde(default)]
+    pub swell: f32,
+    /// The length of the swell's longest wave, in metres.
+    #[serde(default = "WaterSheet::default_swell_length")]
+    pub swell_length: f32,
+    /// Where the swell runs to (x, z). Only the direction counts.
+    #[serde(default = "WaterSheet::default_swell_towards")]
+    pub swell_towards: [f32; 2],
+    /// How sharp the crests are, 0 (round) to 1.
+    #[serde(default = "WaterSheet::default_chop")]
+    pub chop: f32,
+    /// The ground under it is read: its waves ease where it is shallow and
+    /// foam washes its shore.
+    #[serde(default)]
+    pub shore: bool,
+    /// It has no far edge: past its `size` it is drawn on to the horizon.
+    #[serde(default)]
+    pub endless: bool,
+    /// It fills the ground under it from the scene's springs.
+    #[serde(default)]
+    pub fills: bool,
+    /// For water that fills: the side of a cell of it, in metres. 0: a
+    /// 160th of its longer side.
+    #[serde(default)]
+    pub cell: f32,
+    /// For water that fills: the height it stands at when the scene opens.
+    /// Without one it starts dry.
+    pub filled_to: Option<f32>,
+}
+
+/// Lets water into a [`WaterSheet`] that fills, where it is; with a rate
+/// under 0 it lets water out. With `every` it runs for a part of each turn
+/// of that many seconds: from `from` to `until`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Spring {
+    /// The [`Layer`] it belongs to; without one it is always there. Its
+    /// turns are counted from when it appears.
+    pub layer: Option<String>,
+    pub position: [f32; 3],
+    /// Cubic metres a second.
+    pub rate: f32,
+    /// How far from its place it lets the water in, in metres.
+    #[serde(default = "Spring::default_radius")]
+    pub radius: f32,
+    /// Seconds for one turn. 0: it runs all the time.
+    #[serde(default)]
+    pub every: f32,
+    /// When in a turn it starts and stops, in seconds.
+    #[serde(default)]
+    pub from: f32,
+    #[serde(default)]
+    pub until: f32,
+}
+
+impl Spring {
+    fn default_radius() -> f32 {
+        0.5
+    }
+
+    /// Whether it runs `seconds` after the scene opened.
+    pub fn runs(&self, seconds: f32) -> bool {
+        if self.every <= 0.0 {
+            return true;
+        }
+        let turn = seconds.rem_euclid(self.every);
+        turn >= self.from && turn < self.until
+    }
+}
+
+/// Nodes of the scene's files that ride the water: each is set on the
+/// surface of the [`WaterSheet`] it is over and leans with it.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Float {
+    /// The nodes: every one whose name in its scene file starts with this.
+    pub node: String,
+    /// How deep the node's origin sits under the surface, in metres.
+    #[serde(default)]
+    pub draught: f32,
+    /// How wide and long it is on the water (its own x and z), in metres.
+    /// The surface is read across this.
+    #[serde(default = "Float::default_size")]
+    pub size: [f32; 2],
+    /// How much it leans with the surface, 0 (stays upright) to 1.
+    #[serde(default = "Float::default_lean")]
+    pub lean: f32,
+    /// How many seconds it takes to follow the surface: a heavy thing lags
+    /// the waves. 0 follows at once.
+    #[serde(default)]
+    pub lag: f32,
+    /// How far its lowest point is under its origin, in metres: where the
+    /// water is too shallow to carry it, it sits on the ground.
+    #[serde(default)]
+    pub keel: f32,
+    /// How much it stirs the water as it moves or bobs, 0 (not at all) to
+    /// 1 (a boat under way) and over: rings spread from it, and a wake.
+    #[serde(default)]
+    pub stirs: f32,
+}
+
+impl Float {
+    fn default_size() -> [f32; 2] {
+        [1.0, 1.0]
+    }
+
+    fn default_lean() -> f32 {
+        1.0
+    }
 }
 
 impl WaterSheet {
+    fn default_swell_length() -> f32 {
+        12.0
+    }
+
+    fn default_swell_towards() -> [f32; 2] {
+        [1.0, 0.0]
+    }
+
+    fn default_chop() -> f32 {
+        0.7
+    }
+
     fn default_color() -> [f32; 3] {
         [0.25, 0.44, 0.41]
     }
@@ -856,6 +988,8 @@ impl Pack {
                 cameras: Vec::new(),
                 layers: Vec::new(),
                 water: Vec::new(),
+                floats: Vec::new(),
+                springs: Vec::new(),
                 sequences: Vec::new(),
                 scatters: Vec::new(),
                 lights: Vec::new(),
@@ -1020,17 +1154,24 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     }
     for (index, water) in manifest.water.iter().enumerate() {
         let at = |what: &str| format!("water {}: {what}", index + 1);
+        let filled_to = water.filled_to.unwrap_or(0.0);
         let numbers = water
             .centre
             .iter()
             .chain(&water.size)
             .chain(&water.flow)
             .chain(&water.color)
+            .chain(&water.swell_towards)
             .chain([
                 &water.clarity,
                 &water.waves,
                 &water.rise_from,
                 &water.rise_seconds,
+                &water.swell,
+                &water.swell_length,
+                &water.chop,
+                &water.cell,
+                &filled_to,
             ]);
         if !numbers.clone().all(|number| number.is_finite()) {
             return Err(at("a number that is not one"));
@@ -1044,7 +1185,87 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         if water.rise_from < 0.0 || water.rise_seconds < 0.0 {
             return Err(at("rise_from and rise_seconds are not below 0"));
         }
+        if water.swell < 0.0 || water.swell_length <= 0.0 {
+            return Err(at("swell is not below 0 and swell_length must be above 0"));
+        }
+        if water.swell > 0.0 && water.swell_towards == [0.0, 0.0] {
+            return Err(at("swell_towards must point somewhere"));
+        }
+        if !(0.0..=1.0).contains(&water.chop) {
+            return Err(at("chop is from 0 to 1"));
+        }
+        if water.cell < 0.0 {
+            return Err(at("cell is not below 0"));
+        }
+        if water.fills && (water.swell > 0.0 || water.endless || water.shore) {
+            return Err(at(
+                "water that fills has no swell, no shore and is not endless",
+            ));
+        }
+        if !water.fills && (water.cell > 0.0 || water.filled_to.is_some()) {
+            return Err(at("cell and filled_to are for water that fills"));
+        }
         if let Some(layer) = &water.layer
+            && !manifest.layers.iter().any(|known| known.id == *layer)
+        {
+            return Err(at(&format!("there is no [[layer]] with the id `{layer}`")));
+        }
+    }
+    for (index, float) in manifest.floats.iter().enumerate() {
+        let at = |what: &str| format!("float {}: {what}", index + 1);
+        let numbers = float.size.iter().chain([
+            &float.draught,
+            &float.lean,
+            &float.lag,
+            &float.keel,
+            &float.stirs,
+        ]);
+        if !numbers.clone().all(|number| number.is_finite()) {
+            return Err(at("a number that is not one"));
+        }
+        if float.node.trim().is_empty() {
+            return Err(at("node must name the nodes that float"));
+        }
+        if float.size.iter().any(|side| *side <= 0.0) {
+            return Err(at("size must be above 0 both ways"));
+        }
+        if !(0.0..=1.0).contains(&float.lean) {
+            return Err(at("lean is from 0 to 1"));
+        }
+        if float.lag < 0.0 || float.stirs < 0.0 {
+            return Err(at("lag and stirs are not below 0"));
+        }
+        if manifest.water.is_empty() {
+            return Err(at("there is no [[water]] for it to float on"));
+        }
+    }
+    for (index, spring) in manifest.springs.iter().enumerate() {
+        let at = |what: &str| format!("spring {}: {what}", index + 1);
+        let numbers = spring.position.iter().chain([
+            &spring.rate,
+            &spring.radius,
+            &spring.every,
+            &spring.from,
+            &spring.until,
+        ]);
+        if !numbers.clone().all(|number| number.is_finite()) {
+            return Err(at("a number that is not one"));
+        }
+        if spring.radius <= 0.0 {
+            return Err(at("radius must be above 0"));
+        }
+        if spring.every < 0.0 || spring.from < 0.0 || spring.until < spring.from {
+            return Err(at(
+                "every and from are not below 0, and until is not before from",
+            ));
+        }
+        if spring.every > 0.0 && spring.until > spring.every {
+            return Err(at("until is within a turn of `every` seconds"));
+        }
+        if !manifest.water.iter().any(|water| water.fills) {
+            return Err(at("there is no [[water]] that fills"));
+        }
+        if let Some(layer) = &spring.layer
             && !manifest.layers.iter().any(|known| known.id == *layer)
         {
             return Err(at(&format!("there is no [[layer]] with the id `{layer}`")));
@@ -1586,6 +1807,8 @@ fov_degrees = 2.0",
         assert_eq!(read.water[0].layer.as_deref(), Some("flood"));
         assert_eq!(read.water[0].clarity, 1.2);
         assert_eq!(read.water[0].rise_seconds, 0.0);
+        assert_eq!(read.water[0].swell, 0.0);
+        assert!(read.floats.is_empty());
 
         let wrong = |water: &str| parse(&manifest(water)).unwrap_err();
         assert!(wrong("centre = [0, 0, 0]\nsize = [0.0, 4.0]").contains("size"));
@@ -1593,6 +1816,66 @@ fov_degrees = 2.0",
             wrong("layer = \"tide\"\ncentre = [0, 0, 0]\nsize = [4.0, 4.0]").contains("`tide`")
         );
         assert!(wrong("centre = [0, 0, 0]\nsize = [4.0, 4.0]\nclarity = 0.0").contains("clarity"));
+
+        // A sea: a swell, and what rides it.
+        let sea = "centre = [0, 0, 0]\nsize = [200.0, 200.0]\nswell = 0.6\nswell_length = 14.0\nswell_towards = [1.0, 0.4]";
+        let read = parse(&manifest(&format!(
+            "{sea}\n[[float]]\nnode = \"Buoy\"\ndraught = 0.3\nsize = [0.8, 0.8]\nlag = 0.2"
+        )))
+        .unwrap();
+        assert_eq!(read.water[0].swell, 0.6);
+        assert_eq!(read.water[0].chop, 0.7);
+        assert_eq!(read.floats.len(), 1);
+        assert_eq!(read.floats[0].node, "Buoy");
+        assert_eq!(read.floats[0].lean, 1.0);
+        assert!(wrong(&format!("{sea}\nchop = 1.5")).contains("chop"));
+        assert!(wrong(&format!("{sea}\nswell_length = 0.0")).contains("swell_length"));
+        assert!(
+            wrong("centre = [0, 0, 0]\nsize = [4.0, 4.0]\nswell = 0.5\nswell_towards = [0.0, 0.0]")
+                .contains("swell_towards")
+        );
+        assert!(wrong(&format!("{sea}\n[[float]]\nnode = \"Buoy\"\nlean = 2.0")).contains("lean"));
+        assert!(wrong(&format!("{sea}\n[[float]]\nnode = \" \"")).contains("node"));
+        let dry = "format = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\nlicense = \"x\"\n[[file]]\npath = \"a.glb\"\n[[float]]\nnode = \"Buoy\"";
+        assert!(parse(dry).unwrap_err().contains("[[water]]"));
+
+        // A sea with a shore and no far edge.
+        let read = parse(&manifest(&format!("{sea}\nshore = true\nendless = true"))).unwrap();
+        assert!(read.water[0].shore && read.water[0].endless && !read.water[0].fills);
+
+        // Water that fills, and the springs that fill it.
+        let tank = "centre = [0, 2.0, 0]\nsize = [12.0, 8.0]\nfills = true\ncell = 0.1";
+        let read = parse(&manifest(&format!(
+            "{tank}\n[[spring]]\nposition = [1, 0, 1]\nrate = 4.0\nevery = 60.0\nfrom = 5.0\nuntil = 30.0\n[[spring]]\nposition = [5, 0, 1]\nrate = -6.0"
+        )))
+        .unwrap();
+        assert!(read.water[0].fills);
+        assert_eq!(read.water[0].cell, 0.1);
+        assert_eq!(read.springs.len(), 2);
+        let spring = &read.springs[0];
+        assert!(!spring.runs(2.0) && spring.runs(5.0) && spring.runs(29.0) && !spring.runs(30.0));
+        assert!(spring.runs(65.0) && !spring.runs(95.0));
+        assert!(read.springs[1].runs(1234.0));
+        assert!(
+            wrong(&format!(
+                "{tank}\n[[spring]]\nlayer = \"tide\"\nposition = [0, 0, 0]\nrate = 1.0"
+            ))
+            .contains("`tide`")
+        );
+        assert!(wrong(&format!("{tank}\nswell = 0.5")).contains("fills"));
+        assert!(wrong(&format!("{sea}\ncell = 0.1")).contains("cell"));
+        assert!(
+            wrong(&format!(
+                "{sea}\n[[spring]]\nposition = [0, 0, 0]\nrate = 1.0"
+            ))
+            .contains("fills")
+        );
+        assert!(
+            wrong(&format!(
+                "{tank}\n[[spring]]\nposition = [0, 0, 0]\nrate = 1.0\nevery = 10.0\nuntil = 20.0"
+            ))
+            .contains("until")
+        );
     }
 
     #[test]
@@ -1929,5 +2212,23 @@ optional = {optional}
         let orbit = range.cameras[1].orbit.expect("a camera that moves");
         assert!(orbit.inwards && orbit.swing_deg > 0.0);
         assert!(read.iter().any(|manifest| manifest.id == "classroom"));
+
+        // The Harbour ships whole too: a sea with a swell and a shore, a
+        // basin that fills from its springs, and what floats on both.
+        let harbour = read
+            .iter()
+            .find(|manifest| manifest.id == "harbour")
+            .expect("the Harbour ships");
+        for file in &harbour.files {
+            assert!(shipped.join("harbour").join(&file.path).is_file());
+        }
+        let sea = &harbour.water[0];
+        assert!(sea.swell > 0.0 && sea.shore && sea.endless && !sea.fills);
+        let basin = &harbour.water[1];
+        assert!(basin.fills && basin.filled_to.is_none());
+        assert!(harbour.springs.iter().any(|spring| spring.rate > 0.0));
+        assert!(harbour.springs.iter().any(|spring| spring.rate < 0.0));
+        assert!(harbour.floats.iter().any(|float| float.stirs > 0.0));
+        assert!(harbour.floats.iter().any(|float| float.keel > 0.0));
     }
 }

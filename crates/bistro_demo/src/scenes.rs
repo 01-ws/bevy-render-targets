@@ -903,10 +903,13 @@ pub struct LayerFile {
 #[derive(Resource, Default)]
 pub struct LayerFiles(Vec<LayerFile>);
 
-/// The shown scene's sheets of water that belong to a layer, each with the
-/// place of its layer in the scene's list.
+/// The shown scene's sheets of water that belong to a layer, and the
+/// springs that do, each with the place of its layer in the scene's list.
 #[derive(Resource, Default)]
-pub struct LayerWaters(Vec<(usize, bevy_render_packs::WaterSheet)>);
+pub struct LayerWaters {
+    sheets: Vec<(usize, bevy_render_packs::WaterSheet)>,
+    springs: Vec<(usize, bevy_render_packs::Spring)>,
+}
 
 /// The file of layer `layer` that may be missing and is: a geometry cache,
 /// or a scene file marked `optional`.
@@ -1055,6 +1058,12 @@ fn water_sheet(sheet: &bevy_render_packs::WaterSheet) -> impl Bundle {
             // The mirror draws the scene a second time: for a GPU that
             // runs the pack as published.
             reflect: !matches!(current().fit(), Fit::LowEnd | Fit::TooSmall),
+            swell: sheet.swell,
+            swell_length: sheet.swell_length,
+            swell_towards: Vec2::from(sheet.swell_towards),
+            chop: sheet.chop,
+            shore: sheet.shore,
+            endless: sheet.endless,
             ..default()
         },
         Transform::from_xyz(x, from, z),
@@ -1068,6 +1077,108 @@ fn water_sheet(sheet: &bevy_render_packs::WaterSheet) -> impl Bundle {
         },
         SceneRoot,
     )
+}
+
+/// What of the shown scene rides its water (`[[float]]` in the pack's
+/// manifest).
+#[derive(Resource, Default)]
+pub struct SceneFloats(Vec<bevy_render_packs::Float>);
+
+/// Sets a scene file's floating nodes on the water, once the file is in the
+/// world. A node floats whole: what hangs under it goes with it.
+pub fn float_scene_nodes(
+    scene_ready: On<bevy::world_serialization::WorldInstanceReady>,
+    floats: Res<SceneFloats>,
+    children: Query<&Children>,
+    named: Query<(&Name, &ChildOf)>,
+    mut commands: Commands,
+) {
+    if floats.0.is_empty() {
+        return;
+    }
+    // Parents come before their children, so a node under one that floats
+    // is known to be carried already.
+    let mut carried = bevy::platform::collections::HashSet::new();
+    for entity in children.iter_descendants(scene_ready.entity) {
+        let Ok((name, parent)) = named.get(entity) else {
+            continue;
+        };
+        if carried.contains(&parent.parent()) {
+            carried.insert(entity);
+            continue;
+        }
+        let Some(float) = floats
+            .0
+            .iter()
+            .find(|float| name.as_str().starts_with(float.node.as_str()))
+        else {
+            continue;
+        };
+        carried.insert(entity);
+        commands.entity(entity).insert(bevy_water2::Floats {
+            draught: float.draught,
+            size: Vec2::from(float.size),
+            lean: float.lean,
+            lag: float.lag,
+            keel: float.keel,
+        });
+        if float.stirs > 0.0 {
+            commands.entity(entity).insert(bevy_water2::Stirs {
+                strength: float.stirs,
+                size: float.size[0].min(float.size[1]),
+            });
+        }
+    }
+}
+
+/// What a sheet that fills has besides: it runs over the ground from the
+/// scene's springs.
+fn water_fills(sheet: &bevy_render_packs::WaterSheet) -> Option<bevy_water2::Fills> {
+    sheet.fills.then_some(bevy_water2::Fills {
+        cell: sheet.cell,
+        from: sheet.filled_to,
+    })
+}
+
+/// A spring as its pack describes it, shut until its turn comes.
+fn scene_spring(spring: &bevy_render_packs::Spring) -> impl Bundle {
+    (
+        bevy_water2::Spring {
+            rate: 0.0,
+            radius: spring.radius,
+        },
+        SceneSpring(spring.clone()),
+        SpringClock::default(),
+        Transform::from_translation(Vec3::from(spring.position)),
+        SceneRoot,
+    )
+}
+
+/// A spring of the shown scene (`[[spring]]` in the pack's manifest), with
+/// when it runs.
+#[derive(Component)]
+pub struct SceneSpring(bevy_render_packs::Spring);
+
+/// The scene's clock for its springs: seconds since the scene opened.
+#[derive(Component, Default)]
+pub struct SpringClock(f32);
+
+/// Opens and shuts the scene's springs by their turns.
+pub fn turn_springs(
+    time: Res<Time>,
+    mut springs: Query<(&SceneSpring, &mut SpringClock, &mut bevy_water2::Spring)>,
+) {
+    for (scene_spring, mut clock, mut spring) in &mut springs {
+        clock.0 += time.delta_secs();
+        let rate = if scene_spring.0.runs(clock.0) {
+            scene_spring.0.rate
+        } else {
+            0.0
+        };
+        if spring.rate != rate {
+            spring.rate = rate;
+        }
+    }
 }
 
 /// Brings rising water up to its height.
@@ -1144,12 +1255,22 @@ pub fn apply_layers(
                     root.insert(SceneLightRange(range));
                 }
             }
-            for (_, sheet) in waters
+            for (_, spring) in waters
                 .iter()
-                .flat_map(|waters| &waters.0)
+                .flat_map(|waters| &waters.springs)
                 .filter(|(of, _)| *of == index)
             {
-                commands.spawn((water_sheet(sheet), SceneLayer(index)));
+                commands.spawn((scene_spring(spring), SceneLayer(index)));
+            }
+            for (_, sheet) in waters
+                .iter()
+                .flat_map(|waters| &waters.sheets)
+                .filter(|(of, _)| *of == index)
+            {
+                let water = commands.spawn((water_sheet(sheet), SceneLayer(index))).id();
+                if let Some(fills) = water_fills(sheet) {
+                    commands.entity(water).insert(fills);
+                }
             }
             for sequence in sequences
                 .iter()
@@ -1501,11 +1622,34 @@ pub fn spawn_scene(build: &mut SceneBuild, scene: SceneId) -> SceneDefinition {
         }) {
             Some(index) => layer_waters.push((index, sheet.clone())),
             None => {
-                build.commands.spawn(water_sheet(sheet));
+                let water = build.commands.spawn(water_sheet(sheet)).id();
+                if let Some(fills) = water_fills(sheet) {
+                    build.commands.entity(water).insert(fills);
+                }
             }
         }
     }
-    build.commands.insert_resource(LayerWaters(layer_waters));
+    let mut layer_springs = Vec::new();
+    for spring in &pack.manifest.springs {
+        match spring.layer.as_ref().and_then(|id| {
+            pack.manifest
+                .layers
+                .iter()
+                .position(|layer| layer.id == *id)
+        }) {
+            Some(index) => layer_springs.push((index, spring.clone())),
+            None => {
+                build.commands.spawn(scene_spring(spring));
+            }
+        }
+    }
+    build.commands.insert_resource(LayerWaters {
+        sheets: layer_waters,
+        springs: layer_springs,
+    });
+    build
+        .commands
+        .insert_resource(SceneFloats(pack.manifest.floats.clone()));
     dress(build, &pack);
     if pack.manifest.profile == BISTRO_PROFILE {
         build.commands.insert_resource(LayerFiles::default());

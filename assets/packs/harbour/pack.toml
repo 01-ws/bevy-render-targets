@@ -1,0 +1,246 @@
+# The Harbour: the water demo. Its scene file is made by a script
+# (scripts/harbour/make_harbour.py, docs/harbour.md) and has no water in it:
+# the sheets below are the engine's (bevy_water2, docs/water.md), and so is
+# the motion of everything that floats.
+#
+# The scene is MIT. The materials on its surfaces are ambientCG's, CC0 1.0
+# (ATTRIBUTION.md).
+#
+# docs/packs.md has every field of a pack's manifest.
+format = 1
+id = "harbour"
+name = "Harbour"
+version = "0.1.0"
+summary = "A beach, a pier and a jetty on a sea with a swell, a launch that leaves a wake, and a basin that fills: water computed while it runs."
+card = "card.jpg"
+license = "MIT AND CC0-1.0"
+
+[page]
+tagline = "A sea with a swell, and things that float on it"
+about = """
+A small harbour made by script, on water the engine computes while it \
+runs. The sea is one sheet with a swell that eases over the beach. A boat, \
+a raft, a pontoon, buoys, crates and barrels ride it; each asks the water \
+how high it stands under it. A launch goes round the buoys and leaves a \
+wake. On the land a basin fills from a pipe, spills over its weir, lifts \
+what stands on its floor, and drains. A gauge on the pier and banded posts \
+show the height of the waves. Fly under the surface to see it from below."""
+demonstrates = [
+    "A swell that moves the surface: 0.7 m from trough to crest, the longest wave 16 m",
+    "Waves that ease as the water gets shallow, and lace foam along the shore",
+    "Foam on the sharpest crests and behind them, and where water meets rock and timber",
+    "Floating things set on the surface by the same waves that draw it",
+    "Rings, a wake and churned foam behind a launch under way",
+    "Water that fills a basin: it runs, pools, goes over a weir and drains",
+    "Depth that shows: the sand under shallow water, bright lines on it, the colour of deep water",
+    "The view from under the surface",
+]
+tests = [
+    "Whether what floats sits on the water that is drawn, at any time and place",
+    "The height of the waves against the gauge and the banded posts",
+    "A large tessellated sheet with a vertex shader, on a small GPU",
+    "A grid of water simulated on the CPU and uploaded every frame",
+]
+features = ["Water", "Swell", "Shore", "Foam", "Buoyancy", "Wakes", "Filling water", "Planar reflection", "Weather"]
+
+# Measured on an RTX 4090, Vulkan, 1600x900, offscreen.
+[needs]
+gpu_memory_mib = 722
+
+# The sea goes on to the horizon.
+[view]
+far = 30000.0
+exposure_ev100 = 14.0
+
+# Low over the sea and a little to the left, so that the light comes off the
+# water towards the land.
+[sun]
+azimuth_deg = 205.0
+elevation_deg = 24.0
+
+# The file's one animation is the launch's course.
+[[file]]
+path = "harbour.glb"
+animated = true
+
+# The sea. Its edge towards the land lies under the beach (z = 30, where the
+# sand is 1.5 m over the water); the others are 200 m and more from the
+# pier. The swell runs to the land, a little across it.
+[[water]]
+centre = [0.0, 0.0, -140.0]
+size = [400.0, 340.0]
+color = [0.06, 0.26, 0.32]
+clarity = 5.0
+waves = 0.5
+swell = 0.7
+swell_length = 16.0
+swell_towards = [0.3, 1.0]
+chop = 0.75
+shore = true
+endless = true
+
+# The basin on the land: water that fills. Its height here is its brim, over
+# the tops of the basin's walls (4.9 m), so the walls hold it. It starts dry.
+[[water]]
+centre = [-37.0, 5.2, 42.0]
+size = [18.4, 14.4]
+color = [0.06, 0.26, 0.32]
+clarity = 3.0
+waves = 0.45
+fills = true
+cell = 0.1
+
+# A turn is 100 seconds: the pipe runs for 40, the water stands for 13, the
+# drain is open for 40, and the basin stands empty for the rest.
+[[spring]]
+position = [-44.3, 3.7, 37.0]
+rate = 6.0
+radius = 0.6
+every = 100.0
+from = 2.0
+until = 42.0
+
+[[spring]]
+position = [-30.0, 2.5, 47.0]
+rate = -9.0
+radius = 0.9
+every = 100.0
+from = 55.0
+until = 95.0
+
+# ---- What floats: nodes of the scene file, by the start of their names.
+# Each has its origin on its waterline, or as far from it as `draught` says.
+
+# In the basin: on the floor until the water is deep enough to carry them.
+[[float]]
+node = "Basin crate"
+draught = 0.15
+size = [0.9, 0.9]
+lag = 0.15
+keel = 0.45
+
+[[float]]
+node = "Basin barrel"
+draught = 0.05
+size = [0.6, 0.9]
+lag = 0.15
+keel = 0.3
+
+[[float]]
+node = "Buoy"
+size = [0.9, 0.9]
+lean = 0.7
+lag = 0.15
+stirs = 0.5
+
+# Under way: its course is the scene file's animation, its height and lean
+# are the water's, and it leaves a wake.
+[[float]]
+node = "Launch"
+size = [1.9, 5.6]
+lag = 0.12
+stirs = 1.0
+
+# A crate is 0.9 m each way about its middle and floats two thirds under.
+[[float]]
+node = "Crate"
+draught = 0.15
+size = [0.9, 0.9]
+lag = 0.1
+
+# A barrel lies on its side, 0.6 m across and 0.9 m long.
+[[float]]
+node = "Barrel"
+draught = 0.05
+size = [0.6, 0.9]
+lag = 0.1
+
+[[float]]
+node = "Raft"
+size = [3.0, 4.0]
+lag = 0.3
+
+[[float]]
+node = "Boat"
+size = [1.5, 4.2]
+lag = 0.25
+stirs = 0.5
+
+# Long and heavy: it lies across the short waves and follows the long ones
+# late.
+[[float]]
+node = "Pontoon"
+size = [3.0, 10.0]
+lag = 0.6
+
+# ---- Cameras. The first is where the demo opens.
+
+[[camera]]
+name = "The harbour"
+position = [-2.0, 4.6, 42.0]
+look_at = [0.0, 0.0, -16.0]
+
+[[camera]]
+# At the water's edge, along it.
+name = "The shore"
+position = [-22.0, 1.3, 21.0]
+look_at = [-36.0, 0.2, 10.0]
+
+[[camera]]
+# Beside the jetty, low: the piles, and the crates in front of them.
+name = "Under the jetty"
+position = [-7.0, 1.0, 10.0]
+look_at = [-13.5, 0.2, -6.0]
+
+[[camera]]
+# The board is on the pier's side at z = -6, from 1.25 m under the level the
+# water rests at to 1.75 m over it.
+name = "The gauge"
+position = [7.5, 1.1, -6.0]
+look_at = [12.0, 0.2, -6.0]
+
+[[camera]]
+# The three banded posts stand at x = -3, 10 m apart; a band is 25 cm.
+name = "The posts"
+position = [4.5, 1.4, 12.5]
+look_at = [-3.0, 0.3, -6.0]
+
+[[camera]]
+name = "Boat and raft"
+position = [-14.5, 2.9, -19.0]
+look_at = [-17.0, 0.0, -12.0]
+
+[[camera]]
+# From the pier's end, back along the harbour.
+name = "From the pier"
+position = [12.5, 3.5, -34.0]
+look_at = [-6.0, 0.0, -6.0]
+
+[[camera]]
+name = "The pontoon"
+position = [20.0, 1.6, -4.0]
+look_at = [27.0, 0.4, -16.0]
+
+[[camera]]
+# The basin from the land side: the pipe at the far left, the weir across,
+# the drain at the near right.
+name = "The basin"
+position = [-36.0, 8.2, 54.5]
+look_at = [-37.5, 3.0, 42.0]
+
+[[camera]]
+# In the lower pool, towards the weir's notch.
+name = "Over the weir"
+position = [-32.5, 4.4, 45.0]
+look_at = [-40.2, 3.6, 42.0]
+
+[[camera]]
+# Round the buoys, out past the jetty.
+name = "Out on the water"
+orbit = { centre = [-3.0, 2.6, -32.0], radius = 19.0, period = 48.0, tilt_deg = 6.0, inwards = true }
+
+[[camera]]
+# Over the launch's course, from the pier's end.
+name = "The wake"
+position = [11.0, 6.5, -40.5]
+look_at = [-3.0, 0.0, -32.0]

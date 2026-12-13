@@ -43,7 +43,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | The Gallery, on a wall and on a floor | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
 | Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | The Gallery's four panes | Pictures on one GPU | |
 | Many blended layers in the right order | Bevy (order-independent transparency) | Nothing | Nothing | Not used |
-| Water | `bevy_water2` | Sponza's high water | 5 tests; pictures | Clear water in the sun is grey-green |
+| Water | `bevy_water2` | The Harbour; Sponza's high water and flood | 33 tests; pictures on one GPU | Waves do not know the land; nothing gets wet |
 | Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely shows in Sponza |
 
 ## Air, sky and weather
@@ -118,6 +118,7 @@ has them by naming them, and has them right under an upscaler.
 
 | Scene | What it shows | What it has that no other has | What it ought to show and does not |
 | --- | --- | --- | --- |
+| Harbour (with the demo) | Water: a swell, a shore, floating things, a wake, a basin that fills | The swell and filling water | Shelter behind the pier; wet sand; spray |
 | Classroom (downloaded) | An interior by daylight: sun through windows, sky light, ambient occlusion, day and night | The only interior | Shafts of light in the room's air; bounced light, which an interior is made of |
 | Bistro (pack) | The reference: every technique, ray-traced lighting, glass, a reflection probe, lamps, signs, the benchmark's tour | Solari, the probe, the tour | |
 | Sponza (downloaded) | Layers switched in and out; standing water; weather under a roof | The layers | Fire on its candles and smoke from them; its lanterns lit; baked or bounced light in its aisles |

@@ -279,6 +279,7 @@ fn main() -> AppExit {
         .insert_resource(scenes::SelectedScene(opening))
         .insert_resource(scenes::SceneChangeRequest::default())
         .init_resource::<scenes::LayerFiles>()
+        .init_resource::<scenes::SceneFloats>()
         .init_resource::<scenes::SceneEffects>()
         .init_resource::<scenes::SceneEffectsAuthored>()
         .add_systems(Update, scenes::follow_scene_effects)
@@ -351,6 +352,7 @@ fn main() -> AppExit {
         .add_observer(fix_scene_materials)
         .add_observer(scenes::keep_indoors_dry)
         .add_observer(scenes::play_scene_animations)
+        .add_observer(scenes::float_scene_nodes)
         .add_observer(scale_fake_gi)
         .add_observer(queue_scene_lights)
         .add_systems(Last, add_pending_scene_lights)
@@ -367,7 +369,11 @@ fn main() -> AppExit {
         )
         .add_systems(
             Update,
-            (scenes::rise_water, scenes::rain_on_water)
+            (
+                scenes::rise_water,
+                scenes::rain_on_water,
+                scenes::turn_springs,
+            )
                 .after(bevy_render_weather::WeatherSystems)
                 .before(bevy_water2::WaterSystems),
         )

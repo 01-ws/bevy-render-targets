@@ -3,15 +3,21 @@
 // Bevy's StandardMaterial does the lighting: the sun's glint, shadows, the
 // sky's light, fog, and what is under the water seen through it and bent
 // (screen-space transmission). This shader gives it the things that make it
-// water: a normal that ripples and flows, the real depth of water behind
-// each pixel, foam, rain, and the mirror picture of the scene.
+// water: a swell that moves the surface and eases over shallow ground, water
+// that fills a space, a normal that ripples and flows, the real depth of
+// water behind each pixel, foam, rain, light in the water, and the mirror
+// picture of the scene.
+//
+// The swell is the sum swell.rs works out for the game: the same waves, the
+// same clock, the same ground. Change one and change the other.
 
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    mesh_view_bindings::{view, globals},
-    view_transformations::{position_world_to_view, depth_ndc_to_view_z},
+    mesh_view_bindings::{view, globals, lights},
+    view_transformations::{position_world_to_clip, position_world_to_view, depth_ndc_to_view_z},
 };
 
 @if(DEPTH_PREPASS)
@@ -27,6 +33,53 @@ struct WaterUniform {
     /// rgb: the colour of the water's own body, what it scatters back.
     /// a: how far one sees into it, in metres.
     body: vec4<f32>,
+    /// Each wave of the swell. xy: where it runs to. z: its wave number.
+    /// w: its amplitude, in metres.
+    waves: array<vec4<f32>, 8>,
+    /// The same waves. x: how sharp. y: how fast its angle turns. z: where
+    /// it starts. w: the depth of water it first feels the ground at.
+    turning: array<vec4<f32>, 8>,
+    /// xy: half the sheet's width and length. z: what the ground texture
+    /// holds: 0 nothing, 1 the bed's height, 2 water that fills. w: how
+    /// high the swell stands, in metres.
+    sheet: vec4<f32>,
+    /// The ground texture's grid. xy: the world X and Z of its corner.
+    /// z: cells a metre.
+    grid: vec4<f32>,
+    /// The rings on the water (rings.rs). xy: the world X and Z of each
+    /// one's middle. z: when it began. w: its strength; 0 is no ring.
+    rings: array<vec4<f32>, 32>,
+}
+
+/// How many waves the swell has, and how many of them move the surface: the
+/// shorter ones only tilt its shading (swell.rs).
+const WAVES: i32 = 8;
+const CARRIED: i32 = 5;
+/// swell.rs has these three: the share of its height a wave has left at the
+/// shore, how high it runs up dry ground, and the deepest water is said to
+/// be.
+const AT_SHORE: f32 = 0.35;
+const RUN_UP: f32 = 0.5;
+const DEEP: f32 = 100.0;
+/// fill.rs: under this depth a cell of filling water is dry.
+const DRY: f32 = 0.004;
+/// rings.rs: how many rings a sheet keeps and how long one lasts, in
+/// seconds. The clock they are timed by starts again every hour.
+const RINGS: i32 = 32;
+const RING_LIFE: f32 = 7.0;
+const CLOCK_TURNS: f32 = 3600.0;
+/// How fast a ring widens, in metres a second, and how long its waves are.
+const RING_SPEED: f32 = 1.1;
+const RING_WAVE: f32 = 0.8;
+
+/// What the swell has done to the water at a place.
+struct Moved {
+    /// How far the water is from where it rests.
+    by: vec3<f32>,
+    /// The slope of the surface, before the squeeze.
+    slope: vec2<f32>,
+    /// How much the surface is drawn together: near 1 a crest would fold.
+    squeeze: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterUniform;
@@ -34,6 +87,126 @@ struct WaterUniform {
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var ripple_sampler: sampler;
 // Read with the ripples' sampler: there is no sampler to spare (lib.rs).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var mirror_texture: texture_2d<f32>;
+// The bed's height, or water that fills. Read texel by texel.
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var ground_texture: texture_2d<f32>;
+
+/// The ground texture between the middles of the four cells about `grid`
+/// (in cells, from the grid's corner), as bed.rs reads its bed.
+fn ground_between(grid: vec2<f32>) -> vec4<f32> {
+    let most = vec2<i32>(textureDimensions(ground_texture)) - vec2<i32>(1);
+    let start = grid - 0.5;
+    let low = floor(start);
+    let share = start - low;
+    let cell = vec2<i32>(low);
+    let a = textureLoad(ground_texture, clamp(cell, vec2<i32>(0), most), 0);
+    let b = textureLoad(ground_texture, clamp(cell + vec2<i32>(1, 0), vec2<i32>(0), most), 0);
+    let c = textureLoad(ground_texture, clamp(cell + vec2<i32>(0, 1), vec2<i32>(0), most), 0);
+    let d = textureLoad(ground_texture, clamp(cell + vec2<i32>(1, 1), vec2<i32>(0), most), 0);
+    let near = a + (b - a) * share.x;
+    let far = c + (d - c) * share.x;
+    return near + (far - near) * share.y;
+}
+
+/// How deep the water is at rest over `at` (world X and Z) with its level
+/// at `level`: under 0 over dry ground. Deep where the sheet has no bed.
+fn depth_at(at: vec2<f32>, level: f32) -> f32 {
+    if water.sheet.z < 0.5 || water.sheet.z > 1.5 {
+        return DEEP;
+    }
+    let ground = ground_between((at - water.grid.xy) * water.grid.z).x;
+    return min(level - ground, DEEP);
+}
+
+/// The share of its height a wave has left in water `depth` deep, where
+/// `reach` is the depth it first feels the ground at (swell.rs).
+fn ease(depth: f32, reach: f32) -> f32 {
+    if depth >= 0.0 {
+        let share = clamp(depth / reach, 0.0, 1.0);
+        return AT_SHORE + (1.0 - AT_SHORE) * share * share * (3.0 - 2.0 * share);
+    }
+    let share = clamp(-depth / RUN_UP, 0.0, 1.0);
+    return AT_SHORE * (1.0 - share * share * (3.0 - 2.0 * share));
+}
+
+/// What the first `count` waves do to the water that rests at `rest`, where
+/// it is `depth` deep.
+fn swell(rest: vec2<f32>, time: f32, count: i32, depth: f32) -> Moved {
+    var moved: Moved;
+    moved.by = vec3<f32>(0.0);
+    moved.slope = vec2<f32>(0.0);
+    moved.squeeze = 0.0;
+    for (var index = 0; index < count; index = index + 1) {
+        let wave = water.waves[index];
+        let turning = water.turning[index];
+        let angle = wave.z * dot(wave.xy, rest) - turning.y * time + turning.z;
+        let up = sin(angle);
+        let along = cos(angle);
+        let height = wave.w * ease(depth, turning.w);
+        let reach = turning.x * height;
+        moved.by += vec3<f32>(wave.x * reach * along, height * up, wave.y * reach * along);
+        moved.slope += wave.xy * (wave.z * height * along);
+        moved.squeeze += turning.x * wave.z * height * up;
+    }
+    return moved;
+}
+
+/// The sheet's vertices, moved by the swell, or set on the water that
+/// fills. Everything else is as Bevy's own mesh vertex shader has it.
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+    let rest = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    var place = rest.xyz;
+    var normal = vec3<f32>(0.0, 1.0, 0.0);
+
+    if water.sheet.z > 1.5 {
+        // Water that fills: this point is the middle of a cell, and the
+        // cell says how high the water stands.
+        let cells = vec2<i32>(textureDimensions(ground_texture));
+        let most = cells - vec2<i32>(1);
+        let cell = clamp(vec2<i32>(vertex.uv * vec2<f32>(cells)), vec2<i32>(0), most);
+        place.y = textureLoad(ground_texture, cell, 0).x;
+        let east = textureLoad(ground_texture, min(cell + vec2<i32>(1, 0), most), 0).x;
+        let west = textureLoad(ground_texture, max(cell - vec2<i32>(1, 0), vec2<i32>(0)), 0).x;
+        let south = textureLoad(ground_texture, min(cell + vec2<i32>(0, 1), most), 0).x;
+        let north = textureLoad(ground_texture, max(cell - vec2<i32>(0, 1), vec2<i32>(0)), 0).x;
+        // A fall is steep, and the edge of the water steeper: neither is
+        // taken for more than it is worth.
+        let slope = clamp(vec2<f32>(east - west, south - north) * 0.5 * water.grid.z, vec2<f32>(-1.5), vec2<f32>(1.5));
+        normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+    } else if all(abs(vertex.position.xz) <= water.sheet.xy + vec2<f32>(0.01)) {
+        // Within the sheet. Past it is the skirt of an endless sheet,
+        // which stays level.
+        let moved = swell(rest.xz, globals.time, CARRIED, depth_at(rest.xz, rest.y));
+        place += moved.by;
+        normal = normalize(vec3<f32>(-moved.slope.x, 1.0 - moved.squeeze, -moved.slope.y));
+    }
+
+    out.world_position = vec4<f32>(place, rest.w);
+    out.position = position_world_to_clip(out.world_position.xyz);
+@if(VERTEX_NORMALS)
+    out.world_normal = normal;
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex.tangent,
+        vertex_in.instance_index
+    );
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
 
 fn hash(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
@@ -62,32 +235,138 @@ fn rain_rings(at: vec2<f32>, time: f32) -> vec2<f32> {
     return slope * 0.3;
 }
 
+/// What the rings on the water do at `at`. xy: the slope they add. z: the
+/// foam they leave, where the water was churned a moment ago.
+fn rings_at(at: vec2<f32>, time: f32) -> vec3<f32> {
+    var slope = vec2<f32>(0.0);
+    var churned = 0.0;
+    for (var index = 0; index < RINGS; index = index + 1) {
+        let ring = water.rings[index];
+        if ring.w <= 0.0 {
+            continue;
+        }
+        var age = time - ring.z;
+        if age < 0.0 {
+            age += CLOCK_TURNS;
+        }
+        if age > RING_LIFE {
+            continue;
+        }
+        let from_middle = at - ring.xy;
+        let distance = length(from_middle);
+        // A few waves, behind a front that widens, in a band that widens
+        // too; all of it dies with time and with the distance it has gone.
+        let behind = distance - (0.3 + RING_SPEED * age);
+        let band = 0.5 + 0.3 * age;
+        let waves = sin(behind * 6.2832 / RING_WAVE) * exp(-behind * behind / (band * band));
+        let left = ring.w * (1.0 - age / RING_LIFE) / sqrt(1.0 + distance);
+        slope += from_middle / max(distance, 1e-3) * waves * left * 0.45;
+        churned += ring.w * exp(-age * 0.9) * (1.0 - smoothstep(0.0, 0.7 + 0.5 * age, distance));
+    }
+    return vec3<f32>(slope, churned);
+}
+
+/// The ripples' slope at `at` (in tiles of the ripple texture).
+fn ripple_slope(at: vec2<f32>) -> vec2<f32> {
+    return textureSample(ripple_texture, ripple_sampler, at).xy * 2.0 - 1.0;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     let position = in.world_position.xyz;
     let time = globals.time;
-    let flow = water.flow.xy;
     let per_metre = 1.0 / water.flow.z;
+    let fills = water.sheet.z > 1.5;
 
     let to_eye = view.world_position - position;
     let distance = length(to_eye);
     let towards_eye = to_eye / distance;
 
-    // Two layers of ripples. The flow carries both; each also drifts a
-    // little on its own, so still water is not a still picture.
-    let long_at = (position.xz - (flow + vec2<f32>(0.05, 0.03)) * time) * per_metre;
-    let short_at = (position.xz - (flow * 1.35 + vec2<f32>(-0.04, 0.07)) * time) * per_metre * 2.73
-        + vec2<f32>(0.37, 0.11);
-    let long_ripple = textureSample(ripple_texture, ripple_sampler, long_at);
-    let short_ripple = textureSample(ripple_texture, ripple_sampler, short_at);
-    var slope = ((long_ripple.xy * 2.0 - 1.0) + (short_ripple.xy * 2.0 - 1.0) * 0.6) * water.flow.w;
+    // The level the sheet rests at: its entity's height.
+    var level = position.y;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    level = mesh_functions::get_world_from_local(in.instance_index)[3].y;
+}
+
+    // What the water is doing at this pixel.
+    var rest = position.xz;
+    var sea: Moved;
+    sea.by = vec3<f32>(0.0);
+    sea.slope = vec2<f32>(0.0);
+    sea.squeeze = 0.0;
+    // Which way and how fast the water runs here, and how much of it
+    // stands over the ground (DEEP where that is not known).
+    var run = water.flow.xy;
+    var column = DEEP;
+    var bed_depth = DEEP;
+    var trail = 0.0;
+    if fills {
+        // Water that fills: its cells say.
+        let filled = ground_between(in.uv * vec2<f32>(textureDimensions(ground_texture)));
+        column = filled.y;
+        run = filled.zw;
+        // Dry ground with no water beside it has no surface over it.
+        if column <= 0.0 {
+            discard;
+        }
+        let facing_up = normalize(in.world_normal);
+        sea.slope = -facing_up.xz / max(facing_up.y, 0.3);
+    } else {
+        // The swell. A wave carries water sideways, so the water here
+        // rests somewhere else: two steps back find where. Then all the
+        // waves shade it, the short ones too.
+        bed_depth = depth_at(position.xz, level);
+        rest = position.xz - swell(rest, time, CARRIED, bed_depth).by.xz;
+        rest = position.xz - swell(rest, time, CARRIED, bed_depth).by.xz;
+        sea = swell(rest, time, WAVES, bed_depth);
+        if bed_depth < DEEP {
+            column = bed_depth + sea.by.y;
+        }
+        // Foam does not go when the crest that made it has passed: where
+        // the surface was drawn together a moment ago there is still some.
+        if water.sheet.w > 0.0 {
+            for (var back = 1; back <= 3; back = back + 1) {
+                let then = swell(rest, time - 0.55 * f32(back), CARRIED, bed_depth).squeeze;
+                trail = max(trail, smoothstep(0.3, 0.44, then) * (1.0 - 0.3 * f32(back)));
+            }
+        }
+    }
+    let speed = length(run);
+
+    // Ripples, riding the swell.
+    var slope = vec2<f32>(0.0);
+    if fills {
+        // The water runs a different way in every cell, and one picture
+        // cannot be slid every way at once: two are, each for a moment
+        // before it is drawn too far out of shape, and one fades in as the
+        // other fades out.
+        let turn = 1.6;
+        let one = fract(time / turn);
+        let other = fract(time / turn + 0.5);
+        let first = ripple_slope((position.xz - run * (one - 0.5) * turn) * per_metre);
+        let second = ripple_slope((position.xz - run * (other - 0.5) * turn) * per_metre + vec2<f32>(0.37, 0.11));
+        let fine = ripple_slope((position.xz - run * (one - 0.5) * turn) * per_metre * 2.73);
+        // Still water in a tank is nearly flat; running water is rough.
+        let rough = 0.35 + clamp(speed / 1.5, 0.0, 1.0);
+        slope = (mix(first, second, abs(2.0 * one - 1.0)) + fine * 0.5) * water.flow.w * rough;
+    } else {
+        // Two layers. The flow carries both; each also drifts a little on
+        // its own, so still water is not a still picture.
+        let long_at = (rest - (run + vec2<f32>(0.05, 0.03)) * time) * per_metre;
+        let short_at = (rest - (run * 1.35 + vec2<f32>(-0.04, 0.07)) * time) * per_metre * 2.73
+            + vec2<f32>(0.37, 0.11);
+        slope = (ripple_slope(long_at) + ripple_slope(short_at) * 0.6) * water.flow.w;
+    }
     if water.look.y > 0.0 {
         // Rings blur into chop at a distance.
         slope += rain_rings(position.xz, time) * water.look.y / (1.0 + distance * 0.08);
     }
-    let normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+    // What has moved through the water, or fallen into it.
+    let stirred = rings_at(position.xz, time);
+    slope += stirred.xy;
+    var normal = normalize(vec3<f32>(-sea.slope.x - slope.x, 1.0 - sea.squeeze, -sea.slope.y - slope.y));
 
     // How much water is behind this pixel: along the line of sight, and
     // straight down.
@@ -101,52 +380,130 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.thickness = through;
 }
 
-    // Foam: where the water meets something, and in streaks on a current,
-    // drawn out along it.
-    let edge = 1.0 - smoothstep(0.0, 0.1, deep);
-    let speed = length(flow);
-    let downstream = flow / max(speed, 1e-3);
-    let carried_at = position.xz - flow * time;
+    // Foam. Where the water meets something: within 10 cm of it, or less
+    // where the water itself is a film thinner than that.
+    let edge = 1.0 - smoothstep(0.0, min(0.1, 0.4 * column), deep);
+    // in streaks on a current, drawn out along it:
+    let downstream = run / max(speed, 1e-3);
+    let carried_at = position.xz - run * time;
     let along = vec2<f32>(
         dot(carried_at, downstream) * 0.09,
         dot(carried_at, vec2<f32>(-downstream.y, downstream.x)) * 0.55,
     );
-    let carried = textureSample(ripple_texture, ripple_sampler, along).z;
-    let broken = textureSample(ripple_texture, ripple_sampler, position.xz * 1.7 + vec2<f32>(time * 0.02)).z;
-    let streaks = smoothstep(0.7, 0.85, carried) * clamp(speed / 0.6, 0.0, 1.0) * 0.45;
-    let foam = clamp((edge * 1.4 + streaks) * (0.35 + broken), 0.0, 1.0) * water.look.x;
+    var streaks = 0.0;
+    if !fills {
+        let carried = textureSample(ripple_texture, ripple_sampler, along).z;
+        streaks = smoothstep(0.7, 0.85, carried) * clamp(speed / 0.6, 0.0, 1.0) * 0.45;
+    }
+    // on a crest that is about to break, where the swell draws the
+    // surface together, and behind it for a while:
+    // Only the sharpest crests break: a sea is not white all over.
+    let crest = max(smoothstep(0.34, 0.5, sea.squeeze), trail * 0.8);
+    // where a wave is as high as the water under it is deep, and where
+    // the water runs out over a shore:
+    var surf = 0.0;
+    var wash = 0.0;
+    if column < DEEP && !fills {
+        surf = smoothstep(0.25, 0.7, sea.by.y / max(bed_depth, 0.1)) * (1.0 - smoothstep(1.0, 2.5, bed_depth));
+        // Never a solid band: lace all the way, thickest at the edge.
+        wash = pow(1.0 - smoothstep(0.0, 0.24, column), 1.5) * 0.9;
+    }
+    // and where water that fills runs fast or falls. A film of it over a
+    // floor is too thin to foam.
+    var rush = 0.0;
+    if fills {
+        rush = (smoothstep(1.2, 2.8, speed) * 0.8 + smoothstep(0.5, 1.2, length(sea.slope)) * 0.8)
+            * smoothstep(0.03, 0.15, column);
+    }
+    // Foam is lace, not a film: where there is a little of it, it is the
+    // tops of a pattern, white, with clear water between.
+    // The pattern is in the ripple texture's alpha: bubbles, a few to a
+    // metre, and finer ones over them. The ripples push it about a little,
+    // so it is not a print.
+    let warp = ripple_slope(rest * 0.061 + vec2<f32>(0.0, time * 0.003)) * 0.07;
+    let lace_at = (rest - run * time * 0.6) * 0.23 + slope * 0.02 + warp;
+    let lace_one = textureSample(ripple_texture, ripple_sampler, lace_at + vec2<f32>(time * 0.004, 0.0)).a;
+    let lace_two = textureSample(ripple_texture, ripple_sampler, lace_at * 2.63 - vec2<f32>(0.0, time * 0.007)).a;
+    let lace = max(lace_one, lace_two * 0.8);
+    let amount = clamp(edge * 0.9 + streaks + crest + surf + wash + rush + stirred.z, 0.0, 1.0)
+        * clamp(water.look.x * 2.0, 0.0, 1.0);
+    let foam = smoothstep(1.0 - amount, 1.2 - amount, lace) * smoothstep(0.0, 0.12, amount);
 
     // Water is not only a filter. What is in it scatters light back: the
     // more water in the way, the less of the bed shows (the material's own
     // absorption, with the real depth) and the more of the water's own
     // colour, lit like any matt surface: a muddy flood is brown in the sun,
     // darker in the shade, and not black.
-    let clear = exp(-through / water.body.a);
-    var body_input = pbr_input;
-    body_input.N = vec3<f32>(0.0, 1.0, 0.0);
-    body_input.material.base_color = vec4<f32>(water.body.rgb, 1.0);
-    body_input.material.specular_transmission = 0.0;
-    body_input.material.perceptual_roughness = 1.0;
-    body_input.material.reflectance = vec3<f32>(0.0);
-    body_input.material.thickness = 0.0;
-    body_input.specular_occlusion = 0.0;
-    // Less than a solid surface of that colour would send back: the light
-    // goes in before it comes out.
-    let body = apply_pbr_lighting(body_input).rgb * 0.6 * (1.0 - clear) * (1.0 - foam);
+    var clear = exp(-through / water.body.a);
+    var lit_input = pbr_input;
+    lit_input.N = vec3<f32>(0.0, 1.0, 0.0);
+    lit_input.material.base_color = vec4<f32>(1.0);
+    lit_input.material.specular_transmission = 0.0;
+    lit_input.material.perceptual_roughness = 1.0;
+    lit_input.material.reflectance = vec3<f32>(0.0);
+    lit_input.material.thickness = 0.0;
+    lit_input.specular_occlusion = 0.0;
+    // The light a white, matt, level thing would send back from here.
+    let lit = apply_pbr_lighting(lit_input).rgb;
+    // Less than a solid surface of the water's colour would send back: the
+    // light goes in before it comes out.
+    var body = lit * water.body.rgb * 0.6 * (1.0 - clear) * (1.0 - foam);
+
+    var sun = vec3<f32>(0.0, 1.0, 0.0);
+    if lights.n_directional_lights > 0u {
+        sun = lights.directional_lights[0].direction_to_light;
+    }
+    // Light comes through a crest that stands between the eye and a low
+    // sun: the top of the wave glows in the water's own colour, brighter.
+    if water.sheet.w > 0.0 {
+        let lifted = clamp(sea.by.y / (0.5 * water.sheet.w), 0.0, 1.0);
+        let against = pow(clamp(dot(-normalize(towards_eye.xz), normalize(sun.xz + vec2<f32>(1e-4))), 0.0, 1.0), 3.0);
+        let low = 1.0 - clamp(sun.y, 0.0, 1.0);
+        body += lit * (water.body.rgb * 2.5 + vec3<f32>(0.0, 0.05, 0.04)) * lifted * lifted * against * low * (1.0 - foam);
+    }
+
+    // The sun through the ripples draws bright lines on a shallow bed.
+    var caustics = vec3<f32>(0.0);
+@if(DEPTH_PREPASS) {
+    if is_front && sun.y > 0.05 {
+        let on_bed = position - towards_eye * through;
+        // Where the light that lands there came through the surface.
+        let came_through = on_bed.xz + sun.xz / sun.y * deep;
+        let one = textureSample(ripple_texture, ripple_sampler, came_through * 0.31 + vec2<f32>(time * 0.021, time * 0.013)).z;
+        let other = textureSample(ripple_texture, ripple_sampler, came_through * 0.37 - vec2<f32>(time * 0.017, -time * 0.019)).z;
+        let lines = pow(clamp(1.0 - abs(one - other) * 5.0, 0.0, 1.0), 5.0);
+        // They need some water to gather in, and are lost in a lot of it.
+        let gathered = smoothstep(0.03, 0.4, deep) * (1.0 - smoothstep(2.0, 6.0, deep));
+        caustics = lit * lines * gathered * clear * (1.0 - foam) * 0.55;
+    }
+}
+
+    // From under the water the surface is a window straight up and a
+    // mirror of the deep everywhere else.
+    var window = 1.0;
+    if !is_front {
+        normal = -normal;
+        let up_through = abs(dot(normal, towards_eye));
+        window = smoothstep(0.6, 0.72, up_through);
+        clear = 1.0;
+        body = lit * water.body.rgb * 0.6 * (1.0 - window);
+    }
 
     pbr_input.N = normal;
-    pbr_input.material.base_color = vec4<f32>(mix(vec3<f32>(1.0), vec3<f32>(0.85, 0.88, 0.9), foam), 1.0);
-    pbr_input.material.specular_transmission *= 1.0 - foam;
-    pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.7, foam);
+    pbr_input.material.base_color = vec4<f32>(mix(vec3<f32>(1.0), vec3<f32>(0.97, 0.98, 0.98), foam), 1.0);
+    pbr_input.material.specular_transmission *= (1.0 - foam) * window;
+    pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.85, foam);
 
     // The mirror picture, drawn left for right (mirror.rs). Ripples push it
     // about, less with distance, as they do a real reflection.
     var mirrored = vec4<f32>(0.0);
-    if water.look.z > 0.5 {
+    if water.look.z > 0.5 && is_front {
         var at = (in.position.xy - view.viewport.xy) / view.viewport.zw;
         at.x = 1.0 - at.x;
-        at += vec2<f32>(slope.x, -slope.y) * water.look.w / water.flow.w * water.flow.w
-            / (1.0 + distance * 0.04);
+        // The swell tilts the picture as the ripples do, by no more than a
+        // steep ripple would.
+        let tilt = slope + clamp(sea.slope, vec2<f32>(-0.3), vec2<f32>(0.3));
+        at += vec2<f32>(tilt.x, -tilt.y) * water.look.w / (1.0 + distance * 0.04);
         mirrored = textureSampleLevel(mirror_texture, ripple_sampler, clamp(at, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
         mirrored.a = clamp(mirrored.a, 0.0, 1.0) * (1.0 - foam);
     }
@@ -159,7 +516,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Water reflects 2% head on and everything at a glance.
     let facing = clamp(dot(normal, towards_eye), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-    out.color = vec4<f32>(out.color.rgb + body + mirrored.rgb * mirrored.a * fresnel, out.color.a);
+    out.color = vec4<f32>(out.color.rgb + body + caustics + mirrored.rgb * mirrored.a * fresnel, out.color.a);
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

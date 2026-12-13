@@ -33,9 +33,9 @@ $env:CARGO_MANIFEST_DIR = $env:BEVY_ASSET_ROOT
 Or `powershell -ExecutionPolicy Bypass -File scripts/run_bistro.ps1`, which
 sets the same variables and launches the build.
 
-`--scene <pack id>` starts in a scene (`proving-ground`, `classroom`,
-`bistro`, `sponza`, `jungle-ruins`); without it the demo starts on its main
-menu, with no scene.
+`--scene <pack id>` starts in a scene (`proving-ground`, `harbour`,
+`classroom`, `bistro`, `sponza`, `jungle-ruins`); without it the demo starts
+on its main menu, with no scene.
 
 ## Controls and settings
 

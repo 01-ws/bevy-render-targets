@@ -115,6 +115,7 @@ pub(crate) fn maintain(
         &Water,
         &GlobalTransform,
         &MeshMaterial3d<WaterMaterial>,
+        Has<crate::Fills>,
     )>,
     mut mirrors: Query<
         (
@@ -140,16 +141,17 @@ pub(crate) fn maintain(
         let wanted = viewer.is_some()
             && waters
                 .get(of.water)
-                .is_ok_and(|(_, water, ..)| water.reflect);
+                .is_ok_and(|(_, water, _, _, fills)| water.reflect && !fills);
         if !wanted {
             commands.entity(mirror).despawn();
         }
     }
 
-    for (entity, water, place, material) in &waters {
+    for (entity, water, place, material, fills) in &waters {
         let mirror = mirrors.iter_mut().find(|(_, of, ..)| of.water == entity);
+        // Water that fills a space has no one level to mirror the scene in.
         let Some((eye, projection, camera, exposure, sky, fog)) =
-            viewer.as_ref().filter(|_| water.reflect)
+            viewer.as_ref().filter(|_| water.reflect && !fills)
         else {
             if materials
                 .get(&material.0)

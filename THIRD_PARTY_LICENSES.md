@@ -12,6 +12,7 @@ file lists them, with the notice files that carry their texts.
 | `bevy_framegen` 0.1.1 (Nils van Lück), the base of `crates/bevy_upscalers` | MIT | yes, as modified source | compiled in |
 | Bevy 0.20.1, wgpu 30 and the other Rust crates | mostly MIT OR Apache-2.0; see "Rust crates" | no (cargo fetches them); four patched copies in `patches/` | compiled in |
 | The Classroom (Christophe Seux's Blender demo), the bundled scene pack | CC0 1.0 | yes, `assets/packs/classroom` | yes |
+| Five materials from ambientCG, on the surfaces of the Harbour demo | CC0 1.0 | yes, at a reduced size, in `assets/packs/harbour/harbour.glb` | yes |
 | Prefiltered environment maps (DGriffin91/bevy_bistro_scene) | Apache-2.0 | yes, `assets/environment_maps` | yes |
 | San Giuseppe Bridge HDRI (Poly Haven), prefiltered | CC0 | yes, `assets/environment_maps` | yes |
 | AMD FSR SDK 2.4 (FSR 4 runtime) | AMD's SDK licence | **no** | yes, if supplied |
@@ -253,6 +254,17 @@ licence and attribution files, which travel with it and are not repeated here
 export of <https://github.com/ErfanMo77/gltf-research-scenes>, used as
 downloaded. [`assets/packs/classroom/ATTRIBUTION.md`](assets/packs/classroom/ATTRIBUTION.md)
 has the sources and the file's checksum.
+
+## ambientCG
+
+The Harbour demo's sand, stone, wood, rock and rust are materials created
+by ambientCG (<https://ambientcg.com>, Lennart Demes), **CC0 1.0**: Ground
+054, Bricks 076 C, Planks 023 A, Rock 058 and Rust 009. Their colour, normal
+and roughness maps are in `assets/packs/harbour/harbour.glb` at a reduced
+size; `scripts/harbour/make_harbour.py` takes them from ambientCG's own
+archives, each held against its size and SHA-256.
+[`assets/packs/harbour/ATTRIBUTION.md`](assets/packs/harbour/ATTRIBUTION.md)
+has the links.
 
 ## DGriffin91/bevy_bistro_scene
 

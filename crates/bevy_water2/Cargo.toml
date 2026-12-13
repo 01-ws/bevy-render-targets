@@ -2,12 +2,12 @@
 name = "bevy_water2"
 version = "0.1.0"
 edition = "2024"
-description = "Water for Bevy: a surface that flows, ripples and foams, shows what is under it by its depth, takes rain, and mirrors the scene with a planar reflection."
+description = "Water for Bevy: a sheet that lies level or carries a swell, tells a game its height, floats things, eases over a shore, foams, takes rings and wakes, fills a space from a spring, and mirrors the scene."
 license = "MIT"
 authors = ["ZERO ONE WORKS <ops@01.ws>"]
 repository = "https://github.com/01-ws/bevy-render-targets"
 readme = "README.md"
-keywords = ["bevy", "water", "reflection", "rendering"]
+keywords = ["bevy", "water", "ocean", "buoyancy", "rendering"]
 categories = ["game-development", "rendering"]
 
 [dependencies]
