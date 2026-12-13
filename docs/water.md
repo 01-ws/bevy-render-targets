@@ -1,12 +1,12 @@
 # Water
 
-`bevy_render_water` ([crate](../crates/bevy_render_water)) is a level sheet
+`bevy_water_features` ([crate](../crates/bevy_water_features)) is a level sheet
 of water for a Bevy game. It is library code, and the demo uses nothing of it
 a game could not.
 
 ```rust
 use bevy::{core_pipeline::prepass::DepthPrepass, prelude::*};
-use bevy_render_water::{Water, WaterPlugin, WaterViewer};
+use bevy_water_features::{Water, WaterPlugin, WaterViewer};
 
 App::new()
     .add_plugins((DefaultPlugins, WaterPlugin))

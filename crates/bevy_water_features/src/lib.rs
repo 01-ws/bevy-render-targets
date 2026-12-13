@@ -4,7 +4,7 @@
 //!
 //! ```no_run
 //! use bevy::prelude::*;
-//! use bevy_render_water::{Water, WaterPlugin, WaterViewer};
+//! use bevy_water_features::{Water, WaterPlugin, WaterViewer};
 //!
 //! App::new()
 //!     .add_plugins((DefaultPlugins, WaterPlugin))
@@ -182,7 +182,7 @@ impl WaterSurface {
 
 impl MaterialExtension for WaterSurface {
     fn fragment_shader() -> ShaderRef {
-        "embedded://bevy_render_water/water.wesl".into()
+        "embedded://bevy_water_features/water.wesl".into()
     }
 
     /// Not in the depth prepass: the depth under the water is what the
@@ -225,7 +225,7 @@ struct WhiteWaterUniform {
 
 impl MaterialExtension for WhiteWater {
     fn fragment_shader() -> ShaderRef {
-        "embedded://bevy_render_water/white_water.wesl".into()
+        "embedded://bevy_water_features/white_water.wesl".into()
     }
 }
 

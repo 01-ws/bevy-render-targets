@@ -72,7 +72,7 @@ benchmark and fidelity suite.
   reads.
 - What a scene needs around the targets is in crates of its own that depend
   on Bevy alone, not on the facade and not on each other: `bevy_render_packs`,
-  `bevy_render_weather`, `bevy_render_water`, `bevy_render_scatter`,
+  `bevy_render_weather`, `bevy_water_features`, `bevy_render_scatter`,
   `bevy_render_geometry_cache`. A game takes any one of them without the rest.
 - Bevy's own first. A feature Bevy has is used as Bevy has it (its animation
   player, its instancing and GPU culling, its fog volumes); this workspace

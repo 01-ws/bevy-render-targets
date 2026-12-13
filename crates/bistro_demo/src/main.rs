@@ -67,7 +67,7 @@ pub(crate) type MainView = (
     With<Camera3d>,
     Without<street_probe::CaptureCamera>,
     // Nor is the camera under a sheet of water that draws its mirror picture.
-    Without<bevy_render_water::MirrorCamera>,
+    Without<bevy_water_features::MirrorCamera>,
 );
 use cli::{Cli, configure_environment};
 use settings::{LightingState, SettingsPlugin, SettingsRoot, sun_transform};
@@ -358,7 +358,7 @@ fn main() -> AppExit {
         .add_plugins(bevy_render_weather::WeatherPlugin {
             rain_layer: RAIN_LAYER,
         })
-        .add_plugins(bevy_render_water::WaterPlugin)
+        .add_plugins(bevy_water_features::WaterPlugin)
         .add_plugins(bevy_render_geometry_cache::GeometryCachePlugin)
         .add_plugins(bevy_render_scatter::ScatterPlugin)
         .add_systems(
@@ -369,7 +369,7 @@ fn main() -> AppExit {
             Update,
             (scenes::rise_water, scenes::rain_on_water)
                 .after(bevy_render_weather::WeatherSystems)
-                .before(bevy_render_water::WaterSystems),
+                .before(bevy_water_features::WaterSystems),
         )
         .init_resource::<WeatherSky>()
         .add_systems(
@@ -1426,7 +1426,7 @@ pub(crate) fn spawn_demo_pipeline(
             RenderLayers::from_layers(&[0, clouds::CLOUD_LAYER, RAIN_LAYER]),
             bevy_render_weather::WeatherCamera,
             bevy_render_scatter::ScatterViewer,
-            bevy_render_water::WaterViewer,
+            bevy_water_features::WaterViewer,
             Projection::Perspective(PerspectiveProjection {
                 fov: definition.fov_degrees.to_radians(),
                 near: 0.1,

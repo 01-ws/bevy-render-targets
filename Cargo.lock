@@ -1725,13 +1725,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bevy_render_water"
-version = "0.1.0"
-dependencies = [
- "bevy",
-]
-
-[[package]]
 name = "bevy_render_weather"
 version = "0.1.0"
 dependencies = [
@@ -2149,6 +2142,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_water_features"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "bevy_window"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2232,8 +2232,8 @@ dependencies = [
  "bevy_render_packs",
  "bevy_render_scatter",
  "bevy_render_targets",
- "bevy_render_water",
  "bevy_render_weather",
+ "bevy_water_features",
  "profiling",
  "serde",
  "serde_json",

@@ -29,7 +29,7 @@ bevy_cortao = { path = "../bevy_cortao" }
 bevy_render_targets = { path = "../bevy_render_targets", default-features = false, features = ["packs"] }
 bevy_render_packs = { path = "../bevy_render_packs" }
 bevy_render_weather = { path = "../bevy_render_weather" }
-bevy_render_water = { path = "../bevy_render_water" }
+bevy_water_features = { path = "../bevy_water_features" }
 bevy_render_geometry_cache = { path = "../bevy_render_geometry_cache" }
 bevy_render_scatter = { path = "../bevy_render_scatter" }
 # Capture plans (`BISTRO_PLAN`, see capture_plan.rs): the plan file and the lines it writes.

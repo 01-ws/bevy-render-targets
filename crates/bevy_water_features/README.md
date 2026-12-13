@@ -1,4 +1,4 @@
-# bevy_render_water
+# bevy_water_features
 
 Water for Bevy 0.20: a level surface that ripples and flows, shows what is
 under it by the real depth of water, foams where it meets something, takes

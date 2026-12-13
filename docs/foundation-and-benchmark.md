@@ -49,7 +49,7 @@ other. The demo is what puts them together.
 | --- | --- | --- |
 | `bevy_render_packs` | A scene as a folder with a manifest: found at run time, downloaded from its publisher, checked, prepared once, reduced for a small GPU | [packs.md](packs.md) |
 | `bevy_render_weather` | Rain, wet surfaces, mist, cloud cover, lightning, from one state | [weather.md](weather.md) |
-| `bevy_render_water` | A surface that flows, foams, shows its bed and mirrors the scene | [water.md](water.md) |
+| `bevy_water_features` | A surface that flows, foams, shows its bed and mirrors the scene | [water.md](water.md) |
 | `bevy_render_scatter` | A forest's whole placement, and one rule for what of it is drawn | [scatter.md](scatter.md) |
 | `bevy_render_geometry_cache` | A mesh that is another mesh every frame, played from a compact file | [geometry-cache.md](geometry-cache.md) |
 

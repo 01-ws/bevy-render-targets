@@ -31,7 +31,7 @@
 //! [`GeometryCachePlayer::fast`], which `StandardMaterial` multiplies into
 //! its base colour: fast water is white water. The colour's alpha is the
 //! speed as a number, 0 to 1, for a material that makes its own use of it
-//! (`bevy_render_water`'s white water does).
+//! (`bevy_water_features`'s white water does).
 //!
 //! A frame is decoded on a worker thread while the one before it is shown.
 //! Where decoding cannot keep up with the cache's rate, frames are skipped
