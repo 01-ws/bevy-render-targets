@@ -8,7 +8,7 @@ Each comes from its vendor, under the vendor's licence.
 Nothing here is needed to build or run. On Windows x64 the build provisions
 the FSR 4 and XeSS runtimes by itself (see "Provisioned by the build" below),
 and the `dlss` feature downloads the DLSS SDK. Without a runtime DLL the
-technology it belongs to is left out of the settings, with the reason; for
+technology it belongs to is left out of the settings, with the reason. For
 FSR 4 and XeSS that reason is flagged as a missing runtime, which the
 benchmark reports as a failure rather than as unavailable. FSR 1, FSR 3.1,
 MetalFX, Solari with the SVGF denoiser and every ambient occlusion technique
@@ -58,10 +58,10 @@ and `xess` features of `bevy_render_targets` (and so the demo's default
 build) turn on, provisions those runtimes without this folder. The build
 script of `crates/bevy_upscalers` downloads the same pinned archives as
 `scripts\fetch_vendor_sdks.ps1` (XeSS 77 MB, checked by SHA-256; the FSR tag
-archive about 250 MB, which has no fixed hash), takes only the DLLs out,
+archive about 250 MB, which has no fixed hash). It takes only the DLLs out,
 checks each against its pinned SHA-256 and caches them, once, in
 `target/vendor-runtimes/FidelityFX-SDK-2.4.0/` and
-`target/vendor-runtimes/XeSS_SDK_3.0.2/`; the archives are deleted. The game
+`target/vendor-runtimes/XeSS_SDK_3.0.2/`. It deletes the archives. The game
 looks there after the environment variable, its own folder, the current
 folder and `target/runtime`, and loads a cached file only when it hashes to
 its pin (`docs/fsr4.md`, `docs/xess.md`). Building with the feature accepts

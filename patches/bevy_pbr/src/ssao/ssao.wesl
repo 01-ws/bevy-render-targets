@@ -108,14 +108,19 @@ fn updateSectors(
     // sample count, both ends rounded, so the bitmask is the union of the
     // bands at a finer grain.
     let sectors = 32.0;
-    let start_horizon = min(u32(round(min_horizon * sectors)), 31u);
+    let start_horizon = u32(round(min_horizon * sectors));
     let end_horizon = min(u32(round(max_horizon * sectors)), 32u);
-    // No saturating subtraction in WGSL: a band whose rounded end is before
-    // its start marks nothing.
-    let unclamped = select(0u, end_horizon - start_horizon, end_horizon > start_horizon);
-    let angle_horizon = min(unclamped, 32u - start_horizon);
+    // A band whose rounded end is not past its start marks nothing. That
+    // includes the band of no width at the top of the range, which is what a
+    // flat surface's own samples come to on one side of every slice: with the
+    // start held to the last sector (as it was until 12 December 2026) each
+    // such band marked that sector, a thirty-second of the light off every
+    // open surface.
+    if end_horizon <= start_horizon {
+        return bitmask;
+    }
 
-    return insertBits(bitmask, 0xFFFFFFFFu, start_horizon, angle_horizon);
+    return insertBits(bitmask, 0xFFFFFFFFu, start_horizon, end_horizon - start_horizon);
 }
 
 fn processSample(

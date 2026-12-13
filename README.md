@@ -1,16 +1,25 @@
 # bevy-render-targets
 
 The rendering-target layer for Bevy 0.20: four ambient occlusion techniques,
-temporal upscaling through FSR, DLSS, XeSS and MetalFX, and ray-traced lighting
-with Solari. Every target is a Cargo feature, selected per camera at runtime,
-and validated in the Bistro scene that ships with this repository. The aim is
-the rendering-target layer a Bevy project can depend on instead of wiring each
-technique and vendor SDK itself.
+temporal upscaling through FSR, DLSS, XeSS and MetalFX, ray-traced lighting
+with Solari, weather, water, and scenes as packs that are downloaded and
+prepared on demand. Every target is a Cargo feature or a crate of its own,
+and is selected at runtime. The demo shows them and works like a benchmark
+suite: a main menu of demos, what this machine can run, and every setting
+live. The aim is the layer a Bevy project can depend on instead of wiring
+each technique and vendor SDK itself.
+
+**Status: not released.** What stands between this and a release, and what
+is known to be wrong, is in [docs/remaining-work.md](docs/remaining-work.md). What a game renders, what
+is behind each thing here and which scene shows it is in
+[docs/coverage.md](docs/coverage.md). The Proving Ground's gallery of
+surfaces is in [docs/gallery.md](docs/gallery.md). The terms these documents
+use are in [docs/glossary.md](docs/glossary.md).
 
 The project does not fork Bevy. It depends on the published `bevy = "0.20.1"`
 crate and adds compute passes, render systems and vendor SDK bridges through
 Bevy's public renderer API. Five patched crates in `patches/` fix wgpu and Bevy
-behaviour the demo depends on; the crates build against unpatched Bevy, with
+behaviour the demo depends on. The crates build against unpatched Bevy, with
 the costs [CHALLENGES.md](CHALLENGES.md) records. That file lists the faults and
 missing capabilities met in Bevy, wgpu, the vendor SDKs and the validation
 asset, and how each is handled.
@@ -23,7 +32,12 @@ asset, and how each is handled.
 | [`bevy_render_targets`](crates/bevy_render_targets/README.md) | AO, upscaler and lighting selection per camera, the ambient-only AO bridge, the vendor SDK wiring, and `RenderTargetPolicy`. |
 | [`bevy_upscalers`](crates/bevy_upscalers/README.md) | Frame generation and upscaling: FSR 1, FSR 3.1, FSR 4, DLSS, XeSS and MetalFX. |
 | [`bevy_render_launcher`](crates/bevy_render_launcher/README.md) | The launcher that ships with a game: picks the GPU and graphics API. Reusable for any Bevy game. |
-| [`bistro_demo`](crates/bistro_demo/README.md) | The validation scene, live settings menus, camera tooling and benchmark. |
+| [`bevy_render_packs`](crates/bevy_render_packs/README.md) | Scene packs: a scene as a folder with a manifest, found at run time ([docs/packs.md](docs/packs.md)). |
+| [`bevy_render_weather`](crates/bevy_render_weather/README.md) | Weather: rain, wet surfaces, fog, cloud cover, the sun's and sky's light, wind and lightning from one state ([docs/weather.md](docs/weather.md)). |
+| [`bevy_render_water`](crates/bevy_render_water/README.md) | Water: a surface that flows, ripples and foams, shows its bed by its depth, takes rain and mirrors the scene ([docs/water.md](docs/water.md)). |
+| [`bevy_render_geometry_cache`](crates/bevy_render_geometry_cache/README.md) | Geometry caches: plays a mesh that is a different mesh every frame, such as a simulated flood ([docs/geometry-cache.md](docs/geometry-cache.md)). |
+| [`bevy_render_scatter`](crates/bevy_render_scatter/README.md) | Scatter: a scene's whole placement of a few meshes many times (a forest, grass). One rule decides as the game runs what of it to draw, from each copy's size on screen: its level of detail, how many, which cells. One detail setting, reported with every measurement ([docs/scatter.md](docs/scatter.md)). |
+| [`bistro_demo`](crates/bistro_demo/README.md) | The demo: shows the packs it finds, with live settings menus, camera tooling and benchmark. Ships with the Proving Ground; the other demos are downloaded or put into `packs/` by hand. |
 | [`bistro_texprep`](crates/bistro_texprep/README.md) | Prepares the Bistro assets (mip chains, normal map handling). |
 | [`xtask`](xtask/README.md) | `cargo xtask dist`: the release build and package. |
 
@@ -48,7 +62,7 @@ Status words mean:
 
 One technique runs per camera. CORTAO, CACAO and HBAO write into Bevy's PBR
 ambient path through an ambient-only bridge; Bevy VBAO keeps its own path.
-HBAO+ (the NVIDIA library) is a DX12-only opt-in target, not built.
+HBAO+ (the NVIDIA library) is a planned DX12-only opt-in target, not built.
 Algorithm details, settings and measurements for CORTAO are in
 [docs/cortao.md](docs/cortao.md).
 
@@ -79,6 +93,17 @@ device with ray queries and does not run on DX12 in wgpu 30, where the reason is
 reported instead. Its denoisers are selected separately: off, [SVGF](docs/svgf.md)
 (WGSL, runs anywhere Solari runs), DLSS Ray Reconstruction and MetalFX's
 denoised scaler.
+
+### Scenes, weather and water
+
+| Feature | Implementation | Status |
+| --- | --- | --- |
+| [Scene packs](docs/packs.md) | `bevy_render_packs`: a scene as a folder with a manifest; its heavy files downloaded from their publisher, checked by SHA-256 and prepared once; a reduced-texture variant for small GPUs | Validated on Vulkan (NVIDIA, AMD/RADV, Intel), DX12 and Metal. |
+| Layers | Parts of a scene switched in and out while it runs (Sponza's curtains, ivy, cypress, candles, high water) | Validated on the same. |
+| [Weather](docs/weather.md) | `bevy_render_weather`: rain kept out from under roofs, wet surfaces, mist, cloud, lightning, from one state | Implemented. Run on NVIDIA under Vulkan and on Metal; other backends are being checked. |
+| [Water](docs/water.md) | `bevy_render_water`: flow, depth, foam, rain rings and a planar reflection | Implemented. Run on NVIDIA under Vulkan; other backends are being checked. |
+| [Animated files](docs/animation.md) | A pack's glTF animation played by Bevy's own animation player | Implemented. Run on NVIDIA under Vulkan. |
+| [Geometry caches](docs/geometry-cache.md) | `bevy_render_geometry_cache`: a simulated mesh sequence played from a compact file (Intel's Sponza flood, 5.5 GB as published, 592 MB as played) | Implemented. Run on NVIDIA under Vulkan. |
 
 ## Selecting features
 
@@ -124,10 +149,12 @@ manifest. The names are under [Locking targets out](#locking-targets-out).
 
 ## Getting started
 
-Everything needed to build and run is in this repository, the Bistro scene
-included (`assets/`, 1.9 GB, CC BY 4.0). The vendor SDKs are not in the
-repository. On Windows x64 the demo's default build provisions the pinned
-FSR 4 and XeSS runtimes; DLSS is fetched by the `dlss` feature.
+Everything needed to build and run is in this repository, with one demo:
+the Proving Ground (MIT). The demo downloads the Classroom and Sponza from
+their publishers when asked. The Bistro and Jungle Ruins are packs put into
+`packs/` by hand ([docs/packs.md](docs/packs.md)). The vendor SDKs are
+not in the repository. On Windows x64 the demo's default build provisions
+the pinned FSR 4 and XeSS runtimes; DLSS is downloaded by the `dlss` feature.
 
 1. **Rust**, stable, 1.97.1 or later. On Windows the MSVC toolchain with Visual
    Studio's C++ workload (`cargo xtask dist` also takes the Visual C++ runtime
@@ -228,29 +255,58 @@ executables:
 | `LICENSE`, `THIRD_PARTY_LICENSES.md`, `README.txt` | Licences and a short player readme |
 
 `--no-build` packages what `target/dist` already has; `--clean` empties the
-output folder first. With assets the package is about 2.3 GB. On macOS it is
-`dist/Bistro.app`, signed ad hoc; `--sign <identity>` signs it with a Developer
-ID and the hardened runtime, ready for notarisation.
+output folder first. On macOS it is `dist/Bistro.app`, signed ad hoc;
+`--sign <identity>` signs it with a Developer ID and the hardened runtime,
+ready for notarisation. The package has not been built since the scenes
+became packs; its names still say Bistro.
 
 ## The demo
 
-`bistro_demo` is the Amazon Lumberyard Bistro exterior with every implemented
-toggle in one build. A menu bar at the top (General, Level, Graphics, Display,
-Debug) has one row per setting, and each row lists only what this GPU and
-graphics API can run: anti-aliasing and upscaler, upscaler quality, frame
-generation, ambient occlusion, lighting, shadows and detail, sky, window,
-vsync and FPS limit, camera mode and the named static cameras. Sliders under
-the rows set the selected technique's parameters. The Debug menu switches
-overlays and passes. A performance overlay at the top left shows smoothed
-FPS, frame time and a graph.
+The demo (the crate is still called `bistro_demo`) starts with its launcher
+(GPU and graphics API) and opens on its main menu, with no scene behind it.
+The main menu shows the chosen demo's picture across the screen, with what
+it is and its features. **Run demo** runs it; while its files are not here,
+that button is **Download** with the size. **Benchmark** runs it and
+measures it. **What it shows** opens a panel of what the demo demonstrates
+and tests. Along the foot is a strip of seven demo tiles. With more than
+seven demos the strip is a carousel with an arrow at each end, and an
+**All demos** button opens a grid. "System" shows what this machine
+can run of the render targets, with the reason for each one it cannot. From
+a demo, the Esc menu's **Main menu** leaves it and comes back. Nothing is
+kept from one run to the next.
 
-Keys: `O` cycles AO, `U` cycles the upscaler, `Y` cycles quality, `F` toggles
-frame generation, `1/2/3` select static cameras, `H` hides the menu bar,
-`F1` toggles the performance overlay, `Alt+F` cycles Walk/Fly, `Esc` opens the pause menu (Resume,
-Run benchmark, Quit), `Alt+Enter` toggles borderless fullscreen.
+| Demo | What it shows | Comes |
+| --- | --- | --- |
+| Classroom | A closed room lit through one wall of windows: indirect light, ambient occlusion, six lamps at night | Downloaded by the main menu's Download button (97 MB, CC0) |
+| Proving Ground | Two yards made by script. The Gallery, every kind of surface side by side ([docs/gallery.md](docs/gallery.md)); and the Range, things that move at speeds one can name: charts on carts, a fence, thin posts and wires, a fan, lights in the dark, glass, sparks, a flag ([docs/range.md](docs/range.md)) | With the demo (made by a script in this repository, MIT) |
+| Bistro | A Paris street corner and the dining room behind its windows, by day and by night | As a pack, installed by hand for now |
+| Jungle Ruins | Intel's stepped pyramid in a river forest: terrain, all 8.67 million of its scattered plants with the detail chosen as it runs, and the weather over it | As a pack, installed by hand for now |
+| Sponza | Intel's Sponza with five of its add-ons as layers (curtains, ivy, a cypress, ten thousand candles, and the flood, which is put in by hand until its converted file is hosted) and the engine's own water standing in the court. Intel's explosion is planned, not built | As a pack, downloaded from Intel |
 
-The benchmark flies the camera tour once, about a minute, with the settings as
-they are, and shows the average and 1% low frame rate.
+In a scene, a menu bar at the top (General, Scene, Graphics, Display, Debug)
+has one row per setting. Each row lists only what this GPU and graphics
+API can run. The settings are anti-aliasing and upscaler, upscaler quality, frame generation,
+ambient occlusion, lighting, shadows and detail, sky, weather, the scene's
+layers, window, vsync and FPS limit, camera mode and the named static
+cameras. Sliders under the rows set the selected technique's parameters. The
+Debug menu switches overlays and passes. A performance overlay at the top
+left shows smoothed FPS, frame time and a graph.
+
+Everything a person can do in it, a program can do through its local
+[dev API](docs/dev-api.md), without a window if need be. That is how it is
+tested on machines nobody sits at.
+
+Keys: `Esc` opens the Esc menu (Resume, Run benchmark, Main menu,
+Quit to desktop), `O` cycles AO, `U` cycles the upscaler, `Y`
+cycles quality, `F` toggles frame generation, `1/2/3` select static cameras,
+`N` swaps day and night, `H` hides the menu bar,
+`F1` toggles the performance overlay, `Alt+F` cycles Walk/Fly,
+`Alt+Enter` toggles borderless fullscreen.
+
+The benchmark runs with the settings as they are and shows the average and
+1% low frame rate. In the Bistro it flies the camera tour once, about a
+minute. The other demos have no tour yet: there it measures twenty seconds
+from where the scene is looked at, with the view swaying about its spot.
 
 ## Validation
 
@@ -262,7 +318,7 @@ every "unavailable" are recorded with the measurements.
 
 | Backend | Status |
 | --- | --- |
-| Vulkan (Windows, Linux, Steam Deck) | Validated |
+| Vulkan (Windows, Linux) | Validated |
 | Direct3D 12 (Windows) | Validated |
 | Metal (macOS, Apple Silicon) | Validated on an Apple A18 Pro |
 | WebGPU | Implemented; not smoke-tested here |
@@ -307,6 +363,20 @@ measured results.
 - [FSR 4](docs/fsr4.md)
 - [MetalFX](docs/metalfx.md)
 - [SVGF](docs/svgf.md)
+
+And the notes on what a scene is made of and how the demo is driven:
+
+- [Scene packs](docs/packs.md)
+- [The Range](docs/range.md): the Proving Ground's yard of things that move
+- [Scatter](docs/scatter.md)
+- [Weather](docs/weather.md)
+- [Water](docs/water.md)
+- [Geometry caches](docs/geometry-cache.md)
+- [Animated files](docs/animation.md)
+- [GPU memory](docs/gpu-memory.md)
+- [The dev API](docs/dev-api.md)
+- [How the crates fit together](docs/foundation-and-benchmark.md), and
+  [what is left](docs/remaining-work.md)
 
 ## Requirements
 

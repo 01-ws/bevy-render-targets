@@ -1,9 +1,8 @@
-//! Startup options for the Bistro demo.
+//! Startup options for the demo.
 //!
-//! Only settings that cannot be changed live are CLI arguments. AO, upscaling,
-//! lighting, camera and path settings are controlled by the in-app settings
-//! panel. The `BISTRO_*` environment variables remain available for automated
-//! startup overrides.
+//! Only settings that cannot be changed live are CLI arguments. The menu bar
+//! changes AO, upscaling, lighting, camera and path settings. The `BISTRO_*`
+//! environment variables remain available for automated startup overrides.
 //!
 //! ```text
 //! cargo run -p bistro_demo --release -- --backend dx12 --width 1280 --height 720
@@ -16,6 +15,8 @@ use bevy_render_targets::{
     AoTechnique, LightingTechnique, RenderTargetPolicy, UpscalerQuality, UpscalerTechnique,
 };
 
+use crate::scenes::SceneId;
+
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Cli {
     width: Option<u32>,
@@ -26,6 +27,12 @@ pub struct Cli {
     normals: Option<bool>,
     benchmark: bool,
     lock: Option<String>,
+    /// A pack's id; the packs are found after the arguments are read.
+    scene: Option<String>,
+    /// A pack to download and prepare, without opening the demo.
+    install: Option<String>,
+    /// Install a pack's low-end variant.
+    low_end: bool,
 }
 
 impl Cli {
@@ -49,6 +56,9 @@ impl Cli {
                 "--normals" => cli.normals = Some(true),
                 "--no-normals" => cli.normals = Some(false),
                 "--benchmark" => cli.benchmark = true,
+                "--scene" => cli.scene = Some(text(&mut args, &arg)),
+                "--install" => cli.install = Some(text(&mut args, &arg)),
+                "--low-end" => cli.low_end = true,
                 "--lock" => {
                     let names = text(&mut args, &arg);
                     if let Err(error) = RenderTargetPolicy::from_names(&names) {
@@ -81,6 +91,33 @@ impl Cli {
     /// Run the player's benchmark once the scene is loaded.
     pub fn benchmark(&self) -> bool {
         self.benchmark
+    }
+
+    /// `--low-end`: a pack that is downloaded is installed as its low-end
+    /// variant, its textures reduced, where it offers one.
+    pub fn low_end(&self) -> bool {
+        self.low_end
+    }
+
+    /// Whether a scene to open on was named (`--scene` or `BISTRO_SCENE`).
+    pub fn scene_given(&self) -> bool {
+        self.scene.is_some() || std::env::var_os("BISTRO_SCENE").is_some()
+    }
+
+    /// `--install <pack>`: the pack to download and prepare.
+    pub fn install(&self) -> Option<&str> {
+        self.install.as_deref()
+    }
+
+    /// The scene a run opens on when it does not open on the main menu: the
+    /// pack `--scene` names, else `BISTRO_SCENE`'s, else
+    /// [`crate::scenes::DEFAULT_PACK`].
+    pub fn scene(&self) -> SceneId {
+        self.scene
+            .clone()
+            .or_else(|| std::env::var("BISTRO_SCENE").ok())
+            .map(|name| scene_from_name(&name))
+            .unwrap_or_default()
     }
 
     pub fn width(&self) -> u32 {
@@ -207,7 +244,7 @@ impl Cli {
 
     pub fn print_help() {
         println!(
-            "Bistro startup options (pass after `--`):\n\
+            "Demo startup options (pass after `--`):\n\
              \n\
              cargo run -p bistro_demo --release -- --backend dx12 --width 1280 --height 720\n\
              \n\
@@ -216,7 +253,14 @@ impl Cli {
              --fake-gi / --no-fake-gi            upstream fake-GI lights (startup only)\n\
              --flat-materials / --no-flat-materials  debug material path (startup only)\n\
              --normals / --no-normals            normal maps (default on; startup only)\n\
-             --benchmark                         fly the camera tour once, show the frame rate\n\
+             --benchmark                         measure the frame rate once the scene is loaded, and show it\n\
+             --scene <pack>                the pack to open, by its id (without it: the main menu;\n\
+             \x20                             with --benchmark: proving-ground);\n\
+             \x20                             one that is not here yet is downloaded first\n\
+             --install <pack>              download and prepare a pack, and exit;\n\
+             \x20                             or <file.pak>: unpack a pack that is one file\n\
+             --low-end                     with --install or --scene: the pack's low-end variant,\n\
+             \x20                             its textures reduced for a GPU with little memory\n\
              --lock <names>                      render targets not to offer, e.g. dlss,solari,framegen\n\
              -h, --help\n\
              \n\
@@ -225,6 +269,22 @@ impl Cli {
              variables only for scripted startup overrides.\n"
         );
     }
+}
+
+/// The scene `name` stands for, as `--scene` and `BISTRO_SCENE` write it.
+pub fn scene_from_name(name: &str) -> SceneId {
+    SceneId::from_name(name).unwrap_or_else(|| {
+        let known: Vec<&str> = crate::scenes::all()
+            .into_iter()
+            .map(SceneId::name)
+            .collect();
+        eprintln!(
+            "warning: no pack `{name}` is installed (there is: {}); opening {}",
+            known.join(", "),
+            SceneId::default().label()
+        );
+        SceneId::default()
+    })
 }
 
 /// The AO technique `name` stands for, as `BISTRO_AO` and capture plans write

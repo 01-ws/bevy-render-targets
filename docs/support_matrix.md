@@ -18,7 +18,7 @@ are in [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md).
 
 | AO | Source | Status | Notes |
 | --- | --- | --- | --- |
-| **CORTAO** | This workspace (`bevy_cortao`) | Implemented, validated Vulkan + DX12 | The Bistro demo's default. 16 rays, optionally for one pixel in four; noisy without temporal filtering; ambient-only bridge |
+| **CORTAO** | This workspace (`bevy_cortao`) | Implemented, validated Vulkan + DX12 | The demo's default. 16 rays, optionally for one pixel in four; noisy without temporal filtering; ambient-only bridge |
 | **Bevy VBAO** | Bevy `ScreenSpaceAmbientOcclusion` | Implemented, validated Vulkan + DX12 | Smoother without temporal filtering; no WebGPU support in Bevy |
 | **Off** | n/a | Implemented | A/B reference |
 | **CACAO** | AMD FidelityFX CACAO (WGSL port) | Implemented; D3D12 smoke-tested on AMD, Intel, NVIDIA | MIT; adaptive horizon slices, depth/normal denoise, full/half resolution with joint-bilateral upsample; ambient-only bridge |
@@ -44,11 +44,11 @@ ambient-only bridge; Bevy VBAO uses its own PBR path; Off removes the AO compone
 | **DLSS Ray Reconstruction** | `bevy_upscalers` (NGX binding), as a Solari denoiser | Validated on an RTX 3050 Ti (Vulkan, slow) | Selected as a Solari denoiser (`dlss-rr`), not as a standalone upscaler; replaces the upscaler while it runs. Quality and cost on faster RTX GPUs are open. See [`solari-denoising.md`](solari-denoising.md) |
 | **DLSS Multi Frame Generation** | Same NGX binding (`FG_MULTI_FRAME_COUNT` / `FG_MULTI_FRAME_INDEX`) | Wired; multipliers up to x4, x2 measured | `FrameGenSupport::max_multiplier(Dlss)` is 4; only x2 has been measured on the validation GPUs, x3 and x4 are untested |
 | **FSR 4.1.2** | AMD FSR SDK 2.4 + `fsr-sdk` | Implemented DX12; validated on RX 6850M XT | Strict: runs only when AMD's runtime reports an FSR 4 provider, otherwise unavailable with the reason (no FSR 3.1.6 stand-in); Vulkan pending |
-| **XeSS 3.0.2** | Intel XeSS SDK 3.0.2 | Implemented DX12 and Vulkan (Windows; Vulkan added 2026-12-05, fastest option on Iris Xe and RX 6850M XT). Y jitter and motion-vector scale fixed 2026-12-05 (earlier runs smeared). Intel Xe needs Intel's driver (>= 32.x) bound to the GPU: the ASUS 31.0.101.3962 returns `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`, and Windows Update reinstalls it over Intel's; `scripts/use_latest_intel_driver.ps1` binds Intel's | Native FFI; XMX on Arc, DP4a elsewhere; Vulkan needs the `wgpu-hal` patch in `patches/` |
+| **XeSS 3.0.2** | Intel XeSS SDK 3.0.2 | Implemented DX12 and Vulkan (Windows; Vulkan added 2026-12-05, fastest option on Iris Xe and RX 6850M XT). Y jitter and motion-vector scale fixed 2026-12-05 (earlier runs smeared). Intel Xe needs Intel's driver (>= 32.x) bound to the GPU: the laptop maker's 31.0.101.3962 returns `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`, and Windows Update reinstalls it over Intel's; `scripts/use_latest_intel_driver.ps1` binds Intel's | Native FFI; XMX on Arc, DP4a elsewhere; Vulkan needs the `wgpu-hal` patch in `patches/` |
 | **FSR 1** | `bevy_upscalers` (`fsr1.wgsl`: small TAA, EASU, RCAS) | Implemented 2026-12-05; validated on Vulkan and DX12 (Iris Xe, RX 6850M XT) and Metal (A18 Pro); unit tests pass on Windows and Mac | WGSL, MIT, no vendor runtime; spatial with a TAA front end, history reset on cuts; sharpness 0..1; no frame generation. Fastest upscaler on every GPU tested on Vulkan and Metal; on DX12 it gains little (RX 6850M XT 3% below native) |
 | **MetalFX** | `bevy_upscalers` (`metalfx.rs`, Apple's `MTLFXTemporalScaler` through `objc2-metal-fx`) | Implemented 2026-12-05; validated on Metal (A18 Pro); GPU unit tests pass | Temporal; part of macOS, nothing to ship; encoded into its own Metal command buffer in frame order; auto-exposure on (without it MetalFX clips at 2047); history reset on cuts; no frame generation. Auto picks it on Apple ahead of FSR 3.1 |
 | **TAA** | Bevy `TemporalAntiAliasing` | Default anti-aliasing / AO denoiser | Removed while an upscaler is running; re-added when the upscaler is off or unavailable |
-| **No upscaler** | Native resolution | Default | TAA on by default in the Bistro demo |
+| **No upscaler** | Native resolution | Default | TAA on by default in the demo |
 
 ## Platform matrix
 
@@ -99,10 +99,10 @@ rule in the renderer. For a shipping profile, use these recommendations:
 | No upscaler | CORTAO | TAA | TAA is the denoiser; VBAO is the cheap, clean option |
 | Debug / A-B | VBAO or Off | Off | Clean reference for comparison |
 
-Bistro demo default profile: **CORTAO + TAA + no upscaler** (CORTAO since
-2026-12-06; it was Bevy VBAO). Use the live settings
-panel (top right) or press `O` for the other AO techniques and `U` for FSR/DLSS. The performance
-HUD at the top left shows FPS and frame time with a graph.
+The demo's default profile: **CORTAO + TAA + no upscaler** (CORTAO since
+2026-12-06; it was Bevy VBAO). Use the menu bar at the top, or press `O` for
+the other AO techniques and `U` for the upscalers. The performance
+overlay at the top left shows FPS and frame time with a graph.
 
 ## Options and required inputs
 

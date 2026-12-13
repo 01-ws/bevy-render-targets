@@ -1,0 +1,14 @@
+[package]
+name = "bevy_render_weather"
+version = "0.1.0"
+edition = "2024"
+description = "Weather for Bevy: one state (clear, overcast, drizzle, rain, storm, fog) that drives rain, wet surfaces, fog, cloud cover, the sun's and the sky's light, wind and lightning."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "weather", "rain", "fog", "rendering"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"

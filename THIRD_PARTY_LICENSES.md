@@ -11,8 +11,8 @@ file lists them, with the notice files that carry their texts.
 | Code written here (the crates, shaders, scripts, documents) | MIT | yes | compiled in |
 | `bevy_framegen` 0.1.1 (Nils van Lück), the base of `crates/bevy_upscalers` | MIT | yes, as modified source | compiled in |
 | Bevy 0.20.1, wgpu 30 and the other Rust crates | mostly MIT OR Apache-2.0; see "Rust crates" | no (cargo fetches them); four patched copies in `patches/` | compiled in |
-| Amazon Lumberyard Bistro, adapted | CC BY 4.0 | yes, `assets/bistro` | yes |
-| Fill-light rig, prefiltered environment maps (DGriffin91/bevy_bistro_scene) | Apache-2.0 | yes, `assets/` | yes |
+| The Classroom (Christophe Seux's Blender demo), the bundled scene pack | CC0 1.0 | yes, `assets/packs/classroom` | yes |
+| Prefiltered environment maps (DGriffin91/bevy_bistro_scene) | Apache-2.0 | yes, `assets/environment_maps` | yes |
 | San Giuseppe Bridge HDRI (Poly Haven), prefiltered | CC0 | yes, `assets/environment_maps` | yes |
 | AMD FSR SDK 2.4 (FSR 4 runtime) | AMD's SDK licence | **no** | yes, if supplied |
 | Intel XeSS SDK 3.0.2 | Intel's SDK licence | **no** | yes, if supplied |
@@ -240,49 +240,32 @@ Visual C++ redistributable files: <https://learn.microsoft.com/cpp/windows/redis
 None of the assets is covered by the repository's MIT licence.
 [`assets/README.md`](assets/README.md) is the index.
 
-## Amazon Lumberyard Bistro
+## Scene packs
 
-> Amazon Lumberyard Bistro, Open Research Content Archive (ORCA)
-> Amazon Lumberyard, 2017. CC BY 4.0.
-> <https://developer.nvidia.com/orca/amazon-lumberyard-bistro>
+The scenes the demo shows are packs ([`docs/packs.md`](docs/packs.md)). One is
+in this repository; every other is a repository of its own and carries its own
+licence and attribution files, which travel with it and are not repeated here
+(the Bistro's are in `bevy-brt-demo-bistro`).
 
-The scene is licensed under **Creative Commons Attribution 4.0
-International**. `assets/bistro` holds an adapted version of it, passed on
-under the same licence:
+## The Classroom
 
-1. The glTF 2.0 + KTX2 conversion by qian-o
-   (<https://github.com/qian-o/GLTF-Assets>, CC BY 4.0): FBX to glTF, DDS to
-   KTX2.
-2. Changes made for this repository: the glTF files rewritten for Bevy's
-   loader (texture extension syntax, the packed specular texture moved to the
-   metallic-roughness slot, images under 4x4 texels replaced), and every
-   single-level UASTC texture re-encoded as BC7 with a full mip chain, the
-   normal maps with their blue channel rebuilt. The geometry is unchanged.
-
-The complete statement of changes is
-[`assets/bistro/ATTRIBUTION.md`](assets/bistro/ATTRIBUTION.md); the licence
-text is [`assets/bistro/LICENSE.txt`](assets/bistro/LICENSE.txt). The tools
-that made the changes are in the repository (`scripts/prepare_bistro.js`,
-`crates/bistro_texprep`, run by `scripts/fetch_bistro.ps1`). The textures
-were encoded with Basis Universal (Binomial LLC, Apache-2.0) through the
-`basis-universal` crate.
+"Classroom" by Christophe Seux, a Blender demo file, **CC0 1.0**, in the glTF
+export of <https://github.com/ErfanMo77/gltf-research-scenes>, used as
+downloaded. [`assets/packs/classroom/ATTRIBUTION.md`](assets/packs/classroom/ATTRIBUTION.md)
+has the sources and the file's checksum.
 
 ## DGriffin91/bevy_bistro_scene
 
-Reference Bistro demo and asset source, **Apache License 2.0**:
-<https://github.com/DGriffin91/bevy_bistro_scene>. A copy of the licence is in
+**Apache License 2.0**: <https://github.com/DGriffin91/bevy_bistro_scene>. A
+copy of the licence is in
 [`assets/LICENSE-APACHE-2.0.txt`](assets/LICENSE-APACHE-2.0.txt).
 
 Files taken from it, unchanged:
-
-- `assets/bistro/BistroExteriorFakeGI.gltf`, the rig of fill lights,
-- `assets/environment_maps/san_giuseppe_bridge_4k_diffuse.ktx2` and
-  `san_giuseppe_bridge_4k_specular.ktx2`, the prefiltered environment maps.
+`assets/environment_maps/san_giuseppe_bridge_4k_diffuse.ktx2` and
+`san_giuseppe_bridge_4k_specular.ktx2`, the prefiltered environment maps.
 
 Also used as a reference for the upstream sun transform, the bookshop camera
-preset and the dielectric/alpha-clip handling of the materials. The Bistro
-geometry and textures come from the qian-o conversion, not from this
-project's processed scene.
+preset and the dielectric/alpha-clip handling of the Bistro's materials.
 
 ## San Giuseppe Bridge HDRI
 

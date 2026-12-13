@@ -12,12 +12,12 @@ whole, see the [README](../README.md); for the other techniques, see
 `shaders/cacao.wgsl` are a WGSL port of the *technique*, not a line-for-line
 port of AMD's shader. The adaptive sampling schedule, the depth/normal-aware
 spatial denoise and the half-resolution path with a joint bilateral upsample
-follow the reference design; the integration is kept small and readable, and the
+follow the reference design. The integration is kept small and readable, and the
 places where it simplifies are listed under [Differences from FidelityFX
 CACAO](#differences-from-fidelityfx-cacao).
 
-The port reuses the inputs every other technique in the workspace already asks
-for: Bevy's reverse-Z depth prepass and its normal prepass. It writes a
+The port reads Bevy's reverse-Z depth prepass and its normal prepass, the
+inputs CORTAO and Bevy VBAO also read. It writes a
 single-channel float AO texture through the same ambient-only bridge as CORTAO
 and HBAO, so it can be switched on at runtime without touching the PBR path.
 
@@ -48,11 +48,12 @@ fn setup(mut commands: Commands) {
 }
 ```
 
-`RenderFeatures` is the selector: setting `ao` to `AoTechnique::Cacao` makes the
+`RenderFeatures` is the selector. Setting `ao` to `AoTechnique::Cacao` makes the
 plugin insert a `Cacao` component on the camera and copy the `cacao_*` fields of
 `RenderFeatures` into it each frame. Inserting `Cacao` yourself works too, as
-long as `RenderExtrasPlugin` is present; the component is public, and its
-`Default` is the configuration the demo starts from.
+long as `RenderExtrasPlugin` is present. The component is public. The demo
+starts from its `Default`, except that it sets `half_resolution` to `false`
+unless `BISTRO_CACAO_HALF=1` is set.
 
 In the Bistro demo, `BISTRO_AO=cacao` starts with CACAO and `O` cycles the AO
 technique.
@@ -61,11 +62,11 @@ technique.
 
 CACAO is a horizon-based technique, like HBAO, but it spends its samples
 unevenly. Around each pixel it walks a small number of screen-space slices
-(directions), and along each slice it steps with a quadratically growing spacing:
+(directions). Along each slice it steps with a quadratically growing spacing:
 dense against the centre pixel, sparse at the edge of the radius. Most of the
 occlusion signal for a pixel comes from geometry close to it, so this schedule
 buys more horizon information per sample than uniform marching does. That
-scalability trick is the part of CACAO the port keeps most faithfully, and it is
+scalability trick is the part of CACAO the port keeps most faithfully. It is
 why the four quality presets differ only in how many slices and steps they take.
 
 Three things follow from the design, and they are visible in the measurements
@@ -92,9 +93,9 @@ Three compute passes, all from one shader and one bind-group layout:
 
 All three are dispatched with `@workgroup_size(8, 8, 1)` and
 `div_ceil(8)` workgroup counts. The three passes share a single
-`BindGroupLayout`: six entries, in order, are the depth prepass texture, the
-normal prepass texture, two generic float textures, the `R16Float` write-only
-storage texture and the uniform buffer. Each pass binds what it needs and fills
+`BindGroupLayout` of six entries. In order they are the depth prepass texture,
+the normal prepass texture, two generic float textures, the `R16Float`
+write-only storage texture and the uniform buffer. Each pass binds what it needs and fills
 the rest with a 1x1 dummy texture, which is why the layout can stay one object:
 
 | Pass | Depth | Normal | Slot 2 | Slot 3 | Output |
@@ -109,12 +110,12 @@ Per view the pass owns three textures from Bevy's `TextureCache`, all
 * `raw` and `denoised` at `ao_size`, which is the viewport size or half of it
   rounded down, with a minimum of one texel in each axis;
 * `final_output` at the full viewport size when `half_resolution` is set, and
-  otherwise a clone of `denoised`, so the full-resolution path allocates two
-  textures and the half-resolution path three.
+  otherwise a clone of `denoised`. The full-resolution path therefore allocates
+  two textures and the half-resolution path three.
 
 `CacaoViewResources` holds those textures, both sizes, the half-resolution flag
 and the uniform buffer. It is `pub(crate)`: unlike CORTAO's
-`CortaoViewResources`, it is not part of the public API today, so a downstream
+`CortaoViewResources`, it is not part of the public API today. A downstream
 crate cannot read the buffer directly and must go through the ambient bridge.
 Making it public is a small change if a consumer needs it.
 
@@ -122,8 +123,8 @@ Making it public is a small change if a consumer needs it.
 
 The dispatch is in `CacaoSet`, configured into Bevy's `Core3d` schedule
 **after** `Core3dSystems::Prepass` and **before** `Core3dSystems::MainPass`.
-That ordering is the whole requirement: the pass reads the prepass depth and
-normal textures, and the occlusion has to be in Bevy's SSAO texture slot before
+That ordering is the whole requirement. The pass reads the prepass depth and
+normal textures. The occlusion has to be in Bevy's SSAO texture slot before
 the PBR view bind group is built, because that is when the ambient term is bound.
 
 Resource preparation follows Bevy's render-system split:
@@ -186,7 +187,7 @@ The `Y` flip is not optional: Bevy's NDC is Y-up and the texture is Y-down. A
 depth of zero means the far plane and returns `w = -1`, a sentinel every caller
 tests for to skip sky pixels. Because the unprojection goes through the inverse
 projection matrix rather than a closed-form expression, orthographic cameras
-work with the same code, `is_perspective` is decided once, on the CPU, from
+work with the same code. `is_perspective` is decided once, on the CPU, from
 `clip.w_axis.w == 0`.
 
 `load_view_normal` decodes the normal prepass, which stores world-space normals
@@ -214,8 +215,8 @@ fn pixel_radius(center_z: f32) -> f32 {
 
 The world-space radius is projected to pixels at the centre pixel's depth, then
 clamped to at least 2 pixels and at most a quarter of the viewport height. The
-lower clamp keeps the kernel from collapsing on distant geometry; the upper one
-is what stops a wall a few centimetres from the near plane from producing a
+lower clamp keeps the kernel from collapsing on distant geometry. The upper one
+stops a wall a few centimetres from the near plane from producing a
 kernel that covers the screen and costs a full slice budget for nothing.
 
 Along a slice, steps are placed by
@@ -225,8 +226,8 @@ let t = (f32(step_index) + start_jitter) / f32(step_count);
 let distance_px = max_px * t * t;
 ```
 
-`t` is normalised over the slice and squared, so the last step sits at the edge
-of the radius while steps 1 to 4 all sit inside the first quarter of it. The
+`t` is normalised over the slice and squared. The last step sits at the edge
+of the radius, while steps 1 to 4 all sit inside the first quarter of it. The
 per-pixel `start_jitter` offsets the whole ladder, which breaks up the rings that
 a fixed ladder produces around the centre pixel.
 
@@ -258,7 +259,7 @@ if (cosine > 0.0) {
 occludes itself. Distance is rejected outside `[1e-4, 2 * radius]`, which throws
 away the sample's own texel and anything from a different depth regime. The
 `1 - t` falloff does the same job as a world-space falloff curve: an occluder at
-the edge of the radius counts less than one next to the pixel, and it removes
+the edge of the radius counts less than one next to the pixel. It also removes
 the discontinuity at the radius boundary that a hard cut would leave.
 
 The slice value is a maximum, not a sum: a slice reports its highest horizon, so
@@ -271,17 +272,17 @@ let ao = clamp(1.0 - normalized * params.strength * 1.5 + params.bias, 0.0, 1.0)
 ```
 
 The `1.5` is a fixed gain that maps the observed horizon range onto a useful
-`[0, 1]` occlusion; it is part of this port's tuning, not of the reference
-formulation, and it is why `strength: 1.0` is not exactly "physically correct"
+`[0, 1]` occlusion. It is part of this port's tuning, not of the reference
+formulation. It is why `strength: 1.0` is not "physically correct"
 the way CORTAO's `strength: 1.0` is. `bias` exists in the uniform and is
-currently always `0.0`; there is no exposure of it in `Cacao`.
+always `0.0`; `Cacao` does not expose it.
 
 ### Denoise
 
-The raw buffer is deliberately sparse (32 samples per pixel at High, 8 per
-full-resolution pixel at half resolution), so the denoise runs over a 5x5 window
-at AO resolution and weights each neighbour by normal agreement, depth agreement
-and distance:
+The raw buffer is sparse by design (32 samples per pixel at High, 8 per
+full-resolution pixel at half resolution). The denoise therefore runs over a
+5x5 window at AO resolution and weights each neighbour by normal agreement,
+depth agreement and distance:
 
 ```wgsl
 let normal_weight = max(dot(n, sample_n), 0.0);
@@ -292,14 +293,14 @@ let spatial_weight = 1.0 / (1.0 + f32(x * x + y * y));
 
 `dot < 0.75` rejects neighbours more than about 41 degrees apart, so a crease or
 a silhouette stays sharp instead of being averaged across. The depth weight
-falls to `1/e` over `0.15 * radius` (11 cm at the default 0.75 m radius), which
+falls to `1/e` over `0.15 * radius` (11 cm at the default 0.75 m radius). That
 is wide enough to blend a ledge and narrow enough not to pull in the wall behind
 it. The `select` that falls back to `1.0` when the weight sum is zero is
-defensive: the centre pixel is always in the kernel, with a normal weight of 1
-and a depth weight of 1, so the sum cannot actually reach zero.
+defensive. The centre pixel is always in the kernel, with a normal weight of 1
+and a depth weight of 1, so the sum cannot reach zero.
 
 The kernel is a single pass, not separable (HBAO's blur is separable and
-therefore cheaper), and each of the 25 taps does three texture reads: depth and
+therefore cheaper). Each of the 25 taps does three texture reads: depth and
 normal at full resolution, the raw AO value at AO resolution. At half resolution
 the window covers a 10-pixel footprint of the full-resolution image, which is
 part of why the half-resolution path is not four times cheaper.
@@ -320,11 +321,11 @@ sum += textureLoad(filtered_tex, c, 0).r * weight;
 Each of the four half-resolution texels is weighted by its bilinear weight times
 the same normal and depth terms as the denoise, then the sum is normalised.
 Unlike the denoise this kernel does not reject on the normal: the `max(dot, 0)`
-is the whole weight, so a silhouette is sharpened rather than cut: the far side
-of an edge gets a small weight instead of none. Coordinates are clamped at the AO
-buffer edge. Each output pixel does twelve texture reads, eight of them
-full-resolution depth and normal, which is the fixed cost of the half-resolution
-path regardless of the quality preset.
+is the whole normal term. A silhouette is therefore sharpened rather than cut:
+the far side of an edge gets a small weight instead of none. Coordinates are
+clamped at the AO buffer edge. Each output pixel does twelve texture reads,
+eight of them full-resolution depth and normal. That is the fixed cost of the
+half-resolution path, whatever the quality preset.
 
 ## Quality and resolution
 
@@ -335,16 +336,17 @@ path regardless of the quality preset.
 | High (default) | 4 | 8 | 32 | 8.0 |
 | Ultra | 6 | 13 | 78 | 19.5 |
 
-The tables in `CacaoQuality` and the `switch` in `slice_and_step_counts` are the
-same numbers, and a unit test asserts that both grow monotonically with quality
-so the two cannot drift apart. The preset is a runtime uniform, not a shader
-permutation: one pipeline serves all four, and the branch is uniform across a
-workgroup, so the divergence cost is nil and the pipeline cache holds three
+The tables in `CacaoQuality` and the `switch` in `slice_and_step_counts` hold
+the same numbers. A unit test, `quality_tables_are_monotonic`, asserts that the
+tables in `CacaoQuality` grow with quality. No test compares them with the
+shader's `switch`. The preset is a runtime uniform, not a shader
+permutation: one pipeline serves all four. The branch is uniform across a
+workgroup, so the divergence cost is nil. The pipeline cache holds three
 pipelines, one per entry point, rather than one per entry point and preset.
 
 `half_resolution` defaults to `true` in both `Cacao` and `RenderFeatures`. It
 trades the AO and denoise dispatches for a quarter of their pixels and pays for
-it with the upsample pass, so the saving is real but well short of 4x. The
+it with the upsample pass. The saving is therefore real but well short of 4x. The
 quality cost is concentrated on silhouettes and thin geometry, where one
 half-resolution texel covers four full-resolution ones.
 
@@ -356,8 +358,8 @@ Bevy's PBR shader reads AO from a view-level texture when a
 puts the technique's own texture in the slot.
 
 CACAO needs no unpack pass. CORTAO packs occlusion and a bent normal into
-`R32Uint` and therefore needs a compute pass to unpack into a float texture;
-CACAO writes `R16Float` already, so, as with HBAO , 
+`R32Uint` and therefore needs a compute pass to unpack into a float texture.
+CACAO writes `R16Float` already. As with HBAO,
 `prepare_cacao_ambient_bridge` assigns `final_output` to
 `ScreenSpaceAmbientOcclusionResources::screen_space_ambient_occlusion_texture`
 and nothing else:
@@ -378,12 +380,13 @@ Two supporting pieces make that assignment safe:
   but forces its `quality_level` to `Low`, so the component exists for the
   binding while its preparation work stays minimal.
 
-Those systems run in `PrepareBindGroups` **before**
+`prepare_cacao_ambient_bridge` runs in `PrepareBindGroups` **before**
 `bevy::pbr::prepare_mesh_view_bind_groups`, because the mesh view bind group
-captures the texture handle. The bridge does not run a dispatch for CACAO at all;
-the AO pass has already written the texture the PBR pass will read.
+captures the texture handle. `disable_builtin_ssao` runs in the same set, and
+`sync_ao_technique` in `Update`. The bridge runs no dispatch for CACAO: the AO
+pass itself writes the texture the PBR pass reads.
 
-The practical consequence is that occlusion multiplies ambient light only. Direct
+Occlusion therefore multiplies ambient light only. Direct
 light, emissive surfaces and the sky where nothing occludes it are untouched, and
 the result is physically the right place for AO to sit. It also means CACAO and
 CORTAO are directly comparable in the Bistro benchmark, and their numbers in the
@@ -412,8 +415,8 @@ Cacao {
 The selector also gates on capability: `ao_cacao` defaults to
 `cfg!(not(target_arch = "wasm32"))` and is cleared if the adapter's `R16Float`
 format does not allow `STORAGE_BINDING`. If CACAO is selected where it cannot
-run, the camera falls back to Bevy VBAO and then to Off, and `RenderFeatures::ao`
-is rewritten to the technique that actually ran.
+run, the camera falls back to Bevy VBAO and then to Off. `RenderFeatures::ao`
+is rewritten to the technique that ran.
 
 ## Differences from FidelityFX CACAO
 
@@ -470,12 +473,12 @@ light.
 The region counts in the sum rows are the source tables'; not every measured
 region has a row of its own here.
 
-CACAO sits between no AO and the traced reference nearly everywhere, and it is
+CACAO sits between no AO and the traced reference nearly everywhere. It is
 the lightest-handed of the measured techniques on foliage: the hedges, where
 CORTAO at slope 2 is 2 to 7% too dark, are 8 to 12% too light under CACAO. It is
 the opposite failure. The sum of the differences over the 16 regions is 0.64,
-against 0.48 for Bevy VBAO and 0.35 for CORTAO at slope 2, so it is the least
-accurate of the three measured here, and its errors are concentrated where the
+against 0.48 for Bevy VBAO and 0.35 for CORTAO at slope 2. It is the least
+accurate of the three measured here. Its errors are concentrated where the
 adaptive schedule puts few samples: thin, high-frequency geometry at the edge of
 the radius.
 
@@ -494,15 +497,17 @@ The second view alone, with every technique at half resolution
 | Sum of the differences, 9 regions | 0.72 | 0.31 | 0.13 |
 
 Here the split is clear: CACAO is too light on the hedge and too dark on the
-street and the kerb, by 5 to 7%, the same mix of errors as the first table, in
-the same directions. It is not a strength error that a single multiplier would
+street and the kerb, by 5 to 7%. It is the same mix of errors as the first
+table, in the same directions. It is not a strength error that a single multiplier would
 fix, since the two directions disagree.
 
 ### GPU time
 
 Whole technique, Terrace camera, 1600x900, development build, CACAO at half
-resolution (the demo default), from the Vulkan timing table in
-[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md):
+resolution, from the Vulkan timing table in
+[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md). Half resolution was
+the demo's default when this was measured. The demo now runs CACAO at full
+resolution unless `BISTRO_CACAO_HALF=1` is set.
 
 | GPU | CACAO | CORTAO, half | Bevy VBAO |
 | --- | ---: | ---: | ---: |
@@ -511,10 +516,10 @@ resolution (the demo default), from the Vulkan timing table in
 
 On the Courtyard camera over DX12, the RX 6850M XT spends 0.91 ms in the `cacao`
 span, against 1.54 ms for Bevy VBAO in the same view. CACAO is the cheaper of the
-two there; in the Terrace view above VBAO is cheaper, so the ordering depends on
+two there. In the Terrace view above VBAO is cheaper, so the ordering depends on
 the view as well as the API. On the Courtyard view VBAO also lengthens the opaque
-pass by 0.8 ms, so the frame-rate gap is wider than the pass times suggest: 64.2
-FPS with CACAO, 62.2 with VBAO and 71.3 with no AO.
+pass by 0.8 ms, so the frame-rate gap is wider than the pass times suggest. The
+frame rates are 64.2 FPS with CACAO, 62.2 with VBAO and 71.3 with no AO.
 
 Points to keep in mind when comparing these numbers:
 
@@ -561,16 +566,16 @@ Per the [support matrix](support_matrix.md):
 Two constraints are structural rather than platform-specific:
 
 * **MSAA must be off.** The shader samples single-sample depth and normal
-  buffers. `Cacao` declares `#[require(Msaa = Msaa::Off)]` and `extract_cacao`
-  skips any camera that still has MSAA on, so a misconfigured camera renders
-  without AO rather than with a mismatched buffer.
+  buffers. `Cacao` declares `#[require(Msaa = Msaa::Off)]`, and `extract_cacao`
+  skips any camera that still has MSAA on. A misconfigured camera therefore
+  renders without AO rather than with a mismatched buffer.
 * **The adapter must support `R16Float` as a storage format.** If it does not,
-  `ao_cacao` is cleared at device creation and the selector falls back.
+  `RenderExtrasPlugin::finish` clears `ao_cacao` and the selector falls back.
 
 One history item belongs here because it is the only GPU-level failure CACAO has
 been implicated in. On 2026-12-04, Intel driver `32.0.101.7095` lost the device
-(`igfxn`, event 4101) about 11 seconds into CACAO with WGSL FSR 3.1 on DX12,
-while Bistro frames in that build took 200+ ms. After the texture-mip and
+(`igfxn`, event 4101) about 11 seconds into CACAO with WGSL FSR 3.1 on DX12.
+Bistro frames in that build took 200+ ms. After the texture-mip and
 bindless fixes of 2026-12-05 the same driver ran CACAO alone and CACAO with FSR
 3.1 for a minute at a time on the full scene with no reset. The guard that had
 blocked FSR and DLSS on Intel DX12 is now off by default and can be re-armed with
@@ -583,20 +588,20 @@ CACAO is the middle-cost option among the horizon-based techniques here, and the
 one that needs no inputs beyond the two prepasses. Against the other options:
 
 * Choose **CORTAO** when accuracy against ray-traced occlusion matters most, or
-  when a bent normal is useful: it is closer to the reference on solid geometry
-  and on foliage at slope 2, and it is cheaper at half resolution in both timing
-  tables (0.30 against 0.58 ms on the RX 6850M XT).
+  when a bent normal is useful. It is closer to the reference on solid geometry
+  and on foliage at slope 2. It is also cheaper at half resolution in both
+  timing tables (0.30 against 0.58 ms on the RX 6850M XT).
 * Choose **Bevy VBAO** when you want something that looks clean with no temporal
-  filter at all; it is smoother out of the box, and it costs more than CACAO on
+  filter. It is smoother out of the box, and it costs more than CACAO on
   AMD DX12 (1.54 against 0.91 ms).
 * Choose **HBAO** when its 2008 formulation and a normal rebuilt from depth suit
-  the scene; it is cheaper still at half resolution (0.46 ms in the Courtyard
+  the scene. It is cheaper still at half resolution (0.46 ms in the Courtyard
   view) and needs no normal prepass.
 * Choose **CACAO** when you want a middle ground that is stable at half
-  resolution, cheaper than VBAO on AMD DX12, and shares the ambient-only bridge
-  with the others so it can be swapped in at runtime. Its weakness is that it
-  under-occludes foliage and over-occludes open ground, which reads as a slightly
-  flatter, softer image than CORTAO's.
+  resolution and cheaper than VBAO on AMD DX12. It shares the ambient-only
+  bridge with the others, so it can be swapped in at runtime. Its weakness is
+  that it under-occludes foliage and over-occludes open ground, which reads as a
+  slightly flatter, softer image than CORTAO's.
 
 ## Licence
 

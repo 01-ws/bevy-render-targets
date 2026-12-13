@@ -15,7 +15,19 @@ pub struct Gpu {
 /// `WGPU_BACKEND=vulkan|dx12` and `WGPU_ADAPTER_NAME` choose as they do for Bevy.
 pub fn gpu() -> Option<&'static Gpu> {
     static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
-    match GPU.get_or_init(open) {
+    found(GPU.get_or_init(|| open(bevy_upscalers::fsr::required_features())))
+}
+
+/// The same whatever its features: for tests of what does not need FSR's. A test that asks for
+/// [`gpu`] is skipped whole where FSR 3.1 does not run, and with it every technique that does
+/// run there.
+pub fn any_gpu() -> Option<&'static Gpu> {
+    static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
+    found(GPU.get_or_init(|| open(wgpu::Features::empty())))
+}
+
+fn found(gpu: &'static Result<Gpu, String>) -> Option<&'static Gpu> {
+    match gpu {
         Ok(gpu) => Some(gpu),
         Err(why) => {
             assert!(
@@ -28,11 +40,16 @@ pub fn gpu() -> Option<&'static Gpu> {
     }
 }
 
-fn open() -> Result<Gpu, String> {
+fn open(required: wgpu::Features) -> Result<Gpu, String> {
     let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
     descriptor.flags = wgpu::InstanceFlags::from_build_config().with_env();
+    // As Bevy with `statically-linked-dxc` (a dev-dependency here, as it is a feature of every
+    // application of this workspace): FXC cannot compile subgroups, so with it Direct3D 12 has
+    // no FSR 3.1 and every test of this crate was skipped there.
+    descriptor.backend_options.dx12.shader_compiler =
+        wgpu::Dx12Compiler::from_env().unwrap_or(wgpu::Dx12Compiler::StaticDxc);
     let instance = wgpu::Instance::new(descriptor);
     let wanted = std::env::var("WGPU_ADAPTER_NAME").map(|name| name.to_lowercase());
     let adapter = pollster::block_on(async {
@@ -53,7 +70,6 @@ fn open() -> Result<Gpu, String> {
         }
     })?;
     let info = adapter.get_info();
-    let required = bevy_upscalers::fsr::required_features();
     let missing = required - adapter.features();
     if !missing.is_empty() {
         return Err(format!("{} lacks {missing:?}", info.name));

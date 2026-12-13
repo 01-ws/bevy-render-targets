@@ -50,7 +50,7 @@ $env:BISTRO_CAMERA = "$Camera"
 $env:BISTRO_FULLSCREEN = if ($Fullscreen) { "1" } else { "0" }
 $env:RUST_LOG = "info,wgpu_core=warn,naga=warn"
 
-$process = Start-Process -FilePath $Exe -RedirectStandardOutput $Log -RedirectStandardError $ErrLog -PassThru
+$process = Start-Process -FilePath $Exe -ArgumentList '--scene', 'bistro' -RedirectStandardOutput $Log -RedirectStandardError $ErrLog -PassThru
 Start-Sleep -Seconds $Seconds
 
 if (-not $process.HasExited) {

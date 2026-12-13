@@ -1,0 +1,14 @@
+[package]
+name = "bevy_render_water"
+version = "0.1.0"
+edition = "2024"
+description = "Water for Bevy: a surface that flows, ripples and foams, shows what is under it by its depth, takes rain, and mirrors the scene with a planar reflection."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "water", "reflection", "rendering"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"

@@ -1,0 +1,70 @@
+# The Classroom: a demo that is downloaded. Its one file is not in this pack.
+# docs/packs.md has every field of a pack's manifest.
+format = 1
+id = "classroom"
+name = "Classroom"
+version = "1.1.3"
+summary = "A closed room lit through one wall of windows: indirect light, soft shadow under the desks, and six lamps at night."
+card = "card.jpg"
+license = "CC0-1.0"
+
+[page]
+tagline = "A closed room lit through one wall of windows"
+about = """
+The Blender classroom: one room, one wall of windows, desks in rows. By \
+day nearly all of its light is indirect; at night six pendant lamps and \
+the strip over the blackboard light it. It opens on the view the scene was \
+made for."""
+demonstrates = [
+    "A room lit almost wholly by light bounced off its walls",
+    "Soft shadow in the corners and under desks and chairs",
+    "Day to night: six pendant lamps and a strip light take over from the sun",
+    "A scene loaded as its author exported it, one glTF file with its textures inside",
+]
+tests = [
+    "Indirect light where there is little direct light to hide behind",
+    "Several lamps casting shadows at once, on a small GPU",
+    "Exposure that follows the room from day to night",
+]
+features = ["Indirect lighting", "Shadowed point lights", "Emissive lamps", "Auto exposure", "Day and night"]
+
+# Measured on an RTX 4090, Vulkan, 1600x900, offscreen, at night with the
+# lamps casting shadows (1,452 by day).
+[needs]
+gpu_memory_mib = 1618
+
+[view]
+# The file's own camera (renderCam.001).
+fov_degrees = 39.6
+far = 200.0
+# A daylit room: three stops under a street.
+exposure_ev100 = 10.5
+
+[sun]
+# The file's sun ("Diagonal window sunlight") travels along
+# (-0.762, -0.457, -0.457): 27 degrees up, through the windows across the desks.
+azimuth_deg = 59.05
+elevation_deg = 27.2
+
+# The file as its publisher serves it (a Git LFS object of
+# github.com/ErfanMo77/gltf-research-scenes at that commit), held against
+# its size and SHA-256.
+[[source]]
+url = "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/486e13f1c025b2fff206f9d36615955196f23245/scenes/classroom2/gltf/classroom2.glb"
+size = 97071816
+sha256 = "8e94a4abbc061f7453fc535bc6feaaaecc9b2797b33d5b62a9bd2b598a5208dc"
+archive = "file"
+path = "classroom2.glb"
+
+[[file]]
+path = "classroom2.glb"
+# Under a roof: rain does not wet it.
+indoors = true
+# Six pendants and the strip over the blackboard, on at night.
+lamps = true
+
+[[camera]]
+# A pupil at the back of the room: the reference render's view.
+name = "A pupil's desk"
+position = [2.576, 1.094, 4.466]
+forward = [-0.252, 0.011, -0.968]

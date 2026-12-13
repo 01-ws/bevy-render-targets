@@ -621,7 +621,7 @@ pub(super) fn record(
         // The same convention as on DirectX 12 (see `XessUpscaler::evaluate`).
         jitter_offset_x: inputs.jitter[0],
         jitter_offset_y: inputs.jitter[1],
-        exposure_scale: 1.0,
+        exposure_scale: inputs.exposure,
         reset_history: u32::from(inputs.reset),
         input_width: render_size[0],
         input_height: render_size[1],

@@ -1,7 +1,7 @@
 # bevy_render_launcher
 
 A small pre-launch menu for Bevy games, like a store launcher's "launch
-options" dialog: it lists the graphics cards and graphics APIs it finds on the
+options" dialog. It lists the GPUs and graphics APIs it finds on the
 player's machine, lets the player pick one, and starts the game on it.
 
 The game needs no code for this. The launcher sets `WGPU_BACKEND` and
@@ -49,8 +49,8 @@ creates its renderer.
   left out. A GPU that comes and goes (an external GPU, a laptop's MUX switch)
   is listed when it is there and not otherwise; nothing is per-machine.
 - An API the selected GPU does not have is greyed out.
-- "Don't ask again" starts the game straight away next time, as long as that
-  GPU and API are still there; otherwise the menu comes back.
+- Nothing is remembered: the menu asks every time, and opens on the first
+  GPU found and the API the game prefers on it.
 - With nothing to choose (one GPU found with one API, as on a Mac, or no GPU
   at all) the game starts straight away; the menu appears only when there is
   a choice.
@@ -59,12 +59,11 @@ creates its renderer.
   never see the menu.
 - Hold Shift while starting the launcher (Windows, macOS), or pass
   `--choose`, to see the menu anyway.
-- The last pick is kept in `%APPDATA%\<title>\launcher-choice.toml`
-  (`~/.config/<title>/` on Linux, `~/Library/Application Support/<title>/` on
-  macOS).
 
 - What the game prints (Bevy's log, and a panic with its backtrace) is
-  written to `game.log` in that same folder, without colour codes. The run
+  written to `game.log`, without colour codes. The file is in a folder named
+  after the game's `title`, in `%APPDATA%`, `~/Library/Application Support`
+  or `~/.config`. The run
   before it is kept as `game.previous.log`. This is the file to ask a player
   for. `log = false` in `launcher.toml` leaves the game's output alone.
 
@@ -75,15 +74,16 @@ detects (in a release build, which has no console, redirect it:
 ## How GPUs are matched
 
 The same GPU can have a different name on DX12 and Vulkan, so GPUs are merged
-by PCI vendor and device id, and each API keeps its own adapter name for
+by PCI vendor and device id. Each API keeps its own adapter name for
 `WGPU_ADAPTER_NAME`. Bevy matches that name as a case-insensitive substring
 and falls back to its own pick if it is not found, so the game always starts.
 Two identical GPUs show as one; `WGPU_ADAPTER_NAME` cannot tell them apart.
 
 ## Library
 
-The crate is also a library (`detect`, `LauncherConfig`, `Choice`, `launch`,
-`log_path`) if you want your own menu around the same detection.
+The crate is also a library (`detect`, `LauncherConfig`, `launch`,
+`launch_in_place`, `only_option`, `log_path`) if you want your own menu
+around the same detection.
 
 wgpu must be the version your Bevy uses (30 for Bevy 0.20) so the adapter
 names match. The menu draws with OpenGL (eframe's glow renderer) so it does

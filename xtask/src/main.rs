@@ -3,6 +3,7 @@
 //! ```text
 //! cargo xtask dist                 build (dist profile) and package
 //! cargo xtask dist --no-build      package what target/dist already has
+//! cargo xtask dist --link-packs    also link the packs installed in this tree into the package
 //! cargo xtask dist --clean         empty the output folder first
 //! cargo xtask dist --out <dir>     package somewhere else
 //! cargo xtask dist --ffx-sdk <dir> --xess-sdk <dir>
@@ -100,8 +101,8 @@ fn main() -> ExitCode {
             Err(error) => Err(error),
         },
         _ => Err(format!(
-            "usage: cargo xtask dist [--no-build] [--clean] [--out <dir>] [--ffx-sdk <dir>] [--xess-sdk <dir>] \
-             [--sign <identity>]\n       {}",
+            "usage: cargo xtask dist [--no-build] [--link-packs] [--clean] [--out <dir>] [--ffx-sdk <dir>] \
+             [--xess-sdk <dir>] [--sign <identity>]\n       {}",
             fidelity::USAGE
         )),
     };
@@ -121,6 +122,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         .to_path_buf();
     let mut build = true;
     let mut clean = false;
+    let mut link_packs = false;
     let mut out = root
         .join("dist")
         .join(if BUNDLE { "Bistro.app" } else { "Bistro" });
@@ -134,6 +136,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         match arg.as_str() {
             "--no-build" => build = false,
             "--clean" => clean = true,
+            "--link-packs" => link_packs = true,
             "--out" => out = PathBuf::from(args.next().ok_or("--out <dir>")?),
             option @ ("--ffx-sdk" | "--xess-sdk") => {
                 let sdk = if option == "--ffx-sdk" {
@@ -173,6 +176,13 @@ fn dist(args: Vec<String>) -> Result<(), String> {
 
     let target = root.join("target");
     let built = target.join("dist");
+    // Links to packs first, each as a link: what they point at is somebody's
+    // installed scene, or a pack's own repository.
+    unlink_packs(&out.join(if BUNDLE {
+        "Contents/Resources/packs"
+    } else {
+        "packs"
+    }))?;
     if clean && out.exists() {
         std::fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     }
@@ -273,6 +283,18 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         std::fs::write(&plist, info_plist(&version))
             .map_err(|e| format!("{}: {e}", plist.display()))?;
         sign_bundle(&out, &programs.join("bistro_demo"), identity.as_deref())?;
+    }
+
+    let linked = if link_packs {
+        link_installed_packs(&root.join("packs"), &resources.join("packs"))?
+    } else {
+        Vec::new()
+    };
+    if !linked.is_empty() {
+        println!(
+            "Linked the packs installed in this tree: {}",
+            linked.join(", ")
+        );
     }
 
     let size = folder_size(&out);
@@ -523,6 +545,98 @@ fn up_to_date(source: &std::fs::Metadata, dest: &Path) -> bool {
     };
     existing.len() == source.len()
         && matches!((existing.modified(), source.modified()), (Ok(d), Ok(s)) if d >= s)
+}
+
+/// Takes away the links in a package's `packs` folder, and only the links.
+fn unlink_packs(packs: &Path) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(packs) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_link = std::fs::symlink_metadata(&path)
+            .map(|meta| meta.file_type().is_symlink() || is_junction(&path))
+            .unwrap_or(false);
+        if is_link {
+            // A link to a folder is itself removed as a folder on Windows and
+            // as a file elsewhere; neither touches what it points at.
+            std::fs::remove_dir(&path)
+                .or_else(|_| std::fs::remove_file(&path))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` is a Windows junction: a link to a folder that
+/// `is_symlink` does not always own up to.
+fn is_junction(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        std::fs::symlink_metadata(path)
+            .map(|meta| meta.file_attributes() & REPARSE_POINT != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// `--link-packs`: the packs installed in the workspace's own `packs` folder,
+/// linked into the package's. For a package that is tried on the machine it
+/// was built on: the scenes that are already here are there, and nothing is
+/// downloaded again. Not for a package that goes anywhere else.
+fn link_installed_packs(installed: &Path, into: &Path) -> Result<Vec<String>, String> {
+    let Ok(entries) = std::fs::read_dir(installed) else {
+        return Ok(Vec::new());
+    };
+    std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let mut linked = Vec::new();
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        if !dir.join("pack.toml").is_file() {
+            continue;
+        }
+        let Some(name) = dir.file_name() else {
+            continue;
+        };
+        // Where it is: a pack in the tree may itself be a link.
+        let target = std::fs::canonicalize(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let link = into.join(name);
+        if std::fs::symlink_metadata(&link).is_ok() {
+            // A pack the package downloaded for itself stays as it is.
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            // A junction: no privilege is needed for one. `canonicalize` gives
+            // a `\?\` path, which `mklink` does not take.
+            let plain = target
+                .to_string_lossy()
+                .trim_start_matches(r"\?\")
+                .to_string();
+            let status = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&plain)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .map_err(|e| format!("mklink: {e}"))?;
+            if !status.success() {
+                return Err(format!("could not link {} to {plain}", link.display()));
+            }
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&target, &link)
+            .map_err(|e| format!("{}: {e}", link.display()))?;
+        linked.push(name.to_string_lossy().into_owned());
+    }
+    Ok(linked)
 }
 
 fn folder_size(dir: &Path) -> u64 {

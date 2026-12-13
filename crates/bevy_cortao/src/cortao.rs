@@ -321,8 +321,12 @@ fn extract_cortao(
     }
 
     for entity in previous.drain(..) {
-        if !current.contains(&entity) {
-            commands.entity(entity).remove::<(
+        // A camera that was despawned took its render entity with it.
+        if current.contains(&entity) {
+            continue;
+        }
+        if let Ok(mut entity) = commands.get_entity(entity) {
+            entity.try_remove::<(
                 CortaoRenderSettings,
                 CortaoViewResources,
                 CortaoBindGroups,

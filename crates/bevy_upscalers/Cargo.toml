@@ -149,6 +149,9 @@ features = [
     "default_font",
     "multi_threaded",
     "tonemapping_luts",
+    "dfg_lut",
+    "morph",
+    "statically-linked-dxc",
     "zstd_rust",
     "wayland",
     "x11",
@@ -168,6 +171,7 @@ features = [
     "wgsl",
     "vulkan",
     "dx12",
+    "static-dxc",
 ]
 default-features = false
 

@@ -2,18 +2,18 @@
 
 DLSS in this workspace is a hand-written binding to NVIDIA's NGX, in
 `crates/bevy_upscalers/src/dlss/`. It runs DLSS Super Resolution, DLSS Frame
-Generation and DLSS Ray Reconstruction, and it is one implementation for Vulkan
+Generation and DLSS Ray Reconstruction. It is one implementation for Vulkan
 (Windows and Linux) and DirectX 12 (Windows): what a feature reads is passed by
 name, and only creating, evaluating and releasing it differ.
 
 No clang, no bindgen and no SDK headers are needed to build it. The few NGX
 functions and structures the crate calls are declared by hand in `ffi.rs`, from
-the headers of DLSS SDK 310.9.16, and everything feature specific goes through
+the headers of DLSS SDK 310.9.16. Everything feature specific goes through
 named parameters.
 
 This is the detail behind [`upscalers.md`](upscalers.md), which covers which
-technique to choose and when. The Solari side of Ray Reconstruction, the guide
-buffers, the denoiser selection and the measurements, is in
+technique to choose and when. The Solari side of Ray Reconstruction (the guide
+buffers, the denoiser selection and the measurements) is in
 [`solari-denoising.md`](solari-denoising.md). For the project's own AO, see
 [`cortao.md`](cortao.md).
 
@@ -29,7 +29,7 @@ open (see "What is not done").
 | Frame Generation | 11 | `nvngx_dlssg.dll` (`libnvidia-ngx-dlssg.so.*`) | Vulkan and DirectX 12, validated on the same machine, ×2 |
 | Ray Reconstruction | 13 | `nvngx_dlssd.dll` (`libnvidia-ngx-dlssd.so.*`) | Implemented as a Solari denoiser; not yet validated on an RTX GPU |
 
-The three are independent: each is there or not by itself, and a machine that
+The three are independent: each is there or not by itself. A machine that
 has Super Resolution but no Frame Generation is normal (Frame Generation is RTX
 40 and newer, the other two RTX 20 and newer). Nothing else in the crate is
 conditional on all three.
@@ -60,13 +60,13 @@ in `FrameGenSupport` and `UpscalerStatus`. Everything below is internal.
 
 NGX is linked statically, and that is only a loader. The networks are in
 separate libraries that are opened at run time, so the executable carries no
-model data, and a machine without the libraries simply has no DLSS.
+model data. A machine without the libraries has no DLSS.
 
-`build.rs` runs only when the `dlss` feature is on, and only for the two targets
-NVIDIA ships libraries for: `windows/x86_64/msvc` links
+The DLSS part of `build.rs` runs only when the `dlss` feature is on, and only
+for the two targets NVIDIA ships libraries for: `windows/x86_64/msvc` links
 `lib/Windows_x86_64/x64`, `linux/x86_64/gnu` links `lib/Linux_x86_64`. On
 anything else it returns before setting `cfg(dlss)`, so the module is not
-compiled at all and the technique is not offered, an Apple silicon build has no
+compiled at all and the technique is not offered. An Apple silicon build has no
 DLSS path in it, not a disabled one.
 
 On Windows the static library is `nvsdk_ngx_s` with a static CRT
@@ -77,13 +77,13 @@ documented, but nothing is linked.
 
 There are two ways to get the SDK:
 
-- `DLSS_SDK` points at a checkout of <https://github.com/NVIDIA/DLSS>. The path
-  is made absolute in the build script, because `rustc` does not run where the
-  script does, and the library directory underneath it has to exist or the build
+- `DLSS_SDK` points at a checkout of <https://github.com/NVIDIA/DLSS>. The
+  build script makes the path absolute, because `rustc` does not run where the
+  script does. The library directory underneath it has to exist, or the build
   stops with its path.
 - The `auto-install` feature downloads the pinned tag `v310.9.16` from NVIDIA's
   repository. Only the files that are needed are fetched, each checked against a
-  SHA-256 fixed in `build.rs`, downloaded to a `.part` file next to its
+  SHA-256 fixed in `build.rs`. Each is downloaded to a `.part` file next to its
   destination and renamed into place, so neither an interrupted build nor two at
   once leaves half a file. It lands in `<target>/dlss-sdk/v310.9.16`, which every
   build of the workspace shares and `cargo clean` removes. `curl` does the
@@ -105,9 +105,9 @@ At run time the libraries are looked for in this order:
 
 Directories 2 and 3 are handed to NGX as a path list (`PathListInfo`), beside its
 own places, which include the executable's. Nothing of the build machine is
-compiled in: a path from there would both give away names and be one NGX loads
-libraries from on players' machines, where somebody else may be able to create
-it.
+compiled in. A path from there would give away names, and NGX would load
+libraries from it on players' machines, where somebody else may be able to
+create it.
 
 ## Initialisation
 
@@ -124,10 +124,11 @@ and updates to it, so it is made up once and never changed.
 `bevy_render_targets` exposes `DLSS_PROJECT_ID` for the demo, and an application
 should replace it with its own. Alongside it NGX is told the engine type
 (`ENGINE_TYPE_CUSTOM`, since Bevy is not one of its known engines), the crate
-version as the engine version, and a data path for logs and caches, the
-system's temporary directory unless `DlssSettings::data_path` says otherwise.
+version as the engine version, and a data path for logs and caches. That path
+is the system's temporary directory unless `DlssSettings::data_path` says
+otherwise.
 
-NGX's own log is routed into the application's: a C callback forwards each
+NGX's own log is routed into the application's. A C callback forwards each
 message to `bevy_upscalers::ngx` at debug level, and NGX's other sinks are
 disabled so nothing is written where nobody looks.
 
@@ -157,10 +158,10 @@ One extension needs more than a name. Buffer device addresses come with a
 feature struct that has to be chained into `VkDeviceCreateInfo`, because wgpu
 allocates memory that takes an address as soon as the extension is there. The
 crate accepts either the KHR or the EXT spelling, queries whether the feature is
-actually supported (Vulkan 1.1 or newer), refuses to enable both, and leaks the
+supported (Vulkan 1.1 or newer), and refuses to enable both. It leaks the
 struct: nothing else knows how long the driver reads it.
 
-Super Resolution is the feature that decides whether DLSS is there at all; the
+Super Resolution is the feature that decides whether DLSS is there at all. The
 extensions of Frame Generation and Ray Reconstruction are enabled on top when
 the system has them. The two flags that come out of this (`instance` and
 `device`) are what `Ngx::new` checks. Without them it refuses with a message
@@ -180,8 +181,9 @@ and command lists.
 The app still has to do one thing before the device exists: set
 `RenderPlugin::render_creation` to `bevy_upscalers::render_creation`. That
 function creates the DX12 device itself when `backends` asks for DX12 without
-Vulkan, and hands it to Bevy, including the `VALIDATION_INDIRECT_CALL` instance
-flag that Bevy takes away in builds which can use DLSS, expecting Vulkan. It is
+Vulkan, and hands it to Bevy. The instance it makes has the
+`VALIDATION_INDIRECT_CALL` flag, which Bevy takes away in builds that can use
+DLSS, expecting Vulkan. It is
 also where `WGPU_BACKEND=dx12` keeps working in a DLSS build, since Bevy
 otherwise picks Vulkan wherever a Vulkan driver exists. If the device cannot be
 created the error is logged and Bevy is left to its own choice.
@@ -190,16 +192,16 @@ created the error is logged and Bevy is left to its own choice.
 ### Capability parameters
 
 Once initialised, `NVSDK_NGX_*_GetCapabilityParameters` gives one parameter map
-that answers everything else: whether each feature is available, why not, how
-many frames Frame Generation can make, and the callbacks that compute render
-resolutions. It lives as long as the `Ngx`, and is destroyed with it; the last
+that answers everything else. It says whether each feature is available, why
+not, and how many frames Frame Generation can make, and it holds the callbacks
+that compute render resolutions. It lives as long as the `Ngx`, and is destroyed with it; the last
 feature holding the `Arc` shuts NGX down for the device.
 
 ### Where it happens
 
 What is left happens once, at `RenderStartup`. `detect_dlss` builds the `Ngx`,
 asks the three features, and keeps the `Arc` in `DlssContext` for every view that
-wants an upscaler; the answers go into `FrameGenSupport` and `UpscalerStatus`,
+wants an upscaler. The answers go into `FrameGenSupport` and `UpscalerStatus`,
 which is what a settings menu reads.
 
 The failure paths are separate on purpose. No `DlssSettings` at all is "DLSS is
@@ -224,14 +226,14 @@ a driver can have it when the others do not.
    `NVSDK_NGX_D3D12_CreateFeature` on DirectX 12, which records into one of the
    crate's command lists and executes it.
 
-`Feature::evaluate` takes the inputs as `Binding`s, a name, a texture, and
-whether it is written, plus a closure for parameters that change every frame,
+`Feature::evaluate` takes the inputs as `Binding`s (a name, a texture, and
+whether it is written), a closure for parameters that change every frame,
 and a list of evaluations. The list matters for Frame Generation, which writes
 several textures from one call: each entry carries the output and the parameters
 that differ for it. Super Resolution and Ray Reconstruction pass exactly one.
 
 On Vulkan everything is recorded into a fresh command buffer and returned for
-the caller to submit; on DirectX 12 the contract is the other way round, and
+the caller to submit. On DirectX 12 the contract is the other way round, and
 `executes()` says which. `Drop` waits for the device (and for the command lists)
 before releasing the feature and destroying its parameters: NGX wants nothing of
 it still in flight.
@@ -240,12 +242,12 @@ it still in flight.
 
 On Vulkan a feature adds a command buffer, so it sits in the frame like any other
 work. On DirectX 12 it runs when it is called, and everything before it has to
-have been submitted; wgpu does not let anything else record into its command
-lists either. So the DLSS upscale is deferred: `upscale` records the transitions
-and stores its inputs, and `upscale_deferred`, after Bevy's `ApplyDeferred`, so
-that the view's commands are complete, submits what wgpu has queued and then
+have been submitted. wgpu does not let anything else record into its command
+lists either. So the DLSS upscale is deferred. `upscale` records the transitions
+and stores its inputs. `upscale_deferred` runs after Bevy's `ApplyDeferred`, so
+that the view's commands are complete; it submits what wgpu has queued and then
 calls NGX. NGX records into one of the crate's own lists, closes it, executes it
-on wgpu's queue and signals a fence; recording the frame goes on afterwards. FSR
+on wgpu's queue and signals a fence. Recording the frame goes on afterwards. FSR
 4 and XeSS are deferred along the same path, because their APIs have the same
 shape.
 
@@ -259,7 +261,7 @@ for its current models.
 ### Sizes and quality
 
 `DLSSOptimalSettingsCallback` is fetched from the capability parameters and
-called with `Width`, `Height` (the output size) and `PerfQualityValue`; the
+called with `Width`, `Height` (the output size) and `PerfQualityValue`. The
 answer is read from `OutWidth` and `OutHeight`. A zero means the library does
 not offer that quality, which is reported rather than rounded around. `RTXValue`
 is set to 0 first because some older libraries expect it.
@@ -277,10 +279,10 @@ at native resolution, so there is nothing to scale.
 
 The quality also decides the jitter: `jitter_phase_count()` is
 `ceil(8 × (output / render)²)`, NVIDIA's recommendation of eight samples per
-output pixel, and the camera's `TemporalJitter` walks a Halton sequence that
+output pixel. The camera's `TemporalJitter` walks a Halton sequence that
 repeats after that many frames. The same pass sets `MipBias` to
 `log2(render / output) - 1` and gives the view a `MainPassResolutionOverride` of
-the render size, so Bevy's main pass runs at the resolution DLSS asked for.
+the render size. Bevy's main pass then runs at the resolution DLSS asked for.
 
 ### Creation parameters
 
@@ -316,8 +318,8 @@ The flags are what this renderer's inputs are:
 | `DLSS.Pre.Exposure`, `DLSS.Exposure.Scale` | 1.0, with auto exposure on |
 | `FrameTimeDeltaInMsec` | The camera's frame delta |
 
-Bevy writes motion vectors as how far a pixel came, in texture coordinates;
-multiplying by `-render_size` turns that into the way back to the previous
+Bevy writes motion vectors as how far a pixel came, in texture coordinates.
+Multiplying by `-render_size` turns that into the way back to the previous
 frame, in pixels, which is what DLSS's scale means. The negation is the same
 one every other technique in the crate uses, so a change to it would be visible
 in all of them at once.
@@ -326,7 +328,7 @@ Before the evaluation the textures are moved into the states NGX expects:
 inputs readable by shaders, outputs writable (`transition` on a command
 encoder, submitted first). On Vulkan the texture views and the `wgpu::Texture`
 clones are kept alive until the submission that uses them has completed
-(`on_submitted_work_done`); on DirectX 12 they are held by the command list
+(`on_submitted_work_done`). On DirectX 12 the command list holds them
 until its fence passes. wgpu knows nothing about NGX touching these textures, so
 nothing else would keep them alive.
 
@@ -352,7 +354,7 @@ not attempted.
 ### Per frame
 
 The five matrices are the delicate part. NGX wants row-major matrices that row
-vectors are multiplied with from the left, which is glam's column-major memory
+vectors are multiplied with from the left. That is glam's column-major memory
 layout taken number by number, so the arrays are passed as they are.
 `ClipToPrevClip` and `PrevClipToClip` are built through the world, one step each
 way, rather than by inverting each other, so that neither one's rounding is
@@ -371,7 +373,7 @@ to clip space, two units wide, Y up, as `jitter × 2 / size` with the Y sign
 flipped. Motion vectors are scaled as for Super Resolution, and
 `DLSSG.MvecInvalidValue` is `f32::MAX`, which says every motion vector is valid;
 the crate writes no sentinel. `DLSSG.MinRelativeLinearDepthObjectSeparation` is
-40. Depth is flagged inverted, camera motion is included, and the
+40. Depth is flagged inverted, and camera motion is included. The
 sub-rect sizes are the render size for depth and motion vectors and the output
 size for the HUD-less frame. `DLSSG.BackbufferFrameID` is the frame counter.
 
@@ -388,7 +390,7 @@ generated frame of a pair is index 2. The capability parameters answer
 `DLSSG.MultiFrameCountMax`, which may be absent; `Ngx::generated_frames` then
 reports 1.
 
-How many are actually asked for is the engine's decision:
+How many are asked for is the engine's decision:
 `FrameGenSupport::max_multiplier` allows 4 for DLSS and 2 for FSR, and the
 presenter takes `generated_frames().min(outputs.len())`. Multi frame generation
 is wired through NGX's count and index parameters; what has been measured is
@@ -397,18 +399,18 @@ is wired through NGX's count and index parameters; what has been measured is
 ### Ordering, and a texture wgpu would clear
 
 On DirectX 12 the evaluation executes immediately, so everything recorded before
-it has to be submitted first: `generate` submits the transition pass, then calls
+it has to be submitted first. `generate` submits the transition pass, then calls
 NGX, which records into its own command list, closes it, executes it on wgpu's
 queue and signals a fence. On Vulkan the transitions and NGX's commands are
 submitted together, in that order.
 
 Frame Generation writes textures that wgpu never sees written. wgpu initialises
-a texture before its first use, which would wipe the first generated frame, so
-the crate clears each output itself the first time it meets it, and remembers
+a texture before its first use, which would wipe the first generated frame. So
+the crate clears each output itself the first time it meets it. It remembers
 up to 32 of them, because a resized window leaves its old ones behind.
 
 The HUD-less frame (`DLSSG.HUDLess`) is optional. It is how `protect_ui` keeps
-the interface still: the finished picture without the UI is copied for NGX, so
+the interface still. The finished picture without the UI is copied for NGX, so
 that the UI stays where it is instead of moving with the picture behind it.
 
 ## Ray Reconstruction
@@ -435,12 +437,12 @@ of its own), and four more textures.
 The guides are the renderer's knowledge, not this crate's. `bevy_upscalers`
 only defines `RayReconstructionGuides` (one texel per pixel of the resolution
 the view renders at) and reads it when the view has the `RayReconstruction`
-marker; whoever owns the G-buffer fills it every frame before the upscale.
+marker. Whoever owns the G-buffer fills it every frame before the upscale.
 `bevy_render_targets` does that from Bevy's deferred G-buffer in
 `solari_denoise.rs`. The component also carries a roughness texture of its own,
 which MetalFX wants apart from the normals; DLSS does not read it. Without
 guides the evaluation is refused with "DLSS Ray Reconstruction was given no
-guide buffers" rather than falling back to Super Resolution; in the demo the
+guide buffers" rather than falling back to Super Resolution. In the demo the
 upscale waits for them, with one warning.
 
 Ray Reconstruction and Super Resolution never run on the same view: Ray
@@ -450,19 +452,19 @@ and an upscaler of `Off` means full resolution.
 
 ### The library, and what a missing one says
 
-Ray Reconstruction needs `nvngx_dlssd.dll`, which the SDK copy that
-`auto-install` fetches does not contain: `build.rs` never asked for it. Nothing
+Ray Reconstruction needs `nvngx_dlssd.dll`. Since 2026-12-09 `auto-install`
+fetches it with the rest of the SDK (`build.rs`). Nothing
 depends on the file to build or to run. NGX is asked whether the feature is
 available, and if it says yes, Ray Reconstruction runs, whoever brought the
-library, on the development laptop that is the copy NVIDIA's driver service
+library. On the development laptop that is the copy NVIDIA's driver service
 downloaded.
 
 If NGX says no and the file is neither next to the executable nor in a directory
 NGX was told of, the reason is "runtime not found: nvngx_dlssd.dll"
-(`libnvidia-ngx-dlssd.so` on Linux), which is more use than NGX's own "its
+(`libnvidia-ngx-dlssd.so` on Linux). That is more use than NGX's own "its
 library is probably missing". If the file is there and NGX still says no, NGX's
 reason stands. If NGX says yes, nobody looks for the file at all. All three cases
-are unit tested; the one where NGX says no with the file present could not be
+are unit tested. The one where NGX says no with the file present could not be
 produced on the development laptop without removing NVIDIA's copy.
 
 For shipping, `scripts/fetch_vendor_sdks.ps1` fetches the DLL into `vendor/`
@@ -486,7 +488,7 @@ NGX takes raw images, so each binding is described for it:
 States are wgpu's business, not NGX's, so the crate transitions them before the
 evaluation: inputs to `RESOURCE`, outputs to `STORAGE_READ_WRITE`. On Vulkan
 NGX's commands go into a command buffer of their own, never into one wgpu is
-still recording into: NGX leaves state behind (pipelines, descriptor sets)
+still recording into. NGX leaves state behind (pipelines, descriptor sets)
 that wgpu would not know about in a buffer it went on recording.
 
 ## Threading
@@ -547,7 +549,7 @@ a quality the library does not offer, or Ray Reconstruction without its guides.
 was set, and copies where NGX would run a network: Super Resolution scales its
 input, Frame Generation repeats the rendered frame.
 
-That exercises everything around the networks, creating features, describing
+That exercises everything around the networks: creating features, describing
 textures, the states they are in, the order of what goes to the GPU, and the
 values of every parameter. What it cannot show is what the networks make of their
 parameters, or whether the picture is right.
@@ -588,8 +590,8 @@ App::new()
 ```
 
 The camera needs `Msaa::Off`, `DepthPrepass`, `MotionVectorPrepass`, `Hdr` and
-`TemporalJitter` (the jitter offset is filled in by the crate), and it must have
-no viewport, with an output at least 32 pixels each way; anything else renders at
+`TemporalJitter` (the crate fills in the jitter offset). It must have
+no viewport, with an output at least 32 pixels each way. Anything else renders at
 full resolution with one warning. In `bevy_render_targets`, TAA is removed while
 an upscaler runs: two temporal filters in a row are worse than either. Ray
 Reconstruction additionally needs the `RayReconstruction` marker and
@@ -616,10 +618,10 @@ The crate's `examples/showcase.rs` is the quickest test bed, and
   the multiplier table allow up to ×4; the support matrix lists it as wired, up to ×4;
   only ×2 is measured.
 - **DLSS 5 is not started.** It is not a replacement for 4.5 here: the pinned
-  SDK 310.9.16 and this binding stay as they are. Section 16 of
-  [`remaining-work.md`](remaining-work.md) says what to check on the RTX 4090
-  first, whether the driver exposes it, and whether it arrives as an NGX
-  feature or as Streamline only.
+  SDK 310.9.16 and this binding stay as they are. The "RTX 4090: DLSS 5"
+  section of [`remaining-work.md`](remaining-work.md) says what to check on the
+  RTX 4090 first: whether the driver exposes it, and whether it arrives as an
+  NGX feature or as Streamline only.
 - **Exposure is fixed at 1.0** with auto exposure on: DLSS estimates it from the
   colour, and nothing here reads a camera exposure value.
 

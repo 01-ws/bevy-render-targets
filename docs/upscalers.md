@@ -39,7 +39,7 @@ The platform and validation cells for each are in
   DLSS takes part in device creation. The `dlss` feature enables Bevy's raw
   Vulkan init, which does not build on macOS.
 - **XeSS** needs Intel's runtime and, on Intel GPUs, a driver that exposes it:
-  driver 32.x or later. Older ASUS packages return
+  driver 32.x or later. A laptop maker's older driver package returns
   `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`. Its Vulkan path needs the same raw
   Vulkan init and the `wgpu-hal` patch.
 - **MetalFX** is part of macOS. The temporal scaler needs macOS 13; the
@@ -78,13 +78,13 @@ one process is not a supported arrangement.
 
 The vendor DLLs are not part of the repository or of a package unless they are
 found at packaging time. For development, `scripts/fetch_vendor_sdks.ps1`
-fetches the AMD, Intel and NVIDIA runtimes into `vendor/`, and
+downloads the AMD, Intel and NVIDIA runtimes into `vendor/`, and
 `scripts/stage_vendor_runtimes.ps1` copies them next to a development build.
 `cargo xtask dist` copies what it finds in `vendor/` and in the build's
 cache. On Windows x64 a build with `auto-install` (which `bevy_render_targets`'
 `fsr4` and `xess` features turn on) provisions the FSR 4 and XeSS runtimes
-into `target/vendor-runtimes/` itself, and the game finds them there. A machine
-without a runtime lists that upscaler as unavailable with the reason; for FSR 4
+into `target/vendor-runtimes/` itself. The game finds them there. A machine
+without a runtime lists that upscaler as unavailable with the reason. For FSR 4
 and XeSS the status also says the runtime is missing
 (`UpscalerStatus::runtime_missing`), and the benchmark counts that cell as
 failed.

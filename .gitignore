@@ -5,11 +5,9 @@
 *.log
 screenshot*.png
 
-# The Bistro assets are in the repository (Git LFS; assets/README.md). What
-# scripts/fetch_bistro.ps1 keeps of the upstream files when it rebuilds them
-# is not.
-/assets/bistro/Textures.nomips/
-/assets/bistro/*.gltf.original
+# Installed packs (docs/packs.md): each is a repository or a download of its
+# own. Only the pack the demo ships with is in this one, in assets/packs.
+/packs/
 
 # Vendor SDKs and runtime DLLs are fetched or placed by the developer and
 # never committed (vendor/README.md).

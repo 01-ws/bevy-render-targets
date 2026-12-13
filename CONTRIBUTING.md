@@ -1,8 +1,8 @@
 # Working on this project
 
 Setup is in the [README](README.md#getting-started). Scope and design
-principles are in [docs/roadmap.md](docs/roadmap.md); the list of open work is
-[docs/remaining-work.md](docs/remaining-work.md); the demo's controls and
+principles are in [docs/roadmap.md](docs/roadmap.md). The list of open work is
+[docs/remaining-work.md](docs/remaining-work.md). The demo's controls and
 environment variables are in [docs/bistro.md](docs/bistro.md).
 
 ## Contributions
@@ -25,13 +25,17 @@ dist/Bistro/bistro_demo.exe --benchmark          # one camera tour, result in th
 
 ## What goes into the project, and what does not
 
-- **Assets** are in `assets/`. They are third-party work under their own
-  licences ([assets/README.md](assets/README.md)). The Bistro is CC BY 4.0,
-  which asks for changes to be stated: after a change to
+- **Assets** are in `assets/`. All but the Proving Ground are third-party
+  work under their own licences ([assets/README.md](assets/README.md)). The
+  Proving Ground is the one demo whose files are here. The Classroom and
+  Sponza have their manifests here, and the demo downloads their files from
+  their publishers. The Bistro and Jungle Ruins are packs in repositories of
+  their own ([docs/packs.md](docs/packs.md)) and carry their own licence
+  files. The Bistro is CC BY 4.0, which asks for changes to be stated: after a change to
   `scripts/prepare_bistro.js` or `crates/bistro_texprep`, update
-  [assets/bistro/ATTRIBUTION.md](assets/bistro/ATTRIBUTION.md).
+  `ATTRIBUTION.md` in the Bistro's pack (`bevy-brt-demo-bistro`).
 - **Vendor SDKs and their DLLs** are never added to the project or handed
-  out with it. A script fetches them or the developer places them, in
+  out with it. A script downloads them or the developer places them, in
   `vendor/`, which git ignores ([vendor/README.md](vendor/README.md)).
 - **Third-party notices**: a new dependency, technique taken from a paper or
   asset gets an entry in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -406,7 +406,7 @@ fn spawn_ui(mut commands: Commands) {
                     TextColor(LABEL_COLOR),
                 ),
                 (
-                    Text::new("V cycles AO · Space pauses orbit"),
+                    Text::new("V cycles AO. Space pauses orbit."),
                     TextFont::from_font_size(9.0),
                     TextColor(HINT_COLOR),
                 ),

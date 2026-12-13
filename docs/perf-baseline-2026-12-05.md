@@ -746,7 +746,7 @@ off by day, glow then point lights at dusk, three nights. Raw data:
 | Iris Xe | Vulkan | FSR 3.1 Quality | 21.1 | 47.4 | | 39.2 | 10.7 | 12.5 |
 | Iris Xe | Vulkan | FSR 4 / XeSS / DLSS | n/a | n/a | | | | unavailable: DX12 only / not NVIDIA |
 | Iris Xe | DX12 | native, AO off | 4.8 | 208.6 | 312 | 71.7 | 24.3 | |
-| Iris Xe | DX12 | VBAO / CORTAO / CACAO | 4.6–4.7 | ~215 | | 67–81 | | |
+| Iris Xe | DX12 | VBAO / CORTAO / CACAO | 4.6 to 4.7 | ~215 | | 67 to 81 | | |
 | Iris Xe | DX12 | FSR 3.1 Quality | 4.7 | 212.1 | | 61.3 | 17.0 | |
 | Iris Xe | DX12 | FSR 4 | n/a | n/a | | | | unavailable: AMD runtime offers only FSR 3.1.6 |
 | Iris Xe | DX12 | XeSS | n/a | n/a | | | | unavailable: `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER` |
@@ -770,7 +770,7 @@ off by day, glow then point lights at dusk, three nights. Raw data:
 | RX 6850M XT | Vulkan | CACAO | 68.3 | 14.6 | 17.3 | 8.2 | 4.2 | 0.9 |
 | RX 6850M XT | Vulkan | FSR 3.1 Quality | 73.8 | 13.6 | 17.0 | 6.7 | 2.6 | 1.4 |
 | RX 6850M XT | DX12 | native, AO off | 34.6 | 28.9 | 38.0 | 11.2 | 3.7 | |
-| RX 6850M XT | DX12 | VBAO / CORTAO / CACAO | 36.4–36.7 | ~27.4 | | 12.2–12.5 | 3.9 | 0.7 / 1.0 / 0.9 |
+| RX 6850M XT | DX12 | VBAO / CORTAO / CACAO | 36.4 to 36.7 | ~27.4 | | 12.2 to 12.5 | 3.9 | 0.7 / 1.0 / 0.9 |
 | RX 6850M XT | DX12 | FSR 3.1 Quality | 36.7 | 27.3 | 32.2 | 11.0 | 2.4 | 1.4 |
 | RX 6850M XT | DX12 | FSR 4 Quality (4.1.2) | 35.9 | 27.9 | 31.6 | 9.7 | 2.4 | (own list) |
 | RX 6850M XT | DX12 | XeSS Quality | 37.1 | 27.0 | 30.8 | 9.1 | 2.1 | (own list) |
@@ -806,7 +806,7 @@ What the phases show:
   measure the same.
 - **DX12 on any GPU.** The time goes into the render graph and its queue
   submits inside wgpu's DX12 backend: 24 ms per frame on AMD and 210 ms on
-  Intel, against about 3–8 ms on Vulkan. Present itself is cheap. The
+  Intel, against about 3 to 8 ms on Vulkan. Present itself is cheap. The
   following were tried and ruled out:
   - the frame-latency waitable object,
   - the DComp presentation system,
@@ -826,12 +826,12 @@ higher resolution, or heavier AO and lighting.
 
 ## Iris Xe tuning (Vulkan)
 
-Before this work the Iris Xe ran the scene at 4–12 FPS. Two fixes raised
+Before this work the Iris Xe ran the scene at 4 to 12 FPS. Two fixes raised
 it, measured on Vulkan, AO off, 1920x1200:
 
 1. **Texture mips** (`bistro_texprep`): ~14.5 to 16.0 FPS. The source KTX2
    files had no mip chain.
-2. **Automatic `igpu` profile**: 16.3 to 21.3–22.3 FPS. Integrated GPUs get
+2. **Automatic `igpu` profile**: 16.3 to 21.3 to 22.3 FPS. Integrated GPUs get
    2 cascades, a 1024 shadow map, 60 m shadow distance and half practical
    light range (`BISTRO_PROFILE=full` restores the full settings).
 

@@ -28,7 +28,7 @@ const WHAT: &str = "XeSS";
 
 /// The runtime version when it can create a context on this device; why not otherwise.
 pub(crate) fn available(device: &wgpu::Device) -> Result<String, Unavailable> {
-    match XessUpscaler::new(device, UpscalingQuality::Quality, [64, 64]) {
+    match XessUpscaler::new(device, UpscalingQuality::Quality, [64, 64], false) {
         Ok(upscaler) => {
             let version = upscaler.version.clone();
             info!("XeSS {version} available");
@@ -87,6 +87,17 @@ const XESS_QUALITY_QUALITY: u32 = 103;
 const XESS_QUALITY_AA: u32 = 106;
 
 const XESS_INIT_FLAG_INVERTED_DEPTH: u32 = 1 << 1;
+/// XeSS works out the exposure of the colour it is given.
+///
+/// It is given scene colour from before tonemapping, and Bevy's auto exposure
+/// runs after the upscale, so that colour can be stops away from what is
+/// shown. Intel's guide: "Correct exposure is essential to minimize ghosting
+/// of moving objects". Every other upscaler here was already set to find the
+/// exposure itself (FSR 3.1, FSR 4, DLSS, MetalFX); XeSS alone was given
+/// neither this nor an exposure, and behind a panel crossing the view at
+/// 16 m/s it left a second outline that the others did not, which grew with
+/// the level of the colour it was handed (docs/xess.md, "Exposure").
+const XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE: u32 = 1 << 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -247,6 +258,9 @@ pub(crate) struct XessUpscaleInputs {
     pub output: wgpu::Texture,
     pub jitter: [f32; 2],
     pub reset: bool,
+    /// What the colour is multiplied by before it is shown; 1 where XeSS finds the exposure
+    /// itself.
+    pub exposure: f32,
 }
 
 pub(crate) struct XessUpscaler {
@@ -277,10 +291,13 @@ enum Backend {
 unsafe impl Send for XessUpscaler {}
 
 impl XessUpscaler {
+    /// `exposure_given`: the exposure comes with every frame
+    /// ([`XessUpscaleInputs::exposure`]), so XeSS is not to find its own; the two would multiply.
     pub fn new(
         device: &wgpu::Device,
         quality: UpscalingQuality,
         output_size: [u32; 2],
+        exposure_given: bool,
     ) -> Result<Self, FrameGenError> {
         let library = library()?;
 
@@ -351,7 +368,12 @@ impl XessUpscaler {
             },
             quality_setting: quality_value(quality),
             // Bevy publishes reverse-Z depth.
-            init_flags: XESS_INIT_FLAG_INVERTED_DEPTH,
+            init_flags: XESS_INIT_FLAG_INVERTED_DEPTH
+                | if exposure_given {
+                    0
+                } else {
+                    XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE
+                },
             creation_node_mask: 0,
             visible_node_mask: 0,
             temp_buffer_heap: std::ptr::null_mut(),
@@ -490,7 +512,7 @@ impl XessUpscaler {
             // half a jitter step off vertically, which blurs and doubles edges.
             jitter_offset_x: inputs.jitter[0],
             jitter_offset_y: inputs.jitter[1],
-            exposure_scale: 1.0,
+            exposure_scale: inputs.exposure,
             reset_history: u32::from(inputs.reset),
             input_width: self.render_size[0],
             input_height: self.render_size[1],

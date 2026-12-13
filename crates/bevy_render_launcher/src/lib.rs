@@ -9,7 +9,6 @@
 //!   id (the same GPU has different names on DX12 and Vulkan).
 //! - [`LauncherConfig`] is `launcher.toml` next to the launcher: the game's
 //!   executable, its title, and which APIs it supports.
-//! - [`Choice`] is the player's last pick, kept in their config directory.
 //! - [`launch`] starts the game on a pick, with what it prints going to
 //!   [`log_path`]; [`launch_in_place`] does it without leaving a launcher
 //!   process behind.
@@ -22,10 +21,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// A graphics API the game can run on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     Vulkan,
@@ -241,7 +240,7 @@ fn driver_version(driver: &str, driver_info: &str) -> String {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LauncherConfig {
-    /// Window title, and the folder name the player's choice is kept under.
+    /// Window title, and the name of the folder the game's log is written in.
     pub title: String,
     /// The game's executable, relative to the launcher.
     pub game: PathBuf,
@@ -351,59 +350,9 @@ impl LauncherConfig {
     }
 }
 
-/// The player's last pick.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Choice {
-    pub gpu_name: String,
-    pub gpu_vendor: u32,
-    pub gpu_device: u32,
-    pub backend: Backend,
-    /// Start straight away next time, without the menu.
-    #[serde(default)]
-    pub skip_menu: bool,
-}
-
-impl Choice {
-    pub fn new(gpu: &Gpu, backend: Backend, skip_menu: bool) -> Self {
-        Self {
-            gpu_name: gpu.name.clone(),
-            gpu_vendor: gpu.vendor,
-            gpu_device: gpu.device,
-            backend,
-            skip_menu,
-        }
-    }
-
-    /// The GPU and API this choice names, if they are here now.
-    pub fn find<'a>(&self, gpus: &'a [Gpu]) -> Option<(usize, &'a Api)> {
-        gpus.iter()
-            .enumerate()
-            .find(|(_, gpu)| gpu.is(self.gpu_vendor, self.gpu_device, &self.gpu_name))
-            .and_then(|(index, gpu)| gpu.api(self.backend).map(|api| (index, api)))
-    }
-
-    /// `<config dir>/<title>/launcher-choice.toml`.
-    pub fn path(title: &str) -> Option<PathBuf> {
-        Some(user_dir(title)?.join("launcher-choice.toml"))
-    }
-
-    pub fn load(title: &str) -> Option<Self> {
-        let text = std::fs::read_to_string(Self::path(title)?).ok()?;
-        toml::from_str(&text).ok()
-    }
-
-    pub fn save(&self, title: &str) -> Result<(), String> {
-        let path = Self::path(title).ok_or("No config directory for this user")?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-        }
-        let text = toml::to_string(self).map_err(|error| error.to_string())?;
-        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
-    }
-}
-
-/// What the launcher keeps for this player of the game called `title`:
-/// `<title>` in `%APPDATA%`, `~/Library/Application Support` or `~/.config`.
+/// Where the log of the game called `title` goes: `<title>` in `%APPDATA%`,
+/// `~/Library/Application Support` or `~/.config`. Nothing the player picked
+/// is kept there, or anywhere: the menu asks every time.
 fn user_dir(title: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -427,8 +376,8 @@ fn user_dir(title: &str) -> Option<PathBuf> {
     Some(base.join(folder.trim()))
 }
 
-/// Where [`launch`] writes what the game prints: `game.log` next to the
-/// player's choice. The run before it is kept as `game.previous.log`.
+/// Where [`launch`] writes what the game prints: `game.log` in the player's
+/// config directory. The run before it is kept as `game.previous.log`.
 pub fn log_path(title: &str) -> Option<PathBuf> {
     Some(user_dir(title)?.join("game.log"))
 }
@@ -664,28 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_is_found_by_pci_id_not_name() {
-        let gpus = [gpu(
-            "AMD Radeon(TM) RX",
-            0x1002,
-            0x73df,
-            &[Backend::Dx12, Backend::Vulkan],
-        )];
-        let choice = Choice {
-            gpu_name: "AMD Radeon RX".into(),
-            gpu_vendor: 0x1002,
-            gpu_device: 0x73df,
-            backend: Backend::Vulkan,
-            skip_menu: true,
-        };
-        let (index, api) = choice.find(&gpus).unwrap();
-        assert_eq!(index, 0);
-        assert_eq!(api.backend, Backend::Vulkan);
-        // A GPU that is gone (an unplugged external GPU) is not found.
-        assert!(choice.find(&gpus[..0]).is_none());
-    }
-
-    #[test]
     fn a_new_log_keeps_the_one_before() {
         let dir = std::env::temp_dir().join(format!("launcher-log-{}", std::process::id()));
         let path = dir.join("game.log");
@@ -752,18 +679,11 @@ mod tests {
     }
 
     #[test]
-    fn the_log_is_next_to_the_choice() {
-        let (Some(log), Some(choice)) = (log_path("A Game"), Choice::path("A Game")) else {
+    fn the_log_is_in_a_folder_named_after_the_game() {
+        let Some(log) = log_path("A Game") else {
             return;
         };
-        assert_eq!(log.parent(), choice.parent());
+        assert_eq!(log.parent().unwrap().file_name().unwrap(), "A Game");
         assert_eq!(log.file_name().unwrap(), "game.log");
-    }
-
-    #[test]
-    fn choice_round_trips() {
-        let choice = Choice::new(&gpu("G", 3, 4, &[Backend::Vulkan]), Backend::Vulkan, true);
-        let text = toml::to_string(&choice).unwrap();
-        assert_eq!(toml::from_str::<Choice>(&text).unwrap(), choice);
     }
 }

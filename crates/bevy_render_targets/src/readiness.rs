@@ -449,6 +449,26 @@ impl RenderReadiness {
         self.outcome.is_some()
     }
 
+    /// Re-arm the readiness for a scene change: the outcome clears and every
+    /// condition returns to unmet, so the loading screen shows for the new
+    /// scene. Tracked assets stay loaded; the scene condition is the gate.
+    pub fn rearm(&mut self) {
+        // The tracked list holds strong handles: kept, it would keep the last
+        // scene's files in memory for as long as the application runs. The
+        // new scene tracks its own after this call.
+        self.tracked.clear();
+        self.failures.clear();
+        self.outcome = None;
+        self.elapsed = Duration::ZERO;
+        self.stable = 0;
+        self.activity = false;
+        for condition in &mut self.conditions {
+            condition.met = false;
+            condition.met_at = None;
+            condition.detail.clear();
+        }
+    }
+
     pub fn outcome(&self) -> Option<&ReadinessOutcome> {
         self.outcome.as_ref()
     }

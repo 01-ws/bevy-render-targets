@@ -1,0 +1,69 @@
+# A test pack, installed by hand: Sponza's base scene with Intel's candles
+# add-on as its one layer. It is here to test the route a pack takes when it
+# does not come with the engine and a person puts it into packs/: the candles
+# themselves are a layer of the Sponza pack (assets/packs/sponza).
+#
+# To install it by hand, as any pack can be:
+#   mkdir packs/sponza-candles
+#   cp scripts/test-packs/sponza-candles/pack.toml packs/sponza-candles/
+#   bistro_demo --install sponza-candles
+format = 1
+id = "sponza-candles"
+name = "Sponza, candles (test)"
+version = "0.0.2"
+summary = "The Sponza atrium with ten thousand candles, each a point light: the many-lights case, under test."
+license = "CC-BY-4.0"
+
+[view]
+fov_degrees = 58.5
+far = 500.0
+exposure_ev100 = 12.0
+free_camera = true
+
+[sun]
+azimuth_deg = -100.8
+elevation_deg = 55.9
+
+[[file]]
+path = "NewSponza_Main_glTF_003.gltf"
+
+[[layer]]
+id = "candles"
+name = "Candles"
+summary = "Ten thousand candles, each a point light: 19.5 million triangles."
+
+[[file]]
+path = "candles/NewSponza_4_Combined_glTF.gltf"
+layer = "candles"
+# A candle lights what is within arm's reach of it.
+light_range = 1.2
+
+[[source]]
+url = "https://cdrdv2.intel.com/v1/dl/getContent/830833"
+size = 3987608266
+sha256 = "b8bb853884ab1566b3beb35666bd09882a4e0dc16661e4684e103792cf0229b9"
+take = [
+    "main_sponza/NewSponza_Main_glTF_003.gltf",
+    "main_sponza/NewSponza_Main_glTF_003.bin",
+    "main_sponza/textures/*",
+    "main_sponza/credits_license.txt",
+]
+strip = "main_sponza/"
+
+[[source]]
+url = "https://cdrdv2.intel.com/v1/dl/getContent/726676"
+size = 3190731713
+sha256 = "f8a43d972f377e7eb25e52fdc92faed425ad001a4516e0ecef436ff2f8663396"
+take = ["pkg_d_10k_candles/NewSponza_4_Combined_glTF.gltf", "pkg_d_10k_candles/NewSponza_4_Combined_glTF.bin"]
+strip = "pkg_d_10k_candles/"
+into = "candles/"
+
+[low_end]
+texture_size = 1024
+gpu_memory_mib = 2000
+
+[[camera]]
+name = "View 1"
+position = [-8.807, 1.592, -0.858]
+forward = [0.9639, 0.1943, 0.182]
+fov_degrees = 58.51

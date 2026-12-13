@@ -7,10 +7,10 @@ NVIDIA HBAO+: no GameWorks source or binary is involved, and HBAO+ remains a
 separate, DX12-only target ([targets.md](targets.md)).
 
 `crates/bevy_render_targets/src/hbao.rs` holds the settings component, the
-extraction and preparation systems and the pass setup;
+extraction and preparation systems and the pass setup.
 `crates/bevy_render_targets/src/shaders/hbao.wgsl` holds the four compute
 entry points. The technique is selectable as `AoTechnique::Hbao`, as
-`BISTRO_AO=hbao` in the demo and as the lock name `hbao`; `O` in the demo
+`BISTRO_AO=hbao` in the demo and as the lock name `hbao`. `O` in the demo
 cycles CORTAO -> VBAO -> CACAO -> HBAO -> Off.
 
 It has run on the RX 6850M XT under Vulkan and DX12, the RTX 3050 Ti and the
@@ -22,7 +22,7 @@ Courtyard view at 1600x900 ([Cost](#cost)).
 
 For each pixel the shader takes the surface's tangent plane and walks the depth
 buffer outwards along a handful of screen directions. Along one direction the
-highest elevation found inside the world-space radius is the horizon; the part
+highest elevation found inside the world-space radius is the horizon. The part
 of the hemisphere below that horizon is occluded, weighted by distance. Summed
 over the directions and normalised, that is the pixel's occlusion:
 
@@ -34,19 +34,18 @@ occlusion(p) = sum over directions and steps of
 with `h` starting at the bias rather than at the tangent plane, `r` the
 distance to the sample that raised the horizon and `R` the radius. The horizon
 only ever rises, so each accepted sample contributes the sliver it newly
-covers, and a distant occluder at a given elevation counts less than a near
-one through the `1 - r^2/R^2` falloff.
+covers. Through the `1 - r^2/R^2` falloff, a distant occluder at a given
+elevation counts less than a near one.
 
 The output is a single-channel visibility in `[0, 1]`, with no bent normal:
-there is no directional term for the lighting to use, and nothing here
-produces one.
+the lighting has no directional term to use.
 
 ## Reading the depth buffer
 
 The only scene input is Bevy's reverse-Z depth prepass. There is no normal
 prepass and no normal map: the tangent plane is rebuilt from depth, as in the
-paper. The practical consequence is stated at the top of the shader, a normal
-map cannot tilt the plane and make a flat wall occlude itself, and the price is
+paper. The practical consequence is stated at the top of the shader: a normal
+map cannot tilt the plane and make a flat wall occlude itself. The price is
 that normal-mapped relief (brick, rivets, the folds of a curtain) contributes
 no occlusion of its own.
 
@@ -65,11 +64,11 @@ Two helpers do the work:
 perspective camera, where `proj_scale` is `clip.y_axis.y * height * 0.5`, and a
 constant for an orthographic one.
 
-The normal comes from `reconstruct_normal`, which takes the smaller of the two
+The normal comes from `reconstruct_normal`. It takes the smaller of the two
 one-sided position differences along x and along y (`min_diff_pos`), crosses
 them and flips the result towards the eye. At a depth edge the smaller
 difference is the one that stays on the centre pixel's own surface, so the
-normal does not pick up the far side of a silhouette; a neighbour with no
+normal does not pick up the far side of a silhouette. A neighbour with no
 geometry is ignored, and a degenerate cross product falls back to the view
 axis. `min_diff_depth` is the same idea for raw depth, and the blur and the
 upsample use it for their slope.
@@ -77,9 +76,9 @@ upsample use it for their slope.
 ## The marching loop
 
 `hbao_ao` runs one invocation per occlusion texel in 8x8 workgroups, and skips
-pixels whose depth is zero (the sky, and everything outside the picture, which
-`load_depth` also reports as zero so that the screen edge neither occludes nor
-is occluded).
+pixels whose depth is zero. Zero is the sky, and everything outside the
+picture: `load_depth` reports that as zero too, so that the screen edge neither
+occludes nor is occluded.
 
 The radius is projected first:
 
@@ -92,25 +91,25 @@ radius    = radius * radius_px / wanted_px
 
 `MAX_SCREEN_RADIUS` is 0.25, the same limit CACAO has here. Clamping the screen
 radius and shrinking the world radius with it keeps the falloff reaching zero
-at the last step instead of ending abruptly; the cost is that close to the
+at the last step instead of ending abruptly. The cost is that close to the
 camera the occlusion covers less world space than asked for. A pixel whose
 radius projects under one pixel is written as unoccluded, since there is no
 sample to take.
 
 `step_px = radius_px / steps`, and the loop over directions uses
-`angle = (d + noise.x) * TAU / directions`: the per-pixel value sits inside a
+`angle = (d + noise.x) * TAU / directions`. The per-pixel value sits inside a
 sector rather than rotating the whole set, so a 4x4 block of pixels covers the
 directions at 128 distinct angles at High rather than 8.
 
 `interleave` is where those values come from. A 4x4 Bayer matrix gives each
-texel of a 4x4 block one value in `0..16` for the rotation; the step offset is
+texel of a 4x4 block one value in `0..16` for the rotation. The step offset is
 a second value derived from it by `(r * 7 + 3) & 15`, which is a permutation
-because 7 and 16 are coprime, so both are spread evenly over the block and are
-not correlated. Both are mapped to `(n + 0.5) / 16`, which keeps every phase
-off the pixel grid.
+because 7 and 16 are coprime. Both are therefore spread evenly over the block
+and are not correlated. Both are mapped to `(n + 0.5) / 16`, which keeps every
+phase off the pixel grid.
 
-Along a direction the sample distance is `max((s + noise.y) * step_px, 1.0)`,
-at least a pixel out, or the sample would be the centre itself, and the sample
+Along a direction the sample distance is `max((s + noise.y) * step_px, 1.0)`:
+at least a pixel out, or the sample would be the centre itself. The sample
 coordinate is `coord + round(direction * distance)`, so samples land on whole
 texels. A sample is skipped when its depth is zero or when its view-space
 distance exceeds the radius. Otherwise
@@ -121,9 +120,9 @@ sin_elevation = dot(n, v) / length(v)
 
 is the sine of its elevation above the tangent plane, and it is compared with
 the running horizon, which starts at `sin_bias`. The paper measures the horizon
-and the tangent from the view plane and subtracts the two sines; measuring
+and the tangent from the view plane and subtracts the two sines. Measuring
 directly from the tangent plane is the form later implementations use and the
-one taken here, with the bias as the starting horizon instead of an offset
+one taken here. The bias is the starting horizon instead of an offset
 applied afterwards.
 
 Finally the sum is divided by `directions * (1 - sin_bias)`, so a direction
@@ -141,27 +140,27 @@ The bias enters the scale of the result only through that factor.
 
 The counts are before the skips for sky and out-of-radius samples, and exclude
 the four reads the normal costs. High is the setting of the public reference
-sample; the tables are checked to be monotonic, and High is checked to be 8 of
-4, by the tests in `hbao.rs`.
+sample. The test `quality_tables_are_monotonic` in `hbao.rs` checks that the
+tables are monotonic and that High is 8 of 4.
 
 ## Removing the sampling pattern
 
-The interleaved rotation is what makes 32 samples per pixel look like more, and
-also what would leave a 4x4 screen-door texture if it were drawn as it stands.
+The interleaved rotation is what makes 32 samples per pixel look like more.
+Drawn as it stands, it would also leave a 4x4 screen-door texture.
 Two separable passes remove it.
 
 Each pass is a 7-tap weighted average along one axis with weights
-`1 2 3 4 3 2 1`. For any offset modulo 4 the total weight is 4: taps at
+`1 2 3 4 3 2 1`. For any offset modulo 4 the total weight is 4. Taps at
 `-3..=3` fall on phases `1, 2, 3, 0, 1, 2, 3`, and `1 + 3`, `2 + 2`, `3 + 1`
 and `4` all come to 4. That is chosen to match the 4-texel period of
-`interleave`, so on a surface, where every tap passes the depth test with the
-same weight, each phase of the pattern gets the same share and the pattern
-cancels exactly rather than being merely blurred.
+`interleave`. On a surface, where every tap passes the depth test with the
+same weight, each phase of the pattern gets the same share. The pattern
+therefore cancels exactly rather than being merely blurred.
 
 The depth test is not a plain threshold. Raw depth is linear across the screen
 on a plane under Bevy's reverse-Z projection, so the centre's neighbours give a
-slope (`min_diff_depth` again, taking the side that stays on the surface) and
-each tap is measured against the plane that slope predicts:
+slope (`min_diff_depth` again, taking the side that stays on the surface).
+Each tap is measured against the plane that slope predicts:
 
 ```text
 off_plane = (tap_depth - (center_depth + r * slope)) * depth_per_unit / tolerance
@@ -171,7 +170,7 @@ tolerance = 1/40 + tap_pixels / world_to_pixel(view_distance)
 
 A floor seen at a shallow angle is therefore still blurred along its surface,
 while a step in depth is not. The `1/40` is `BLUR_SHARPNESS` read as metres,
-about 2.5 cm, and the second term is there because far away a single tap spans
+about 2.5 cm. The second term is there because far away a single tap spans
 more depth than that, so the tolerance has to grow with what one tap covers.
 `tap_pixels` is the `scale` uniform: 1 at full resolution, 2 at half, where a
 tap is two pixels wide.
@@ -190,27 +189,27 @@ floor of `1e-4` keeps `pow` defined when the intensity is zero.
 ## Resolution
 
 At half resolution the occlusion is computed at `size / 2` in integer
-arithmetic, never below one texel, one pixel in four, at the even pixel of
-each 2x2 block, and the blur runs at that size too.
+arithmetic, never below one texel. That is one pixel in four, the even pixel of
+each 2x2 block. The blur runs at that size too.
 
 A fourth pass, `hbao_upsample`, rebuilds the viewport. At full resolution
 `scale` is 1, `final_output` is the occlusion texture itself, and the upsample
-pass does not exist.
+pass does not run.
 
 The upsample is a depth-aware bilinear over the four corners around the pixel.
 Occlusion texel `i` was computed at full-resolution pixel `2i`, so an even pixel
 has a texel of its own and an odd one lies halfway between two. Each corner
 gets its bilinear weight times `exp(-off_plane^2)` against the plane through
-the centre pixel, with the `0.01` constant that keeps a texel usable when its
+the centre pixel. The `0.01` constant keeps a texel usable when its
 bilinear weight is zero: for an even pixel three of the four corners weigh
-nothing and would otherwise drop out of the sum entirely. When no corner
+nothing and would otherwise drop out of the sum. When no corner
 belongs to this surface (a detail thinner than two pixels) the nearest texel is
 taken as it is, and the sky is written as fully visible.
 
 At half resolution the sampling cost is roughly a quarter and the two-pass blur
 is seven texels wide, fourteen full-resolution pixels, which is the width
 `bistro.md` quotes. It is also why the occlusion here spreads further from a
-ledge or a kerb than ray-traced occlusion does: a 7-tap blur at half resolution
+ledge or a kerb than ray-traced occlusion does. A 7-tap blur at half resolution
 is a wide kernel by the standards of the other techniques in this workspace.
 
 ## How it runs in Bevy
@@ -225,17 +224,17 @@ Four entry points, one shader, one bind group layout:
 | `hbao_upsample` | `hbao_full_ao` | full, half resolution only |
 
 The bind group is the depth view, an input `texture_2d<f32>`, a write-only
-`r16float` storage texture and the uniform. Because one layout serves both
-directions of the ping-pong, the first pass is given the blur target in the
-slot it does not read, and the two blur passes alternate between the two
+`r16float` storage texture and the uniform. One layout serves both
+directions of the ping-pong, so the first pass is given the blur target in the
+slot it does not read. The two blur passes alternate between the two
 occlusion textures. All three textures come from Bevy's `TextureCache` at
 `R16Float` with `STORAGE_BINDING | TEXTURE_BINDING`.
 
 `HbaoSet` is configured in `Core3d` after `Core3dSystems::Prepass` and before
 `Core3dSystems::MainPass`. Extraction skips cameras that are inactive, that are
-not `Msaa::Off`, or whose `enabled` flag is false, and inserts the settings it
-will use with the values clamped: radius at least 0.01, intensity at least 0,
-bias in `0..=0.95`. The whole dispatch is timed as the `hbao` span through
+not `Msaa::Off`, or whose `enabled` flag is false. For the others it inserts
+the settings with the values clamped: radius at least 0.01, intensity at least
+0, bias in `0..=0.95`. The whole dispatch is timed as the `hbao` span through
 `RenderContext::diagnostic_recorder`, which is what the benchmark's
 `gpu_total_ms` sums.
 
@@ -245,9 +244,9 @@ a camera cannot be given HBAO without the depth it needs. It does not require
 
 The output reaches PBR through the ambient-only bridge (`ao.rs`). HBAO's result
 is already a float visibility, so unlike CORTAO's packed `R32Uint` it needs no
-unpack: `prepare_hbao_ambient_bridge` swaps `final_output` straight into
-`ScreenSpaceAmbientOcclusionResources::screen_space_ambient_occlusion_texture`,
-and `disable_builtin_ssao` removes Bevy's `SsaoPipelineId` from bridge views so
+unpack. `prepare_hbao_ambient_bridge` swaps `final_output` straight into
+`ScreenSpaceAmbientOcclusionResources::screen_space_ambient_occlusion_texture`.
+`disable_builtin_ssao` removes Bevy's `SsaoPipelineId` from bridge views so
 Bevy's own SSAO dispatch does not also run. That removal has to be an exclusive
 system, because `Commands` flush after `Core3d` and `prepare_ssao_pipelines`
 re-adds the id every frame.
@@ -276,7 +275,7 @@ commands.spawn((
 
 Selecting `AoTechnique::Hbao` copies `RenderFeatures::hbao_radius`,
 `hbao_intensity`, `hbao_quality` and `hbao_half_resolution` onto the component
-each time they differ, and leaves `bias` alone, it is the one setting the
+each time they differ. It leaves `bias` alone: that is the one setting the
 selector does not own.
 
 ## Measured quality
@@ -297,20 +296,21 @@ Against the ray-traced reference in the Courtyard view (RX 6850M XT, Vulkan,
 | Sum of the differences, 9 regions | 0.72 | 0.13 | 0.31 | 0.31 |
 
 - On the wall and the kerb it is the closest of the three to the traced result
-  (0.2% and 1.1%), and on the hedge it is the furthest off: 12% too light. The
-  walk measures how far the leaves rise above the plane through the pixel, and
-  on a leaf card that plane says little about how much of the hemisphere the
-  pixel sees; the wide half-resolution blur then spreads what occlusion there
+  (0.2% and 1.1%). On the hedge it is the furthest off: 12% too light. The
+  walk measures how far the leaves rise above the plane through the pixel. On
+  a leaf card that plane says little about how much of the hemisphere the
+  pixel sees. The wide half-resolution blur then spreads what occlusion there
   is further still.
 - It is softer than CORTAO and CACAO throughout: occlusion reaches further from
   a ledge, a kerb or a doorway, which reads as a broad grey rather than a line
   of contact shadow.
-- Its total over the nine regions matches CACAO's (0.31 each) with the
-  difference in the other direction: CACAO is too dark on the street and the
+- Its total over the nine regions matches CACAO's (0.31 each), with the
+  difference in the other direction. CACAO is too dark on the street and the
   kerb, HBAO too light on the hedge.
 
-The demo runs it at the component defaults, radius 0.75, intensity 1.5, High
-quality, half resolution, the same radius and resolution CORTAO uses there.
+The demo runs it at the component defaults: radius 0.75, intensity 1.5, High
+quality, half resolution. CORTAO has the same radius there and runs at full
+resolution unless `BISTRO_CORTAO_HALF=1` is set.
 
 ## Cost
 
@@ -323,7 +323,7 @@ Same view at 1600x900, one run per cell:
 | CACAO | half | 0.68 ms |
 | CORTAO | half | 0.38 ms |
 
-Full resolution costs 1.9 times half, which is roughly the expected shape:
+Full resolution costs 1.9 times half. That is roughly the expected shape:
 four times the pixels to march and a blur over four times as many texels, less
 the upsample pass that half resolution adds.
 
@@ -368,8 +368,8 @@ intensity 1.5, and the 1/40 blur sharpness read as metres.
   so contact detail on thin geometry is spread and the occlusion reads softer
   than the traced reference.
 - **Static pattern.** The interleave depends only on screen position, so there
-  is no per-frame rotation and no temporal noise to resolve, HBAO needs no TAA
-  to look still, unlike CORTAO, but the blur is the only thing removing the
+  is no per-frame rotation and no temporal noise to resolve. Unlike CORTAO,
+  HBAO needs no TAA to look still. But the blur is the only thing removing the
   4x4 pattern, and on geometry with detail at that frequency a faint texture
   can survive it.
 - **Sub-pixel radii.** A pixel whose radius projects under one pixel is written

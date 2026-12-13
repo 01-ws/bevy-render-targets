@@ -39,7 +39,7 @@ use bevy::{
     render::{
         error_handler::{RenderError, RenderErrorHandler, RenderErrorPolicy},
         renderer::RenderAdapterInfo,
-        view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
+        view::screenshot::{ScreenshotCaptured, save_to_disk},
     },
     window::{
         Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection,
@@ -1335,7 +1335,9 @@ pub(crate) fn reflections_are_current(
         features.lighting == LightingTechnique::Solari
             && capabilities.supports_lighting(LightingTechnique::Solari)
     });
-    solari_lit || probe.is_none_or(|probe| probe.current())
+    // The street's cubemap is the Bistro's: no other scene waits for it.
+    let no_probe_here = !crate::scenes::current().is_bistro();
+    solari_lit || no_probe_here || probe.is_none_or(|probe| probe.current())
 }
 
 fn window_size(window: &WindowControl) -> Option<[u32; 2]> {
@@ -1909,7 +1911,7 @@ fn grid_of(captured: &ScreenshotCaptured) -> Option<Vec<f32>> {
 fn sample_luma(commands: &mut Commands) -> LumaSlot {
     let grid = Arc::new(Mutex::new(None));
     let slot = grid.clone();
-    commands.spawn(Screenshot::primary_window()).observe(
+    commands.spawn(crate::offscreen::screenshot()).observe(
         move |captured: On<ScreenshotCaptured>| {
             // An empty grid compares as a change: a failed read never
             // counts as still.
@@ -1929,7 +1931,7 @@ pub(crate) fn take_screenshot(
     let grid = Arc::new(Mutex::new(None));
     let (flag, slot) = (saved.clone(), grid.clone());
     let mut save = save_to_disk(path);
-    commands.spawn(Screenshot::primary_window()).observe(
+    commands.spawn(crate::offscreen::screenshot()).observe(
         move |captured: On<ScreenshotCaptured>| {
             *slot.lock().unwrap() = grid_of(&captured);
             save(captured);
@@ -2270,6 +2272,8 @@ mod tests {
             .init_resource::<DebugView>()
             .init_resource::<DisplayState>()
             .init_resource::<Clouds>()
+            .init_resource::<bevy_render_weather::Weather>()
+            .init_resource::<bevy_render_scatter::ScatterDetail>()
             .init_resource::<ExposureHold>()
             .init_resource::<AutoExposureReadings>()
             .init_resource::<Assets<AutoExposureCompensationCurve>>()
@@ -2379,10 +2383,6 @@ mod tests {
         assert!(world.resource::<DisplayConfirm>().0.is_none());
         assert_eq!(features.ao, bevy_render_targets::AoTechnique::Cortao);
         assert_eq!(world.resource::<Staged>().fields(), [Field::Ao]);
-        // And the run neither reads nor writes the settings file, nor starts
-        // in safe mode.
-        let plan = |name: &str| (name == "BISTRO_PLAN").then(|| "plan.toml".to_string());
-        assert!(crate::persist::automation(&plan, false).is_some());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

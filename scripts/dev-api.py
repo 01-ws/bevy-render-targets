@@ -12,6 +12,12 @@ then, from another shell (Python 3 standard library only):
     python3 scripts/dev-api.py settle
     python3 scripts/dev-api.py screenshot out.png
     python3 scripts/dev-api.py measure 300
+    python3 scripts/dev-api.py scenes
+    python3 scripts/dev-api.py scene proving-ground
+    python3 scripts/dev-api.py camera Carts
+    python3 scripts/dev-api.py camera --position 10,2,5 --look-at 0,1,0 --fov 50
+    python3 scripts/dev-api.py sun 30 45
+    python3 scripts/dev-api.py shot out/carts.png --camera Carts --clean
     python3 scripts/dev-api.py sweep --upscalers off,fsr31 --ao cortao,hbao --cameras 0,2 --out runs/a
     python3 scripts/dev-api.py quit
 
@@ -199,6 +205,77 @@ def sweep(client, args):
     print(json.dumps({"lines": lines_path, "captures": len(combinations)}))
 
 
+def add_pose(command):
+    """The arguments a view's pose is given with."""
+    command.add_argument("--position", help="x,y,z")
+    command.add_argument("--look-at", help="x,y,z")
+    command.add_argument("--yaw", type=float, help="degrees; 0 looks along -Z, 90 along +X")
+    command.add_argument("--pitch", type=float, help="degrees up from the horizon")
+    command.add_argument("--fov", type=float, help="vertical field of view, degrees")
+
+
+def joined(argv):
+    """`--position -2,2,14` as `--position=-2,2,14`: a coordinate that starts
+    with a minus is not a flag, which is what argparse takes it for."""
+    out = []
+    for word in argv:
+        if out and out[-1] in ("--position", "--look-at") and word[:1] == "-" and word[1:2] != "-":
+            out[-1] = f"{out[-1]}={word}"
+        else:
+            out.append(word)
+    return out
+
+
+def vec3(text, name):
+    parts = [part for part in text.replace(" ", "").split(",") if part]
+    if len(parts) != 3:
+        raise SystemExit(f"{name}: three numbers, x,y,z")
+    return [float(part) for part in parts]
+
+
+def pose(args):
+    """`bistro.camera`'s params from the command line; None reads the pose."""
+    params = {}
+    if args.preset is not None:
+        params["camera"] = int(args.preset) if args.preset.isdigit() else args.preset
+    if args.position:
+        params["position"] = vec3(args.position, "--position")
+    if args.look_at:
+        params["look_at"] = vec3(args.look_at, "--look-at")
+    if args.yaw is not None:
+        params["yaw_deg"] = args.yaw
+    if args.pitch is not None:
+        params["pitch_deg"] = args.pitch
+    if args.fov is not None:
+        params["fov_degrees"] = args.fov
+    return params or None
+
+
+def shot(client, args):
+    """Scene, view, settle, screenshot: what looking at a place takes."""
+    answer = {}
+    if args.scene:
+        answer["scene"] = client.call("bistro.scene", {"scene": args.scene})
+    where = pose(args)
+    if where:
+        answer["camera"] = client.call("bistro.camera", where)
+    before = None
+    if args.clean:
+        before = client.call("bistro.state")["settings"]
+        client.call("bistro.set", {"menu_bar": "off", "performance_overlay": "off"})
+    try:
+        settled = client.call("bistro.settle")
+        answer["converged"] = settled.get("converged")
+        answer["screenshot"] = client.call("bistro.screenshot", {"path": os.path.abspath(args.path)})
+    finally:
+        if before is not None:
+            client.call(
+                "bistro.set",
+                {key: before[key] for key in ("menu_bar", "performance_overlay") if key in before},
+            )
+    show(answer)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Drive a running Bistro demo through its dev API (docs/dev-api.md)."
@@ -216,8 +293,33 @@ def main():
     command.add_argument("pairs", nargs="*", metavar="key=value")
     command = commands.add_parser("screenshot", help="save a PNG")
     command.add_argument("path")
+    command.add_argument("--clip", type=float, metavar="SECONDS",
+                         help="of a scene that moves: put its animation here first, so two runs show the same moment")
+    command.add_argument("--frames", type=int, help="with --clip: frames to let go by before the picture (default 60)")
+    command.add_argument("--step-ms", type=float, help="with --clip: how long each of those frames is (default 16.667)")
     command = commands.add_parser("measure", help="measure frames")
     command.add_argument("frames", type=int, nargs="?", default=240)
+    command = commands.add_parser("scene", help="switch scene (bistro, classroom, proving-ground, sponza, jungle-ruins) and wait until it is ready")
+    command.add_argument("name")
+    command.add_argument("--no-wait", action="store_true", help="answer once the change is made, not when it is ready")
+    commands.add_parser("scenes", help="the scenes and their static cameras")
+    command = commands.add_parser("layer", help="the shown scene's layers; or switch one: its id and on|off")
+    command.add_argument("id", nargs="?")
+    command.add_argument("state", nargs="?", choices=["on", "off"])
+    command = commands.add_parser("effects", help="the scene's camera effects; or set them: JSON in the form of a manifest's [effects]")
+    command.add_argument("json", nargs="?", help="e.g. {\"focus\": {\"distance\": 4}, \"vignette\": 0.3}; {\"vignette\": 0} for none")
+    command = commands.add_parser("camera", help="the view's pose; or put it on a static camera (index or name) or at a position")
+    command.add_argument("preset", nargs="?", help="a static camera of the shown scene: its index or its name")
+    add_pose(command)
+    command = commands.add_parser("sun", help="where the sun is; or place it: azimuth and elevation in degrees")
+    command.add_argument("azimuth", type=float, nargs="?")
+    command.add_argument("elevation", type=float, nargs="?")
+    command = commands.add_parser("shot", help="place the view, settle and save a PNG, in one go")
+    command.add_argument("path")
+    command.add_argument("--scene", help="switch to this scene first")
+    command.add_argument("--camera", dest="preset", help="a static camera: its index or its name")
+    add_pose(command)
+    command.add_argument("--clean", action="store_true", help="without the menu bar and the performance overlay (both come back)")
     commands.add_parser("quit", help="quit the demo")
     command = commands.add_parser("sweep", help="set, settle, screenshot and measure every combination")
     command.add_argument("--cameras", help="e.g. 0,2,5")
@@ -228,7 +330,7 @@ def main():
     command.add_argument("--settle", nargs="*", metavar="key=value", help="each settle's params")
     command.add_argument("--frames", type=int, default=240, help="frames measured each (default 240)")
     command.add_argument("--out", required=True, help="folder for sweep.jsonl and the screenshots")
-    args = parser.parse_args()
+    args = parser.parse_args(joined(sys.argv[1:]))
 
     client = Client(args.port, args.timeout, args.connect_wait)
     try:
@@ -239,9 +341,38 @@ def main():
         elif args.command == "settle":
             show(client.call("bistro.settle", pairs(args.pairs) or None))
         elif args.command == "screenshot":
-            show(client.call("bistro.screenshot", {"path": os.path.abspath(args.path)}))
+            params = {"path": os.path.abspath(args.path)}
+            if args.clip is not None:
+                params["clip_seconds"] = args.clip
+            if args.frames is not None:
+                params["frames"] = args.frames
+            if args.step_ms is not None:
+                params["step_ms"] = args.step_ms
+            show(client.call("bistro.screenshot", params))
         elif args.command == "measure":
             show(client.call("bistro.measure", {"frames": args.frames}))
+        elif args.command == "scene":
+            show(client.call("bistro.scene", {"scene": args.name, "wait": not args.no_wait}))
+        elif args.command == "scenes":
+            show(client.call("bistro.scenes"))
+        elif args.command == "layer":
+            if (args.id is None) != (args.state is None):
+                parser.error("layer: an id and on|off, or neither to list them")
+            params = None if args.id is None else {"layer": args.id, "on": args.state == "on"}
+            show(client.call("bistro.layer", params))
+        elif args.command == "effects":
+            show(client.call("bistro.effects", None if args.json is None else json.loads(args.json)))
+        elif args.command == "camera":
+            show(client.call("bistro.camera", pose(args)))
+        elif args.command == "sun":
+            if (args.azimuth is None) != (args.elevation is None):
+                parser.error("sun: both the azimuth and the elevation, or neither")
+            params = None
+            if args.azimuth is not None:
+                params = {"azimuth_deg": args.azimuth, "elevation_deg": args.elevation}
+            show(client.call("bistro.sun", params))
+        elif args.command == "shot":
+            shot(client, args)
         elif args.command == "quit":
             show(client.call("bistro.quit"))
         elif args.command == "sweep":

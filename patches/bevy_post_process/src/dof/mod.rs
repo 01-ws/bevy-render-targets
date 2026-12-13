@@ -16,7 +16,7 @@
 
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
-use bevy_camera::{Camera3d, PhysicalCameraParameters, Projection};
+use bevy_camera::{Camera3d, MainPassResolutionOverride, PhysicalCameraParameters, Projection};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     component::Component,
@@ -27,7 +27,7 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs as _,
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_math::ops;
+use bevy_math::{ops, Vec2};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_render::{
     camera::ExtractedCamera,
@@ -164,10 +164,11 @@ pub struct DepthOfFieldUniform {
 
     /// Padding.
     pad_a: u32,
-    /// Padding.
-    pad_b: u32,
-    /// Padding.
-    pad_c: u32,
+
+    /// bevy-render-targets patch (CHALLENGES P19): how large the picture the
+    /// world was drawn as is, as a share of the picture this pass blurs. See
+    /// `scale_depth_of_field_to_main_pass`.
+    depth_share: Vec2,
 }
 
 /// A key that uniquely identifies depth of field pipelines.
@@ -210,6 +211,11 @@ impl Plugin for DepthOfFieldPlugin {
             .init_resource::<DepthOfFieldGlobalBindGroup>()
             .add_systems(RenderStartup, init_dof_global_bind_group_layout)
             .add_systems(ExtractSchedule, extract_depth_of_field_settings)
+            // bevy-render-targets patch (CHALLENGES P19).
+            .add_systems(
+                Render,
+                scale_depth_of_field_to_main_pass.in_set(RenderSystems::PrepareViews),
+            )
             .add_systems(
                 Render,
                 (
@@ -661,6 +667,32 @@ impl SyncComponent<RenderApp> for DepthOfField {
     );
 }
 
+/// bevy-render-targets patch (CHALLENGES P19). A view with a
+/// [`MainPassResolutionOverride`] draws the world, and so its depth, into the
+/// top-left corner of its textures; whatever set the override (an upscaler)
+/// then fills the view's whole picture from that corner. Depth of field runs
+/// on the whole picture and read the depth at its own pixel: under an upscaler
+/// at half the size, the depth of a point twice as far from the corner. What
+/// was out of focus was sharp, and a part of the picture that had nothing to
+/// do with it was blurred.
+fn scale_depth_of_field_to_main_pass(
+    mut views: Query<(
+        &mut DepthOfFieldUniform,
+        &ExtractedCamera,
+        Option<&MainPassResolutionOverride>,
+    )>,
+) {
+    for (mut uniform, camera, resolution) in &mut views {
+        let whole = camera.physical_viewport_size.or(camera.physical_target_size);
+        uniform.depth_share = match (resolution, whole) {
+            (Some(resolution), Some(whole)) if whole.x > 0 && whole.y > 0 => {
+                resolution.0.as_vec2() / whole.as_vec2()
+            }
+            _ => Vec2::ONE,
+        };
+    }
+}
+
 /// Extracts all [`DepthOfField`] components into the render world.
 fn extract_depth_of_field_settings(
     mut commands: Commands,
@@ -699,8 +731,7 @@ fn extract_depth_of_field_settings(
                 max_circle_of_confusion_diameter: depth_of_field.max_circle_of_confusion_diameter,
                 max_depth: depth_of_field.max_depth,
                 pad_a: 0,
-                pad_b: 0,
-                pad_c: 0,
+                depth_share: Vec2::ONE,
             },
         ));
     }

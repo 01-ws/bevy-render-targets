@@ -1,13 +1,13 @@
 # bevy_upscalers
 
 > FSR 4 and XeSS load their runtime DLLs from `BEVY_RENDER_TARGETS_FSR4_DLL` /
-> `BEVY_RENDER_TARGETS_XESS_DLL` or from next to the executable. The DLLs are not shipped here: with
+> `BEVY_RENDER_TARGETS_XESS_DLL` or from next to the executable. The DLLs are not shipped here. With
 > `auto-install` (and `fsr4` / `xess`) the build downloads the pinned ones on Windows x64, checks their
-> SHA-256 and caches them in `target/**/vendor-runtimes/`, where a game still in the target directory
-> finds them. A runtime found nowhere is reported as missing (`UpscalerStatus::runtime_missing`), not
+> SHA-256 and caches them in `target/**/vendor-runtimes/`. A game still in the target directory
+> finds them there. A runtime found nowhere is reported as missing (`UpscalerStatus::runtime_missing`), not
 > as something the GPU cannot do.
 
-More frames for [Bevy](https://bevy.org): **frame generation** and **temporal upscaling** with
+**Frame generation** and **temporal upscaling** for [Bevy](https://bevy.org), with
 AMD FSR 1, FSR 3.1 and FSR 4, NVIDIA [DLSS](https://developer.nvidia.com/rtx/dlss), Intel XeSS and
 Apple MetalFX, on Vulkan, DirectX 12 and Metal.
 
@@ -98,10 +98,10 @@ again leaves those, which changes nothing about the picture; `remove_with_requir
 them along, and with them the prepasses a `FrameGeneration` on the same camera needs.
 
 The world is drawn into a corner of the camera's textures, at the resolution rendered. Bevy says so with
-`MainPassResolutionOverride`, and its own DLSS leaves it at that, but most of Bevy does not read it:
+`MainPassResolutionOverride`, and its own DLSS leaves it at that. Most of Bevy does not read it:
 lights, ambient occlusion and what is transmissive went by the full size and were drawn in the wrong
 places. Until the picture is upscaled, this crate has the camera be the size it is drawn at, and in
-shaders `View::viewport` is that size too; it is whole again from `FrameGenSystems::Upscale` on. A
+shaders `View::viewport` is that size too. It is whole again from `FrameGenSystems::Upscale` on. A
 custom render pass before it sets its viewport from the camera (`Viewport::from_viewport_and_override`,
 as Bevy's passes do). Something that is to be a pixel of the finished picture wide is
 `exp2(view.mip_bias + 1.0)` pixels of the drawn one wide, where the bias is −1 or less.
@@ -213,8 +213,8 @@ a game that does has to enable `dlss` in a `[target.'cfg(...)'.dependencies]` se
   was rendered, not at the picture's: Bevy's `MotionBlur` and `DepthOfField` look at the wrong pixels on
   an upscaled camera (unless it is `NativeAa`), as they do with Bevy's own DLSS.
 - On an upscaled camera, Bevy's `ContactShadows` and screen-space reflections look into the wrong part
-  of the depth (take them off), transmissive materials test the wrong pixel of the depth for what is in
-  front of them, and a `FogVolume` seen from outside is drawn over the whole picture rather than the
+  of the depth (take them off). Transmissive materials test the wrong pixel of the depth for what is in
+  front of them. A `FogVolume` seen from outside is drawn over the whole picture rather than the
   drawn corner. Gizmo and wireframe lines are as wide in drawn pixels as they are asked to be in
   pixels, so wider on the screen. Light clusters are a frame late when the resolution drawn at changes.
 - SDR output. Window screenshots (`Screenshot::window`) do not work while frames are generated, render

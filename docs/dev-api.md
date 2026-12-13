@@ -1,9 +1,9 @@
 # Dev API: drive one running demo
 
-The dev API is a live control surface for the Bistro demo: start it **once**,
+The dev API is a live control surface for the demo. Start the demo **once**,
 then set settings, read what runs, wait for the picture to settle, take
 screenshots and measure frames from outside, without relaunching it for each
-test. It is for developers and automated agents; players never see it.
+test. It is for developers and scripts; players never see it.
 
 It is the [Bevy Remote Protocol](https://docs.rs/bevy_remote/0.20.1)
 (`bevy_remote`: JSON-RPC 2.0 over HTTP) with a few methods of the demo's own,
@@ -51,21 +51,53 @@ turns on Bevy's `serialize` feature in every Bevy crate, which rebuilds most
 of Bevy. The shipping build has neither. Build the dev API into its own
 target folder if you switch between the two often.
 
-**What else changes while it is on.** Like a capture plan, a run with the
-dev API neither reads nor writes the settings file and never starts in safe
-mode (`persist.rs`): it starts from the defaults and the `BISTRO_*`
-variables, and what you set is not saved for the player. Bevy's
+**What else changes while it is on.** Like every run, one with the dev API
+starts from the defaults and the `BISTRO_*` variables, and nothing you set
+is kept. Bevy's
 `SystemInformationDiagnosticsPlugin` runs, for the process's memory in
 `bistro.state`.
+
+## Without a window
+
+`BISTRO_HEADLESS=1` runs the demo offscreen: no operating-system window and
+no swap chain. The view is drawn into an image of the size the window would
+have had (`--width`, `--height`), the menus and the main menu are drawn
+over it as ever, and `bistro.screenshot` reads that image. Nothing else
+differs, and the dev API is the way to drive it:
+
+```sh
+BISTRO_HEADLESS=1 BISTRO_DEV_API=1 cargo run -p bistro_demo --features dev-api
+```
+
+Use it wherever the display cannot be counted on: a build server, a test
+machine, a desktop reached over a remote session. A window's frames go
+through the display's compositor. With the session disconnected or the
+screen asleep the demo runs at one frame a second, vsync or not, and every
+measurement taken that way is of the wait.
+
+Frames are not paced by a display offscreen, so `bistro.measure` gives the
+renderer's own frame rate, as with vsync off. `BISTRO_HEADLESS=<fps>` (2 or
+more) holds the demo to that rate instead.
+
+The CPU is kept at most four frames ahead of the GPU, much as a swap chain
+keeps a window: each frame ends by waiting for the one four before it to be
+drawn.
+Without that wait, wherever the GPU is the slower side, frames pile up behind
+it. The frame rate measured is then that of the pile, during the heavy stretch
+and for the rest of the run (CHALLENGES.md, W25). Measurements taken offscreen
+before that wait existed (commit `572be80` and earlier) are wrong wherever the
+GPU was the limit. `BISTRO_FRAMES_IN_FLIGHT=n` sets another depth than four,
+and `0` takes the wait away: for finding what the wait costs on a GPU, not
+for measuring with.
 
 ## How requests are carried out
 
 Bevy's BRP methods answer within the frame they are asked. A settle, a
-screenshot or a measurement takes many frames, so the demo takes the
+screenshot or a measurement takes many frames. So the demo takes the
 `bistro.*` requests out of BRP's mailbox before Bevy's dispatcher reads it,
-queues them, and answers each when it is done: **one at a time, in the order
-they came**, in the main world between frames, while the demo renders as
-usual. Send the next request after the answer to the last one (the script
+queues them, and answers each when it is done. It answers **one at a time, in
+the order they came**, in the main world between frames, while the demo
+renders as usual. Send the next request after the answer to the last one (the script
 does). Bevy's own methods (`world.query`, `world.get_resources`,
 `rpc.discover`, ...) work as Bevy documents them; `rpc.discover` does not list
 the `bistro.*` methods.
@@ -115,7 +147,11 @@ change needs no confirmation. Params: the settings to change, by key.
   | `contact_shadows` | `off`, `sun`, `sun_and_lamps` | Contact shadows |
   | `lamps` | `on`, `off` | Lamps |
   | `lamp_range` | `full`, `half` | Lamp light range |
+  | `lamp_shadows` | `on`, `off` | Lamp shadows |
+  | `depth_of_field`, `motion_blur`, `haze`, `vignette`, `warm_grade` | `on`, `off` | Depth of field, Motion blur, Haze, Vignette, Warm grade |
   | `clouds`, `cloud_shade` | `on`, `off` | Clouds, Cloud shade |
+  | `weather` | `clear`, `overcast`, `drizzle`, `rain`, `storm`, `fog` | Weather ([`weather.md`](weather.md)). Made at once, the ground as wet as that weather leaves it. In rain the picture never holds still: `bistro.settle` runs out its time, and so does anything that settles first (`shot --clean`); with rain, water or a geometry cache playing, take `screenshot`s. `state`'s `lighting.weather` has the weather in numbers (rain, wetness, the flash of lightning this frame, the cover light's strength, how sheltered the camera is). |
+  | `scatter` | `low`, `medium`, `high`, `ultra` | Scatter detail ([`scatter.md`](scatter.md)): how much of a scene's scatter is drawn. It starts at `medium`, `low` on a GPU that shares its memory with the system (`BISTRO_SCATTER` overrides). `state` and `measure` carry `scatter`: `detail`, `scale` (under 1 where the rule was scaled down to fit the detail's most triangles or entities), `copies` in the tables, `drawn`, `entities`, `triangles`, `left_out`, `waiting`. Compare two measurements of a scene with scatter only at the same `detail`. |
   | `cloud_quality` | `high`, `low` | Cloud quality |
   | `translucency` | `on`, `off` | Translucency |
   | `street_reflections` | `on`, `off` | Street reflections |
@@ -127,18 +163,22 @@ change needs no confirmation. Params: the settings to change, by key.
 
   `on`/`off` rows also take `true`/`false`.
 - `reflection_resolution`: the Reflection resolution slider, 25 to 100 (%).
+- `main_menu`: the main menu, `on` or `off`; `main_menu_demo`, a pack's
+  id: the demo it has chosen; `main_menu_view`, its screen (`demos`, `all`,
+  `system`); and `main_menu_details`, `on` or `off`: the panel of what the
+  chosen demo shows ([`packs.md`](packs.md)).
 - `menu_bar`: `on`/`off`, the menu bar (`H`). Off for screenshots without it.
 
 The settings go through the paths the menus and plans use. The heavy ones
 (upscaler, quality, frame generation, AO and its resolution, lighting,
 denoiser, ReSTIR, reflection resolution, window) are priced **as one set** by
 the GPU memory gate, as the menu's Apply prices them
-([`gpu-memory.md`](gpu-memory.md)): a set that does not fit is not made at all,
+([`gpu-memory.md`](gpu-memory.md)). A set that does not fit is not made at all,
 and the answer says why (`applied: false`, `refused`). A set that fits is
 written in Apply's order (what switches off first). Then the light ones, at
 once. A setting this machine cannot run (an upscaler not built in, Solari on a
 GPU without ray tracing) is set all the same, as a plan sets it, and listed in
-`unavailable`; `state` says what runs instead.
+`unavailable`. `state` says what runs instead.
 
 The answer comes three frames later, with the state then:
 
@@ -174,15 +214,20 @@ not (`upscaler_unavailable`, `upscaler_failed`, `lighting_unavailable`,
 `solari_denoiser_unavailable`, `ao_unavailable`), `gpu_memory_mib` (the gate's
 budget: `used`, `budget`, `available`, `source`) and `gpu_memory_refused`,
 and the frame-time statistics (`frames`, `mean_ms`, `fps`, `p50_ms`, `p95_ms`,
-`p99_ms`, `fps_1pct_low`, `max_ms`). Besides:
+`p99_ms`, `fps_1pct_low`, `max_ms`, and the stalls: `stall_frames`, how many
+frames took more than three times the median, and `stall_ms`, the time they
+took beyond it). Besides:
 
 | Field | |
 | --- | --- |
 | `settings` | Every `bistro.set` key and what it is set to |
-| `camera`, `camera_name` | The static camera last gone to |
+| `camera`, `camera_name` | The static camera last gone to. The view may have left it since: see `view` |
+| `view` | Where the view is and through what lens: `position`, `yaw_deg`, `pitch_deg`, `fov_degrees`, `mode` (`static`, `walk`, `fly`). Every scene starts in `fly`, at its first camera's place but with the scene's field of view and not that camera's own (Jungle Ruins: 50 degrees, where "The ruins" is 37). What a scene draws follows the lens, so go to a camera by name before a measurement that is to be compared with another |
 | `quality_held` | The quality the gate holds the camera at, when the one asked for does not fit |
 | `window` | `fullscreen` or `windowed` |
 | `exposure_ev100` | The camera's exposure |
+| `upscaler_exposure` | With an upscaler on: what it is told the picture's colour is multiplied by before it is shown, which is what auto exposure adds (2 to the power of its stops; 1 with auto exposure off). XeSS takes it ([`xess.md`](xess.md), "Exposure") |
+| `lighting` | What lights the picture: `sun` (`illuminance_lux`, `color`, `shadows`), `atmospheres` (how many there are: one), `sky_light_intensity` (what the scene asks of the sky) and `environment_map_intensity` (what the camera has), and `auto_exposure`: `on`, and when it has measured, `measured_log2` (the picture's brightness), `stops` (what it adds to the exposure now) and `target_stops` (where it is heading) |
 | `process_memory_mib` | The process's memory (after the first second) |
 | `pipelines` | Bevy's pipeline cache: `total`, `compiling`, `failed` |
 | `ready`, `not_ready` | The scene is ready to render; else what it waits for |
@@ -194,8 +239,8 @@ Waits until the picture is settled, with a capture plan's settle
 ([`capture-plan.md`](capture-plan.md), "settle"): at least `frames` frames
 (default 60) and `seconds` seconds (1), the street's reflection cubemap
 current, and with `until_stable` (**on by default here**, unlike a plan) the
-picture no longer changing (`stable_threshold`, 0.05 luma levels); none of it
-for longer than `max_seconds` (30). It first waits for the scene to be ready
+picture no longer changing (`stable_threshold`, 0.05 luma levels). None of it
+is waited for longer than `max_seconds` (30). It first waits for the scene to be ready
 to render.
 
 ```json
@@ -216,6 +261,19 @@ Params: `path`, the PNG to write (folders are made; a relative path is relative
 to the demo's working directory; the script makes it absolute). The frame is
 read back from the GPU, as F12 and plans save it.
 
+Of a scene that moves, two pictures are two moments. `clip_seconds` makes
+them one. The scene's animation is put there, then `frames` frames go by
+(default 60), each `step_ms` long (default 16.667) whatever the machine took
+over it. The picture is of the last. Everything that moved in those
+frames moved the same way in every run ([`range.md`](range.md)). For those
+frames the exposure is held at what auto exposure was heading for, so two
+pictures are as bright as each other and as the picture a player has. The
+clock and the exposure go as they did afterwards. The script: `screenshot out.png --clip 3.8`, with
+`--frames` and `--step-ms`. A scene with no animation playing refuses it.
+A geometry cache (Sponza's flood) is put at `clip_seconds` of its own time
+too; its frames are decoded on another thread, so which of them shows at the
+picture is close and not exact. `--frames 300 --step-ms 1` lets it catch up.
+
 ```json
 { "path": "C:\\runs\\a\\dlss.png", "width": 3840, "height": 2160, "bytes": 14123456,
   "luma_mean": 87.214, "blank_frame": false }
@@ -228,7 +286,75 @@ read back from the GPU, as F12 and plans save it.
 
 Params: `frames` (default 240, at most 100000). Measures that many frames
 from the next one and answers with `bistro.state`'s fields over them, and
-`cpu_phases` (where the main and render threads spent the frames).
+`cpu_phases` (where the main and render threads spent the frames). That is
+the mean of each phase, and the longest single frame of `main`, `acquire`, `record`,
+`queue_submit` and `present` (`queue_submit_max_ms` and so on), which says
+which phase a stall was in.
+
+### `bistro.scenes`
+
+No params. The packs ([`packs.md`](packs.md)), each with its `origin`
+(`bundled` or `installed`), its `state` (`ready`; `available` with
+`download_bytes`; `installing` with `stage` and `progress` from 0 to 1;
+`failed` with the `error`), its `fit` on this machine's GPU (`full`,
+`low_end`, `too_small`, `unknown`), whether its `textures` are as published or
+reduced, its static cameras (`index`, `name`, `position`,
+`forward`), and which one is shown.
+
+### `bistro.scene`
+
+Params: `scene` (a pack's id), and `wait` (default true). Changes the scene
+through the path the main menu takes: the old scene is cleared, the new one
+spawned into the shared pipeline, and the loading screen shown until it is
+ready. A pack that is `available` is installed first, in the background, and
+shown when it is in. With `wait` the answer comes then (a download can take
+minutes: give the client a timeout to match), and an install that fails is
+the error. With `wait` the answer has
+`ready`, the `seconds` it took and the new scene's `cameras`; with
+`wait: false` it comes once the change is made. A scene that does not become ready
+is an error with what was still pending.
+
+### `bistro.layer`
+
+Without params, the shown scene's layers ([`packs.md`](packs.md), "Layers"):
+each one's `id`, `name`, whether it is `on`, and whether the menus offer it
+on this GPU (`offered`; where they do not, `not_offered` says why). With
+`layer` (an id) and `on` (true or false) it switches that layer and answers
+the list. Unlike the Scene menu's button it switches on a layer that is not
+offered: that is how such a layer is tested where it is not offered.
+
+A layer is loaded with its scene, and switching it loads nothing, unless its
+manifest says `preload = false`: that one is loaded when it is first
+switched on, the answer comes back before it is in, and `bistro.settle`
+waits for it.
+
+### `bistro.camera`
+
+Without params, the view's pose: `position`, `forward`, `yaw_deg` (0 looks
+along -Z, 90 along +X, as the overlay's YAW), `pitch_deg`, `fov_degrees`,
+`near`, `far`, the camera `mode`, and `camera`/`camera_name` when it stands
+on a static camera.
+
+With params it puts the view somewhere, as a static camera does (the view
+jumps, temporal history is cut, free movement stops), and answers the new
+pose:
+
+| Params | The view |
+| --- | --- |
+| `camera`: an index or a name | On that static camera of the shown scene |
+| `position`: `[x, y, z]`, `look_at`: `[x, y, z]` | There, looking at the point |
+| `position`, `yaw_deg`, `pitch_deg` | There, with that heading |
+| `fov_degrees` (alone or with any of the above) | The vertical field of view, 5 to 150 |
+
+This is how a view is authored and checked without touching the window:
+place it, `bistro.settle`, `bistro.screenshot`, read the picture, adjust.
+
+### `bistro.sun`
+
+Without params, where the sun is: `azimuth_deg` (0 has it over +Z),
+`elevation_deg` (positive above the horizon), `illuminance_lux`, whether the
+`clock` moves it, and `time_hours`. With `azimuth_deg` and `elevation_deg`
+it places the sun as the panel's two sliders do, and stops the clock.
 
 ### `bistro.quit`
 
@@ -247,8 +373,25 @@ python3 scripts/dev-api.py state --frames 300
 python3 scripts/dev-api.py settle until_stable=false frames=30
 python3 scripts/dev-api.py screenshot out.png
 python3 scripts/dev-api.py measure 300
+python3 scripts/dev-api.py scenes
+python3 scripts/dev-api.py scene proving-ground
+python3 scripts/dev-api.py camera Glass
+python3 scripts/dev-api.py camera --position 10,2,5 --look-at 0,1,0 --fov 50
+python3 scripts/dev-api.py sun 30 45
+python3 scripts/dev-api.py shot out/glass.png --scene proving-ground --camera Glass --clean
 python3 scripts/dev-api.py quit
 ```
+
+`shot` is the whole loop in one command: it changes the scene if asked,
+places the view (`--camera`, or `--position` with `--look-at` or
+`--yaw`/`--pitch`), settles, and saves the PNG. `--clean` leaves the menu
+bar and the performance overlay out of the picture and puts them back.
+
+A coordinate may begin with a minus: `--position -2,2,14` and
+`--position=-2,2,14` are the same.
+
+In a scene that moves (the Proving Ground's Range, Sponza while its flood plays) `settle` never
+finds the picture stable: use `settle until_stable=false frames=30`.
 
 Values are sent as JSON: `true`/`false` as booleans, numbers as numbers, the
 rest as text.
@@ -272,7 +415,7 @@ python3 scripts/dev-api.py sweep --cameras 0,2 --ao cortao,hbao,off \
   --set lighting=raster time_hours=13 --frames 300 --out runs/rtx4090-vulkan
 ```
 
-A sweep is a capture plan run from outside: use a plan
+A sweep is a capture plan run from outside. Use a plan
 ([`capture-plan.md`](capture-plan.md)) for a run that must start from a known
-state, with determinism mode, a fixed output size and metered exposure, and
-the dev API to explore, iterate on a fix, or drive the demo from an agent.
+state, with determinism mode, a fixed output size and metered exposure. Use
+the dev API to explore, iterate on a fix, or drive the demo from a script.

@@ -11,6 +11,7 @@ readme = "README.md"
 [dependencies]
 bevy = "0.20.1"
 bevy_cortao = { path = "../bevy_cortao" }
+bevy_render_packs = { path = "../bevy_render_packs", optional = true }
 bevy_upscalers = { path = "../bevy_upscalers", optional = true, default-features = false, features = ["fsr", "ui"] }
 # The GPU memory budget (src/gpu_memory/query.rs) is read through wgpu-hal:
 # wgpu 30 has no safe API for it. The backends named per target below are the
@@ -32,6 +33,10 @@ objc2-metal = "0.3"
 
 [features]
 default = []
+# What a scene pack's manifest says beyond its files, made into the scene
+# (src/dress.rs): lamps, decals, material extras, a camera's effects. Area
+# lights need Bevy's lookup tables for them.
+packs = ["dep:bevy_render_packs", "bevy/area_light_luts"]
 # FSR 3.1 + (optionally) DLSS through our own upscaler crate.
 upscaling = ["dep:bevy_upscalers"]
 # Statically linked DXC, so FSR's subgroup shaders compile on DX12 (FXC
@@ -56,6 +61,8 @@ full = ["dlss", "dxc", "fsr4", "xess", "solari"]
 [dev-dependencies]
 # Shader syntax/type validation without creating a GPU device.
 naga = { version = "30", features = ["wgsl-in"] }
+# The GPU tests' check for a GPU to run on (tests/ao.rs).
+pollster = "0.4"
 
 [[example]]
 name = "renderer_lab"

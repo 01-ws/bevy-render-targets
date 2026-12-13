@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
-use bevy_camera::{Camera, Camera3d};
+use bevy_camera::{Camera, Camera3d, MainPassResolutionOverride};
 use bevy_core_pipeline::{
     prepass::{MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
@@ -22,6 +22,7 @@ use bevy_ecs::{
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
+    camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
     extract_component::{
         ComponentUniforms, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
@@ -128,8 +129,7 @@ impl ExtractComponent<RenderApp> for MotionBlur {
         Some(MotionBlurUniform {
             shutter_angle: item.shutter_angle,
             samples: item.samples,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-            _webgl2_padding: Default::default(),
+            prepass_share: bevy_math::Vec2::ONE,
         })
     }
 }
@@ -139,9 +139,36 @@ impl ExtractComponent<RenderApp> for MotionBlur {
 pub struct MotionBlurUniform {
     shutter_angle: f32,
     samples: u32,
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-    // WebGL2 structs must be 16 byte aligned.
-    _webgl2_padding: bevy_math::Vec2,
+    /// bevy-render-targets patch (CHALLENGES P20): how large the picture the
+    /// world was drawn as is, as a share of the picture this pass blurs. See
+    /// `scale_motion_blur_to_main_pass`. It is also what makes the struct
+    /// sixteen bytes, which WebGL2 wants and upstream padded for.
+    prepass_share: bevy_math::Vec2,
+}
+
+/// bevy-render-targets patch (CHALLENGES P20). A view with a
+/// [`MainPassResolutionOverride`] draws the world, and so its motion vectors
+/// and depth, into the top-left corner of its textures; whatever set the
+/// override (an upscaler) then fills the view's whole picture from that
+/// corner. Motion blur runs on the whole picture and read both across the
+/// whole texture: under an upscaler nothing that moved was blurred, and what
+/// stood still where the corner's motion happened to be was.
+fn scale_motion_blur_to_main_pass(
+    mut views: Query<(
+        &mut MotionBlurUniform,
+        &ExtractedCamera,
+        Option<&MainPassResolutionOverride>,
+    )>,
+) {
+    for (mut uniform, camera, resolution) in &mut views {
+        let whole = camera.physical_viewport_size.or(camera.physical_target_size);
+        uniform.prepass_share = match (resolution, whole) {
+            (Some(resolution), Some(whole)) if whole.x > 0 && whole.y > 0 => {
+                resolution.0.as_vec2() / whole.as_vec2()
+            }
+            _ => bevy_math::Vec2::ONE,
+        };
+    }
 }
 
 /// Adds support for per-object motion blur to the app. See [`MotionBlur`] for details.
@@ -167,6 +194,8 @@ impl Plugin for MotionBlurPlugin {
                 Render,
                 (
                     pipeline::prepare_motion_blur_pipelines.in_set(RenderSystems::Prepare),
+                    // bevy-render-targets patch (CHALLENGES P20).
+                    scale_motion_blur_to_main_pass.in_set(RenderSystems::PrepareViews),
                     prepare_view_depth_texture_usages_for_motion_blur
                         .in_set(RenderSystems::PrepareViews)
                         .after(prepare_view_targets)

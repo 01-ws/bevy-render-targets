@@ -116,7 +116,9 @@ impl Default for DebugView {
     fn default() -> Self {
         Self {
             stats: true,
-            place: true,
+            // The camera's place and the sun's angles are for whoever sets
+            // a scene up: off until asked for (Debug menu).
+            place: false,
             bloom: std::env::var_os("BISTRO_NO_BLOOM").is_none(),
             transmission: true,
             street_reflections: true,

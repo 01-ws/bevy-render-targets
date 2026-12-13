@@ -62,7 +62,7 @@ pub const SOLARI: Cost = Cost::new(256 + 384, 0, 200);
 /// (illumination ping-pong, history, moments).
 pub const SVGF: Cost = Cost::new(0, 0, 6 * 8);
 
-/// DLSS Ray Reconstruction. Measured on the RTX 3050 Ti at 1920x1200 (oom-2):
+/// DLSS Ray Reconstruction. Measured on the RTX 3050 Ti at 1920x1200:
 /// NGX's working memory about 160 MiB, plus its guide textures at the render
 /// size (20 B: two `Rgba8Unorm` albedos, `Rgba16Float` normal and roughness,
 /// `R32Float` roughness). NGX's own memory grows with the output: 96 B per
@@ -84,7 +84,7 @@ const UPSCALER_INPUTS: u64 = 12;
 /// at 4K"): 64 MiB plus 40 B per output pixel, 380 MiB at 4K.
 pub const DLSS: Cost = Cost::new(64, 40, UPSCALER_INPUTS);
 
-/// Intel XeSS. Measured on the RTX 3050 Ti at 1920x1200 (oom-2 triage):
+/// Intel XeSS. Measured on the RTX 3050 Ti at 1920x1200:
 /// context creation failed (`XESS_RESULT_ERROR_UNKNOWN`, -1000) with 213 MiB
 /// free and succeeded with 601 MiB free, so it needs between the two. 96 MiB
 /// plus 120 B per output pixel is 360 MiB there, above the middle of that

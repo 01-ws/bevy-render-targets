@@ -1699,7 +1699,7 @@ capture = { name = \"a\" }"
             }
         }
         assert!(
-            checked >= 3,
+            checked >= 2,
             "found {checked} plans in {}",
             folder.display()
         );

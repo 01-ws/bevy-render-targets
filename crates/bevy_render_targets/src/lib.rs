@@ -13,6 +13,9 @@
 mod ao;
 mod cacao;
 mod denoiser;
+#[cfg(feature = "packs")]
+pub mod dress;
+mod effects;
 pub mod gpu_memory;
 mod hbao;
 mod policy;
@@ -43,6 +46,7 @@ pub use ao::*;
 pub use bevy_upscalers;
 pub use cacao::{Cacao, CacaoQuality};
 pub use denoiser::{active_solari_denoiser, SolariDenoiser, SolariDenoiserReasons};
+pub use effects::{Air, CameraEffects, Focus, Grade, Shutter};
 pub use gpu_memory::{
     gate::PriceRefusal, GpuLocalMemory, GpuMemoryBudget, GpuMemoryGate, GpuMemoryGateSettings,
     Refusal as GpuMemoryRefusal,
@@ -644,6 +648,9 @@ impl Plugin for RenderExtrasPlugin {
         if !app.is_plugin_added::<ScreenSpaceAmbientOcclusionPlugin>() {
             app.add_plugins(ScreenSpaceAmbientOcclusionPlugin);
         }
+        app.add_plugins(effects::CameraEffectsPlugin);
+        #[cfg(feature = "packs")]
+        app.add_plugins(dress::DressPlugin);
 
         embedded_asset!(app, "shaders/ao_unpack_r16.wgsl");
         embedded_asset!(app, "shaders/ao_unpack_r32.wgsl");

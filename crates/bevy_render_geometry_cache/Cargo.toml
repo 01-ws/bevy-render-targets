@@ -1,0 +1,16 @@
+[package]
+name = "bevy_render_geometry_cache"
+version = "0.1.0"
+edition = "2024"
+description = "Geometry caches for Bevy: plays a mesh that is a different mesh every frame (a fluid simulation's surface, baked destruction) from a compact streamed file."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "alembic", "simulation", "animation", "rendering"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"
+# The frames are zlib streams. In the workspace's lockfile already.
+flate2 = "1"

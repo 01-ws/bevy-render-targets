@@ -1,0 +1,14 @@
+[package]
+name = "bevy_render_scatter"
+version = "0.1.0"
+edition = "2024"
+description = "Scatter for Bevy: a scene's whole placement of a few meshes many times (a forest, grass, moss), drawn by one rule that picks each copy's level of detail from its size on screen as the game runs."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "instancing", "foliage", "scatter", "rendering"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"

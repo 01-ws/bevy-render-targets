@@ -43,6 +43,22 @@ pub fn app(plugin: impl Plugin, before_defaults: bool) -> App {
 ///
 /// One at a time: there are Vulkan drivers that do not survive instances being created at once.
 pub fn app_on(render: RenderPlugin, plugin: impl Plugin, before_defaults: bool) -> App {
+    if before_defaults {
+        app_with(render, plugin, Nothing)
+    } else {
+        app_with(render, Nothing, plugin)
+    }
+}
+
+/// A plugin that adds nothing, where [`app_with`] wants one.
+pub struct Nothing;
+
+impl Plugin for Nothing {
+    fn build(&self, _: &mut App) {}
+}
+
+/// The same with one plugin before Bevy's and one after.
+pub fn app_with(render: RenderPlugin, before: impl Plugin, after: impl Plugin) -> App {
     let defaults = DefaultPlugins
         .build()
         .disable::<WinitPlugin>()
@@ -58,11 +74,9 @@ pub fn app_on(render: RenderPlugin, plugin: impl Plugin, before_defaults: bool) 
     let mut app = App::new();
     app.insert_non_send(One(one));
     let defaults = defaults.add(ScheduleRunnerPlugin::run_once());
-    if before_defaults {
-        app.add_plugins(plugin).add_plugins(defaults);
-    } else {
-        app.add_plugins(defaults).add_plugins(plugin);
-    }
+    app.add_plugins(before)
+        .add_plugins(defaults)
+        .add_plugins(after);
     app.init_resource::<Picture>().add_systems(Startup, setup);
     let compiling = Compiling::default();
     app.insert_resource(compiling.clone());
@@ -220,3 +234,9 @@ fn keep_com_alive() {
 
 #[cfg(not(windows))]
 fn keep_com_alive() {}
+
+/// Peak signal-to-noise ratio of two pictures with values from 0 to 1, in dB.
+pub fn psnr_of(a: &[f32], b: &[f32]) -> f32 {
+    let sum: f64 = a.iter().zip(b).map(|(a, b)| f64::from(a - b).powi(2)).sum();
+    (-10.0 * (sum / a.len() as f64).max(1e-12).log10()) as f32
+}

@@ -67,7 +67,7 @@ pub use ray_reconstruction::{RayReconstruction, RayReconstructionGuides};
 pub use render_creation::render_creation;
 pub use settings::{DlssSettings, FrameGenSettings};
 pub use technique::{ActiveTechnique, FrameGenSupport, Technique, UpscalerStatus};
-pub use upscaling::{Upscaling, UpscalingQuality, last_upscaler_error};
+pub use upscaling::{Upscaling, UpscalingExposure, UpscalingQuality, last_upscaler_error};
 /// The version this crate speaks: features, errors and [`fsr`] are in its terms.
 pub use wgpu;
 
@@ -96,7 +96,8 @@ pub mod prelude {
     pub use crate::{
         ActiveTechnique, DlssSettings, FrameGenPlugin, FrameGenSettings, FrameGenSupport,
         FrameGeneration, FrameGenerationDebug, FrameGenerationStats, RayReconstruction,
-        RayReconstructionGuides, Technique, UpscalerStatus, Upscaling, UpscalingQuality,
+        RayReconstructionGuides, Technique, UpscalerStatus, Upscaling, UpscalingExposure,
+        UpscalingQuality,
     };
 }
 
@@ -601,9 +602,19 @@ fn extract(
         Option<&mut Upscaling>,
         Option<&mut FrameGeneration>,
         Has<RayReconstruction>,
+        Option<&UpscalingExposure>,
     )>();
-    for (entity, camera, is_3d, projection, target, upscaling, generation, ray_reconstruction) in
-        cameras.iter_mut(&mut main_world)
+    for (
+        entity,
+        camera,
+        is_3d,
+        projection,
+        target,
+        upscaling,
+        generation,
+        ray_reconstruction,
+        exposure,
+    ) in cameras.iter_mut(&mut main_world)
     {
         let frame = projection
             .filter(|_| is_3d && camera.is_active)
@@ -615,6 +626,10 @@ fn extract(
                 sharpness: upscaling.sharpness,
                 reset: upscaling.reset,
                 ray_reconstruction,
+                // Something a picture can be multiplied by, or nothing.
+                exposure: exposure
+                    .map(|exposure| exposure.0)
+                    .filter(|scale| scale.is_finite() && *scale > 0.0),
             };
             // Ray reconstruction is DLSS's or MetalFX's, and nothing stands in where it does
             // not run.

@@ -1,8 +1,8 @@
 # Render targets
 
 `bevy-render-targets` is the umbrella for renderer targets and just-in-time
-integrations. The rule is simple: a target is listed as **implemented** only
-when it renders and is selectable in the demo; a target that needs porting or a
+integrations. The rule: a target is listed as **implemented** only
+when it renders and is selectable in the demo. A target that needs porting or a
 vendor runtime is marked **candidate** or **blocked**, not stubbed.
 
 Status as of December 2026, Bevy 0.20.1 / wgpu 30. CACAO is implemented as a

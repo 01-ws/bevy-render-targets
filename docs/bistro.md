@@ -1,22 +1,24 @@
 # Bistro demo scene
 
 The primary scene for the renderer feature work is the **Amazon Lumberyard
-Bistro** exterior, using the qian-o glTF 2.0 + KTX2 conversion.
+Bistro** exterior, using the qian-o glTF 2.0 + KTX2 conversion. It is one of
+the demo's five demos: a pack, put into `packs/bistro/` by hand (see
+"Assets"). Choose Bistro in the main menu, or start the demo with
+`--scene bistro`.
 
 ## One bundle, vendor-neutral by default
 
 `bistro_demo`'s default features are `upscaling` + `dxc` + `fsr4` + `xess` +
-`solari`, so
-an AMD or Intel checkout gets FSR 3.1/4 and XeSS on DX12, and FSR 3.1 on
+`solari`. An AMD or Intel checkout gets FSR 3.1/4 and XeSS on DX12, and FSR 3.1 on
 Vulkan, without downloading the NVIDIA SDK. The vendor DLLs are not in the
-repository: on Windows x64 the default build provisions the pinned FSR 4 and
+repository. On Windows x64 the default build provisions the pinned FSR 4 and
 XeSS runtimes into `target/vendor-runtimes/` (`auto-install`, see
-[`fsr4.md`](fsr4.md) and [`xess.md`](xess.md)), where the demo finds them;
+[`fsr4.md`](fsr4.md) and [`xess.md`](xess.md)), where the demo finds them.
 `vendor/README.md` says how to get them by hand and stage them with
 `scripts/stage_vendor_runtimes.ps1`. A single build contains:
 
 - AO: CORTAO, Bevy VBAO, CACAO, HBAO, Off
-- Upscaler: Off, FSR 3.1, FSR 4 (DX12), XeSS (DX12)
+- Upscaler: Off, FSR 1, FSR 3.1, FSR 4 (DX12), XeSS (DX12, and Vulkan on Windows)
 - Quality: Native AA, Quality, Balanced, Performance, Ultra Performance
 - TAA when no upscaler is active
 
@@ -36,6 +38,8 @@ powershell -ExecutionPolicy Bypass -File scripts/run_bistro.ps1 -NoBuild
 
 The script builds `bistro_demo`, sets `BEVY_ASSET_ROOT` and
 `CARGO_MANIFEST_DIR` to the workspace root, and launches the release binary.
+The demo opens on the main menu; set `$env:BISTRO_SCENE = "bistro"` before
+running the script to open on the Bistro.
 Set `$env:WGPU_BACKEND = "dx12"` before running it to use DX12.
 
 `dxc` enables Bevy's statically-linked DXC, which lets FSR's subgroup shaders
@@ -63,42 +67,44 @@ cargo run -p bistro_demo --release --no-default-features
 | `F` | Toggle frame generation (staged) |
 | `Enter` | Apply the staged changes (the **Apply** button) |
 | `1` / `2` / `3` | Static cameras Bookshop / Courtyard / Le Paris Club |
-| `N` | Swap day and night: the sky moves 12 hours on over 4 seconds (the Level menu's **Go to night / Go to day** button does the same) |
+| `N` | Swap day and night: the sky moves 12 hours on over 4 seconds (the Scene menu's **Go to night / Go to day** button does the same) |
 | `L` | Switch the lighting: Raster <-> Solari (raytraced; only where it can run, see Solari below; staged) |
 | `H` | Hide/show the menu bar |
 | `F1` | Hide/show the performance overlay (the Debug menu's **Performance overlay** row) |
 | `F12` | Save a screenshot (see Benchmark mode for where) |
 | `Alt+Enter` | Toggle borderless fullscreen / windowed (staged; kept once confirmed) |
 | `Alt+F` | Cycle Static -> Walk -> Fly -> Walk; from a static camera the first press enters Walk |
-| `Esc` | Pause menu: Resume, Run benchmark or Quit to desktop. Releases the mouse; Resume returns to the previous camera mode |
+| `Esc` | Esc menu: Resume, Run benchmark, Main menu or Quit to desktop. Releases the mouse; Resume returns to the previous camera mode. Main menu is the only way out of the scene to another demo |
 | Mouse + WASD/QE | Free camera (hold right mouse to grab the cursor) |
 | Menu bar | A heading opens its menu: one row per setting with `<` `>` arrows, and sliders; wheel scrolls |
 
 CLI arguments are deliberately limited to startup/immutable choices:
 `--backend`, `--width`/`--height`, `--no-normals`, `--flat-materials`,
-`--fake-gi`, `--benchmark`, and `--lock <names>` (render targets this run does
-not offer, e.g. `--lock dlss,solari,framegen`; see "Locking targets out" in the
+`--fake-gi`, `--benchmark`, `--scene <pack>`, `--install <pack>`, `--low-end`
+and `--lock <names>`. `--scene` names the demo to open on (`--scene bistro`);
+`--install` and `--low-end` are in [`packs.md`](packs.md). `--lock` names
+render targets this run does
+not offer, e.g. `--lock dlss,solari,framegen` (see "Locking targets out" in the
 README). Everything that can be changed while running is in the menus; it does not need a CLI flag. Run `cargo run -p bistro_demo --release --
 --help` for the short list.
 
-The **menu bar (top centre)** holds every setting, in five menus: General,
-Level, Graphics, Display and Debug. A heading opens its menu under it and
+The **menu bar (top centre)** holds every setting, in five menus: General, Scene, Graphics, Display and Debug. A heading opens its menu under it and
 closes the one that was open; a second press closes it. All menus are closed
 at the start (`BISTRO_MENU=graphics`, or another menu's name, opens one, for
-screenshots). Each setting is one row, as in a game's settings menu: its name
-on the left and its value between two arrows on the right
+screenshots). Each setting is one row, as in a game's settings menu. Its name
+is on the left and its value between two arrows on the right
 (`Anti-aliasing (U)   < FSR 3.1 >`). The arrows, and a click on the value,
 step through the values and go round at the ends.
 
 **Only what this run can use is listed.** The rows read
 `RendererCapabilities`, so a value appears when the GPU, the driver and the
-graphics API have it and the application has not locked it: on the
+graphics API have it and the application has not locked it. On the
 RX 6850M XT under Vulkan the anti-aliasing row goes TAA, FSR 1, FSR 3.1, XeSS
-and has no DLSS or MetalFX; under DX12 FSR 4 joins it; on the RTX 3050 Ti DLSS
+and has no DLSS or MetalFX. Under DX12 FSR 4 joins it. On the RTX 3050 Ti DLSS
 does. A row with nothing to choose is not shown at all (the Lighting row on
 the Iris Xe, frame generation with an upscaler that has none). A value that
 was asked for from outside and cannot run (`BISTRO_UPSCALER=dlss` on an AMD
-GPU) is not shown either: the row shows what runs in its place (`TAA`) and a
+GPU) is not shown either. The row shows what runs in its place (`TAA`), and a
 line under it says in orange what was asked for and why it is not running.
 Nothing else is put in its place.
 
@@ -108,10 +114,10 @@ Values are the technique's name and nothing more (`TAA`, `FSR 3.1`, `VBAO`,
 | Menu | Rows |
 | --- | --- |
 | General | **Camera mode** (Static, Walk, Fly), **Static camera** (the five named street cameras and two inside the bistro), and the keys |
-| Level | **Day cycle**, the **Go to night / Go to day** button, **Auto exposure** (see "Glass and the room behind it"), sliders for sun intensity, azimuth and elevation, ambient brightness, IBL intensity and exposure; **Lamps** (the practical point lights), **Clouds**, **Cloud shade** (clouds dim the sun; off by default) and the cloud cover slider |
-| Graphics | **Anti-aliasing** (TAA, then the upscalers from FSR 1 up), **Upscaler quality**, **Frame generation**; **Ambient occlusion** with the selected technique's quality and resolution rows and sliders; **Lighting** (Raster, Solari), and with Solari **Denoiser** (Off, SVGF, DLSS RR, MetalFX Denoiser: those this GPU runs) and **ReSTIR**; **Sun shadows**, **Shadow quality**, **Contact shadows**; **Lamp light range**, **Cloud quality**, **Translucency** (leaves and curtains let light through; off by default), and sliders for reflection resolution and bloom |
+| Scene | **Day cycle**, the **Go to night / Go to day** button and **Auto exposure** (see "Glass and the room behind it"). Sliders for sun intensity, azimuth and elevation, ambient brightness, IBL intensity and exposure. **Lamps** (the practical point lights), **Weather** (Clear, Overcast, Drizzle, Rain, Storm, Fog), **Scatter detail**, **Clouds**, **Cloud shade** (clouds dim the sun; off by default) and the cloud cover slider |
+| Graphics | **Depth of field**, **Motion blur**, **Haze**, **Vignette** and **Warm grade** (the camera's effects). **Anti-aliasing** (TAA, then the upscalers from FSR 1 up), **Upscaler quality**, **Frame generation**. **Ambient occlusion** with the selected technique's quality and resolution rows and sliders. **Lighting** (Raster, Solari), and with Solari **Denoiser** (Off, SVGF, DLSS RR, MetalFX Denoiser: those this GPU runs) and **ReSTIR**. **Sun shadows**, **Shadow quality**, **Contact shadows**. **Lamp light range**, **Lamp shadows**, **Cloud quality**, **Translucency** (leaves and curtains let light through; off by default), and sliders for reflection resolution and bloom |
 | Display | **Window** (Windowed, Fullscreen; `Alt+Enter`), **VSync** (On, Off), **FPS limit** (Off, 30, 60, 90, 120, 144, 165, 240) |
-| Debug | **Performance overlay** (`F1`), **Position readout**, and passes switched off to see what each adds: **Bloom**, **Glass transmission** (without it a pane is black), **Street reflections** (the street cubemap; without it the street has the sky's light only), **CORTAO buffer** (Picture, Occlusion, Bent normals; while CORTAO runs). They are not settings: the scene is meant to be seen with every pass on |
+| Debug | **Performance overlay** (`F1`) and **Position readout**. Passes switched off to see what each adds: **Bloom**, **Glass transmission** (without it a pane is black), **Street reflections** (the street cubemap; without it the street has the sky's light only), **CORTAO buffer** (Picture, Occlusion, Bent normals; while CORTAO runs). They are not settings: the scene is meant to be seen with every pass on |
 
 With Solari the Ambient occlusion rows are not shown: Solari traces the
 occlusion and no screen-space technique runs. Shadow quality and Contact
@@ -119,11 +125,11 @@ shadows are not shown either: Solari traces the sun's shadows. Choosing a
 denoiser sets ReSTIR to what that denoiser was measured best with
 (`docs/solari-denoising.md`); the ReSTIR row changes it from there. While DLSS
 RR or the MetalFX Denoiser runs there is no Anti-aliasing row, because both
-anti-alias and upscale themselves: the Upscaler quality row is the denoiser's
+anti-alias and upscale themselves. The Upscaler quality row is then the denoiser's
 quality, and Native AA is full resolution.
 
 A line appears under the Anti-aliasing or Lighting row only when there is
-something to report: the vendor runtime's version (XeSS, FSR 4), or why the
+something to report. It gives the vendor runtime's version (XeSS, FSR 4), or why the
 value that was asked for is not running (see Solari below).
 
 **Shadows and detail.** Until 2026-12-07 one **Scene detail** row (Full or
@@ -146,13 +152,13 @@ Contact shadows are off by default because they darken the same crevices,
 contacts and leaves that ambient occlusion darkens: with an AO technique on,
 those places were darkened twice. Le Paris Club, 4K, RTX 4090, CORTAO, scene
 pixels only: the sun's contact shadows made 1.6% of the pixels more than 20
-levels darker, and drew a hard line along the step's edge. Full detail had them
+levels darker. They also drew a hard line along the step's edge. Full detail had them
 on until 2026-12-07. With **Contact shadows: Sun** the picture is the old Full
 one again (0.007% of pixels more than 20 levels off).
 
 **VSync and the FPS limit** (validated with PresentMon, RTX 4090, 120 Hz
-panel): vsync on presents at 120.0 frames a second, every frame 8.33 ms apart;
-a 90 limit with vsync on, 90.0; a 60 limit with vsync off, 60.0, frames 16.3 to
+panel): vsync on presents at 120.0 frames a second, every frame 8.33 ms apart.
+A 90 limit with vsync on gives 90.0. A 60 limit with vsync off gives 60.0, frames 16.3 to
 17.1 ms apart. The limiter waits out each frame's share of a second on the main
 thread, sleeping and then spinning the last 1.5 ms. A benchmark runs without
 vsync and without the limit, and puts both back after.
@@ -161,9 +167,9 @@ vsync and without the limit, and puts both back after.
 
 Changes that rebuild GPU resources are **staged** and made together with one
 **Apply**, as shipped games do. Before 2026-12-10 each press made its change at
-once; a player browsing the menu flipped an upscaler, its quality, Solari, its
+once. A player browsing the menu flipped an upscaler, its quality, Solari, its
 denoiser and frame generation in quick succession, each rebuilding GPU
-resources, and one such session hung the GPU (a driver TDR) and lost the
+resources. One such session hung the GPU (a driver TDR) and lost the
 desktop.
 
 | Rows | How they change | Why |
@@ -175,28 +181,28 @@ desktop.
 | Window, VSync | Staged, then confirmed | The output size and the swapchain; a new present mode makes the swapchain again |
 | AO quality rows | At once | Sample counts in a uniform: nothing is reallocated |
 | Sun shadows, Shadow quality, Contact shadows | At once | Bevy resizes a shadow map of at most 48 MB in place; the rest are flags |
-| Lamp light range, Cloud quality, Translucency, Lamps, Clouds, Cloud shade, Day cycle, Auto exposure, the camera rows, FPS limit | At once | Uniforms, lights and flags; the FPS limit is the CPU waiting |
+| Lamp light range, Lamp shadows, Cloud quality, Translucency, Lamps, Weather, Scatter detail, Clouds, Cloud shade, Depth of field, Motion blur, Haze, Vignette, Warm grade, Day cycle, Auto exposure, the camera rows, FPS limit | At once | Uniforms, lights and flags; the FPS limit is the CPU waiting |
 | Debug: overlays, Bloom, Glass transmission, Street reflections, CORTAO buffer | At once | Small targets at the render size; street reflections keeps its cubemap and only stops the probes reading it |
 | Every other slider | At once | Uniforms |
 
 The keys follow the same rule: `U`, `Y`, `F`, `L`, `O` and `Alt+Enter` stage.
 
 - A staged row shows both values in orange: `TAA -> FSR 3.1`. The arrows,
-  and a key pressed again, step on from the staged value, and the rows show
+  and a key pressed again, step on from the staged value. The rows show
   what will run (a staged FSR 3.1 offers Frame generation; a staged Solari
   hides the AO rows). Stepping back to the running value unstages it.
 - While anything is staged a panel at the bottom of the screen lists it
   (`Anti-aliasing: TAA -> FSR 3.1`) with **Apply (Enter)** and **Revert**.
 - The GPU memory gate prices the **whole staged set at once**
-  (`GpuMemoryGate::price`), the same walk it makes the frame after: Solari
+  (`GpuMemoryGate::price`), the same walk it makes the frame after. Solari
   and frame generation that each fit alone but not together are refused, and
   a window going fullscreen first takes what the view grows by. Where the set
   does not fit, the panel says why in orange ("Does not fit in GPU memory:
   Solari: needs about 1.6 GB of GPU memory; 0.4 GB free") and Apply stays off.
-- Apply makes every staged change in one frame, in a safe order: what
-  switches something off or makes it smaller first (frame generation before
-  its upscaler, the denoiser before Solari, a window going back to windowed),
-  then what switches on (Solari before its denoiser, the upscaler before its
+- Apply makes every staged change in one frame, in a safe order. First comes
+  what switches something off or makes it smaller (frame generation before
+  its upscaler, the denoiser before Solari, a window going back to windowed).
+  Then comes what switches on (Solari before its denoiser, the upscaler before its
   quality and frame generation), then a window going fullscreen, then vsync.
 - A display change (Window, VSync) is **kept only once confirmed**: after
   Apply, "Keep these display settings? Reverting in 15 s" with **Keep** and
@@ -207,47 +213,10 @@ Capture plans and benchmarks set what they need directly on the camera and
 the resources: none of this is in their way, and their changes are made at
 once. `BISTRO_MENU_FUZZ` (below) uses the staged flow by default.
 
-**The settings file.** Applied settings (not staged ones, and a display change
-only once kept) are saved half a second after the last change, and on a clean
-exit, to `settings.toml` in the platform's config directory:
-
-| Platform | File |
-| --- | --- |
-| Windows | `%APPDATA%\Bistro\settings.toml` |
-| macOS | `~/Library/Application Support/Bistro/settings.toml` |
-| Linux and others | `$XDG_CONFIG_HOME/bistro/settings.toml`, else `~/.config/bistro/settings.toml` |
-
-`BISTRO_SETTINGS_FILE=<path>` uses another file; `BISTRO_SETTINGS_FILE=off`
-none. The file is TOML with a `version` (1); `[graphics]` holds the Graphics
-menu's rows and the reflection resolution, `[display]` the window, vsync and
-FPS limit, `[level]` lamps, clouds, cloud shade and auto exposure, `[debug]`
-the performance overlay. The other sliders tune the scene and are not kept.
-An entry this build does not know, or a value it cannot read, is ignored with
-a warning in the log, and the rest is used. At start the command line and the
-`BISTRO_*` variables win over the file, and the file over the defaults; an
-entry a variable sets for the run is not written back (the file keeps its own
-value). **Capture plans, scripted benchmarks, `--benchmark`,
-`BISTRO_MENU_FUZZ` and `BISTRO_DETERMINISTIC` neither read nor write the
-file** and never start in safe mode: they set what they need themselves.
-Nothing is written while Esc > Run benchmark runs either.
-
-**Safe mode.** A marker, `session.running` beside the settings file, is
-written as the demo starts and removed on a clean exit (Quit, closing the
-window). If it is there at the next start, the last run crashed, hung or was
-killed: that run starts with safe settings (raster lighting, TAA, no frame
-generation, CORTAO, a window at the size asked for) instead of the file, and
-a line under the menu bar says "The last session did not end cleanly; started
-with safe settings. Your saved settings are kept: **Restore**". Restore puts
-the light settings back at once and stages the heavy ones and applies them
-(priced like any Apply; a display change is confirmed). The file is not
-written until Restore or an Apply. A `BISTRO_*` variable still wins in safe
-mode. `BISTRO_NO_SAFE_MODE=1` skips the check and the marker, for automation
-that wants neither.
-
-Known gap: on macOS, Cmd-Q and Dock > Quit end the process without a clean
-exit (winit does not turn the application-terminate event into a window
-close), so the next start is in safe mode. Esc > Quit and closing the window
-are clean on every platform.
+**Nothing is kept from one run to the next.** There is no settings file and
+no memory of the last session. Every run starts from the defaults, and from
+what the command line and the `BISTRO_*` variables say. The launcher does not
+remember a GPU or an API either; it asks every time.
 
 The **performance overlay (top left)** replaces the original Bistro help
 overlay. It shows smoothed FPS, frame time in milliseconds, and an 88-frame
@@ -263,8 +232,8 @@ The Ambient occlusion row lists Off, VBAO, CACAO, HBAO and CORTAO. HBAO (since
 2026-12-06) is horizon-based ambient occlusion, the algorithm Bavoil, Sainz
 and Dimitrov published in 2008, written in WGSL here
 (`crates/bevy_render_targets/src/hbao.rs`; it is not NVIDIA HBAO+). Around
-each pixel it marches the depth buffer in several screen directions, finds how
-high the geometry within the radius rises above the surface, and takes the
+each pixel it marches the depth buffer in several screen directions and finds how
+high the geometry within the radius rises above the surface. It takes the
 part of the hemisphere below that horizon out of the ambient light. The
 directions are rotated and the steps offset in a 4x4 pattern, which a
 depth-aware blur in two passes removes. It reads the depth prepass only: the
@@ -279,9 +248,9 @@ flat surface. Its rows in the Graphics menu:
 | **HBAO intensity** | 0 to 4: an exponent on the result. 1 is the occlusion as computed; the default is 1.5, the reference sample's |
 
 On the RX 6850M XT (Vulkan, 1600x900, Courtyard camera, 2026-12-06) it takes
-0.46 ms of GPU time at half resolution and 0.88 ms at full, next to 0.68 ms
-for CACAO (half resolution) and 0.38 ms for CORTAO (half resolution) in the
-same runs. Its occlusion is softer than the others': it spreads further from a
+0.46 ms of GPU time at half resolution and 0.88 ms at full. CACAO (half
+resolution) takes 0.68 ms and CORTAO (half resolution) 0.38 ms in the
+same runs. Its occlusion is softer than the others'. It spreads further from a
 ledge or a kerb than ray-traced occlusion does, and at half resolution the
 blur that removes the sampling pattern is about 14 pixels wide. Against the
 ray-traced reference in that view it is right on walls and kerbs and 12% too
@@ -301,33 +270,33 @@ an open decision.
 - **Static**: the camera is a fixed placement; free movement is disabled.
 - **Walk**: grounded movement on a flat floor at `y = 0` plus a 2.2 m eye
   height. Q/E vertical input is ignored; horizontal WASD movement is kept.
-- **Fly**: the normal 6-DOF free camera.
+- **Fly**: the normal 6-DOF free camera. Every scene opens in Fly.
 
 The 1/2/3 keys and the **Static camera** row select a fixed view and stop
 free movement. `Alt+F` leaves that and cycles Walk -> Fly -> Walk; from Static
-the first press enters Walk. `Esc` opens the pause menu and releases the mouse; Resume (or `Esc` again) returns to the mode you were in.
+the first press enters Walk. `Esc` opens the Esc menu and releases the mouse; Resume (or `Esc` again) returns to the mode you were in.
 Selecting a static camera again locks movement.
 
 The static cameras are Bookshop, Courtyard, Le Paris Club, Terrace and
 Archway on the street, and Bar and Dining room inside the bistro. The street
 cameras' positions and yaw are from the validation captures; their height and
 tilt match the old Street reference preset. The two inside (since 2026-12-06)
-are the views the dining room was checked from: the bar and the laid tables
-from beside the door, and the room from its far end, looking at the door and
-the windows of both fronts. They are left out with `BISTRO_NO_INTERIOR=1`. The menus also
-has explicit Static / Walk / Fly buttons. Walk mode is intentionally simple: it
+are the views the dining room was checked from. One shows the bar and the laid tables
+from beside the door. The other shows the room from its far end, looking at the door and
+the windows of both fronts. They are left out with `BISTRO_NO_INTERIOR=1`. The General
+menu's **Camera mode** row also selects Static, Walk or Fly. Walk mode is intentionally simple: it
 has floor clamping but no wall, step, or prop collision yet.
 
 ## Ray-traced AO reference
 
 `BISTRO_AO_REFERENCE=1` with CORTAO selected (the default) replaces the ambient occlusion
-in the picture with one traced against the scene's triangles: four
-cosine-weighted rays per pixel and frame, as long as CORTAO's radius, averaged
-while the camera stands still (the average starts 90 frames after the last
-mesh joined the scene and starts again when the camera, the radius or the
-scene changes). Cut-out materials are tested against their alpha, so a hedge
+in the picture with one traced against the scene's triangles. It traces four
+cosine-weighted rays per pixel and frame, as long as CORTAO's radius, and averages them
+while the camera stands still. The average starts 90 frames after the last
+mesh joined the scene, and starts again when the camera, the radius or the
+scene changes. Cut-out materials are tested against their alpha, so a hedge
 is leaves and not solid cards. The occlusion goes where CORTAO's would, so the
-rest of the picture is lit exactly as with any AO technique, and a screenshot
+rest of the picture is lit exactly as with any AO technique. A screenshot
 of it is what the techniques' screenshots are compared with.
 
 It uses the acceleration structure Solari builds
@@ -340,14 +309,14 @@ CORTAO's own settings in the demo follow from those measurements: slope
 compensation 2 (the reference's 4 is 7 to 12% too dark on hedges), and full
 resolution, as in the reference. Half resolution measured the same average
 brightness under TAA for 40% of the time, but it rebuilds the buffer from 2x2
-blocks: the blotches are too large for a temporal filter to average away,
-and under an upscaler it traces a third of the output resolution, so the
+blocks. The blotches are too large for a temporal filter to average away.
+Under an upscaler it traces a third of the output resolution, so the
 occlusion read as noise. It stays available in the menus and as
 `BISTRO_CORTAO_HALF=1`. CACAO runs at full resolution in the demo for the
 same reason (`BISTRO_CACAO_HALF=1` for half). Measured still at 4K under TAA
 in the Bookshop view (RTX 4090, 2026-12-07), the mean temporal deviation in
 the bakery window and the electrical box beside it was 0.14 for CORTAO at
-full resolution against 0.40 to 0.48 at half, and 0.26 to 0.40 for CACAO at
+full resolution against 0.40 to 0.48 at half. For CACAO it was 0.26 to 0.40 at
 full resolution against 0.39 to 0.54 at half (0-255 luminance; 0.05 with no
 AO). The demo advances CORTAO's `random_seed` once per
 rendered frame (`FrameCount`). It used the clock (`elapsed × 60`) before
@@ -363,29 +332,29 @@ environment map.
 
 The sky has one sun, placed either by hand (the sun sliders) or by a clock:
 
-- **Go to night / Go to day** (`N`, next to "Lighting: show") moves the sky 12
+- **Go to night / Go to day** (`N`, or the Scene menu's button) moves the sky 12
   hours on over 4 seconds. From a hand-placed sun the clock starts where that
-  sun is, so nothing jumps, and it stops again afterwards: a second press
+  sun is, so nothing jumps, and it stops again afterwards. A second press
   comes back to the same sun and the same exposure.
-- **Day cycle** (in the lighting section) runs the clock: a 240-second day
+- **Day cycle** (a row in the Scene menu) runs the clock: a 240-second day
   (`BISTRO_DAY_SPEED` sets hours per second, 0 holds the clock). It also
   starts from the current sun.
 - Dragging the sun or exposure sliders hands the sky back to the sliders;
   while the clock owns it, those sliders follow the live values.
 
-Under the clock the sun is the same light as on a hand-placed sky: Bevy's
+Under the clock the sun is the same light as on a hand-placed sky. Bevy's
 atmosphere already reddens and dims the sun near the horizon, for the sky and
 for everything it lights, so the demo does neither. (Until 2026-12-06 the
 cycle tinted and dimmed the sun a second time, which turned sunsets and the
 scene under them a muddy orange-brown.) The demo only fades the sun out below
-the horizon, moves the exposure (EV100 13.5 by day, 6.0 at night, so the lamps
-light the street instead of being washed out), and switches the lamps on at
-dusk. The moon is always the second light, opposite the sun; the two
+the horizon, moves the exposure and switches the lamps on at
+dusk. The exposure is EV100 13.5 by day and 6.0 at night, so the lamps
+light the street instead of being washed out. The moon is always the second light, opposite the sun; the two
 crossfade through twilight instead of switching at a threshold.
 
 The lamps follow the sun's height on a hand-placed sky too: they are off by
-day and come on as the sun goes down (until 2026-12-06 a hand-placed sun
-left them on at any hour; `BISTRO_LAMPS_BY_DAY=1` is that behaviour). With a
+day and come on as the sun goes down. Until 2026-12-06 a hand-placed sun
+left them on at any hour; `BISTRO_LAMPS_BY_DAY=1` is that behaviour. With a
 hand-placed sun the exposure is whatever the slider says, which is the main
 difference left between the two modes. A moving sun also makes every shadow crawl; that comes with a
 four-minute day.
@@ -394,7 +363,7 @@ The source glTF contains emissive lamp glass but no punctual lights, so the
 demo adds real point lights at the street-lamp, interior ceiling/wall-light,
 and shop-spotlight positions. Materials are matched by name (`Emissive_StreetLight`,
 `Spotlight_Glass_Emissive`, `Paris_Ceiling_Lamp`, `Paris_Wall_Light_Interior`,
-`Lightbulb`, and the lanterns) and overlapping emissive pieces are collapsed
+`Lightbulb`, and the lanterns). Overlapping emissive pieces are collapsed
 into one light per physical fixture: about 62 exterior and 15 interior lights.
 Lamp-glass materials are also forced into HDR emissive, so with bloom the
 fixtures visibly glow instead of just showing a flat orange surface. That is
@@ -405,8 +374,8 @@ A lamp that is off shows white glass. The scene's lamp glass has a black base
 colour (`Emissive_StreetLight_BaseColor` is a constant opaque black): it was
 made to be seen lit, where the emission is all there is to see. Switched off
 it was a black shape. The demo gives the glass of the street lamps, lanterns,
-spotlights and bulbs the colour of opal glass (non-metal, roughness 0.35), so
-daylight shows a lamp and the emission still covers it when the lamp is on.
+spotlights and bulbs the colour of opal glass (non-metal, roughness 0.35).
+Daylight then shows a lamp, and the emission still covers it when the lamp is on.
 `BISTRO_LAMP_GLASS=0` keeps the scene's own base colour.
 
 ### Clouds
@@ -420,15 +389,15 @@ and `clouds.wesl`), on by default:
   only sky pixels are shaded, because everything else is in front of the dome.
 - The shapes come from a 64x64x64 tileable noise texture (Perlin-Worley shape,
   Worley detail, two Perlin fields for where the clouds are and how high they
-  reach) generated on the CPU at startup, in a background task; the clouds
+  reach). It is generated on the CPU at startup, in a background task; the clouds
   appear a moment after the scene.
 - They are lit by the scene's sun and moon. The demo reddens and dims each
-  light by the air between it and the cloud layer, so clouds turn pink at
+  light by the air between it and the cloud layer. So clouds turn pink at
   sunset, stay lit a little after the ground has lost the sun, and are moonlit
   at night. They follow the day cycle and the day/night swap with no state of
   their own, and the sun and moon cross over without a pop.
 - The wind carries them at about 60 km/h.
-- **Cloud cover** (lighting section) goes from a clear sky (0) to overcast
+- **Cloud cover** (a slider in the Scene menu) goes from a clear sky (0) to overcast
   (1); the default is 0.45.
 - The view ray takes 28 steps (16 on the iGPU profile), each with 4 (3) more
   toward each light. The start of each ray is offset per pixel; with TAA or a
@@ -436,8 +405,8 @@ and `clouds.wesl`), on by default:
   otherwise it stays fixed.
 
 Cost, at 1920x1200 without an upscaler: about 1% of the frame rate in the
-street (little sky in view) on every GPU measured; with the sky filling most
-of the picture 1.5 ms on the RX 6850M XT and 3.5 ms on the Iris Xe. Numbers
+street (little sky in view) on every GPU measured. With the sky filling most
+of the picture it costs 1.5 ms on the RX 6850M XT and 3.5 ms on the Iris Xe. Numbers
 are in the performance baseline.
 
 By default the clouds are sky and nothing else: they do not change any light
@@ -446,11 +415,11 @@ depend on where the clouds happen to be, so the scene's light is held
 constant. The dome is drawn on a render layer of its own, which the player's
 view draws and the street's cubemap camera does not.
 
-**Cloud shade** (the Level menu's row under **Clouds**, `BISTRO_CLOUD_SHADE=1`) is
-the opt-in demo of clouds shading the scene, off by default like Solari. With
+**Cloud shade** (the Scene menu's row under **Clouds**, `BISTRO_CLOUD_SHADE=1`) is
+the opt-in demonstration of clouds shading the scene, off by default like Solari. With
 it on, what the cloud layer lets through from the sun to the scene is worked
-out on the CPU from the same noise the clouds are drawn from, every frame,
-and dims the sun's light: to a quarter under a thick cloud, which stands for
+out on the CPU every frame, from the same noise the clouds are drawn from.
+It dims the sun's light: to a quarter under a thick cloud, which stands for
 the light a cloud scatters down. The dining room's daylight follows, and the
 street's cubemap is retaken with the clouds in it. It is one number for the
 whole scene, not a shadow with an edge that crosses the square: the scene is
@@ -458,8 +427,8 @@ whole scene, not a shadow with an edge that crosses the square: the scene is
 is out about two thirds of the time.
 
 Limits with cloud shade on: under a cloud the shadows get fainter, not
-softer; the light a cloud takes from the sun is not given to the sky light;
-and the clouds are not in the sky light or in the sky map's reflections,
+softer. The light a cloud takes from the sun is not given to the sky light.
+The clouds are not in the sky light or in the sky map's reflections,
 which come from Bevy's atmosphere (the street's cubemap has them).
 
 ### Solari (raytraced lighting)
@@ -481,23 +450,23 @@ Under Solari:
   spot lights (Bevy 0.20), and it reads a material's emission as radiance
   that the camera's exposure applies to. So while Solari is on the demo
   multiplies the emission of the lamp glass and bulbs by 2000 (tens of
-  thousands of nits, about what the point lights give) and of the shop signs
-  by 150. The 77 point lights stay, and still light glass and other blended
+  thousands of nits, about what the point lights give). It multiplies the
+  emission of the shop signs by 150. The 77 point lights stay, and still light glass and other blended
   surfaces, which are drawn forward.
 - The sun's shadow maps are not drawn, and the selected AO technique is kept
   but its pass is not run: Solari traces both.
 - Rays treat every surface as opaque. Glass and transmissive surfaces are
-  therefore not in the raytraced scene (light passes through them), and
-  neither are cut-out surfaces, the Bistro's leaves: a leaf card would block
+  therefore not in the raytraced scene (light passes through them).
+  Neither are cut-out surfaces, the Bistro's leaves: a leaf card would block
   rays as its whole quad and a tree would be a solid, black blob. Trees and
   hedges cast no shadow under Solari and are not shadowed.
   (`SolariSceneRules::masked_block_rays` puts them in.)
 - Leaves and curtains do not let light through (the Translucency row has
-  no effect): a translucent surface is drawn forward, where the sun and the
-  lamps light it without shadows, and next to ray-lit walls the hedges
+  no effect). A translucent surface is drawn forward, where the sun and the
+  lamps light it without shadows. Next to ray-lit walls the hedges
   glowed in the shade and at dusk.
 - ReSTIR (reuse of light samples between pixels and frames) is on without
-  a denoiser and off with one, where it costs half the frame rate and adds
+  a denoiser and off with one. With a denoiser it costs half the frame rate and adds
   nothing to the picture, still or moving (`docs/solari-denoising.md`).
   `BISTRO_SOLARI_RESTIR=0|1` sets it.
 - A denoiser takes the grain out: **SVGF** (this workspace's own filter,
@@ -520,13 +489,13 @@ shaders.
 
 On the A18 Pro it runs with a defect that is open: only the sun lights the
 scene. The lamps glow and light nothing, and a street in the shade is nearly
-black, by day and at night, with every denoiser and without one; the same
+black, by day and at night, with every denoiser and without one. The same
 build on Vulkan has lamp light and bounced light. It is in every picture
 taken on the Mac since Solari first ran there (2026-12-06), and was missed
 because the first view judged was a sunlit one. Auto exposure, translucency,
 the clouds, glass, the probes, the dining room, the scene profile, the
 upscaler and the metalness maps were each switched off in turn without
-effect; what is left is in `bevy_solari` or wgpu's Metal backend and has not
+effect. What is left is in `bevy_solari` or wgpu's Metal backend and has not
 been looked into.
 
 Where it cannot run the Graphics menu has no Lighting row. With a selection made
@@ -537,12 +506,12 @@ arrays of buffers; wgpu has them on Vulkan").
 Cost and quality: without a denoiser it is a demonstration, not a way to
 play. The player's benchmark then runs at 10 FPS on the RX 6850M XT (96
 rasterised), at 21 FPS on the RTX 3050 Ti (58 rasterised) and at 3 FPS on
-the A18 Pro (23 rasterised), and the picture is grainy: TAA averages some
+the A18 Pro (23 rasterised). The picture is grainy: TAA averages some
 of the grain, and an upscaler makes it faster and visibly noisier, because
 each traced pixel then covers four. With a denoiser and an upscaler the
-picture is clean and the benchmark runs at about 40 FPS on both discrete
+picture is clean. The benchmark then runs at about 40 FPS on both discrete
 GPUs (SVGF with FSR 3.1 Quality on the RX 6850M XT, DLSS RR Performance on
-the RTX 3050 Ti) and at 12 FPS on the A18 Pro (MetalFX Denoiser or SVGF, at
+the RTX 3050 Ti). On the A18 Pro it runs at 12 FPS (MetalFX Denoiser or SVGF, at
 MetalFX Performance). Numbers are in `docs/solari-denoising.md` and the
 performance baseline.
 
@@ -560,7 +529,7 @@ interface):
 | `BISTRO_FRAMEGEN_PROTECT_UI=0` | Let frame generation move the UI with the picture (on by default), to see what UI protection does |
 | `BISTRO_SUN=lux` | Override the directional-light illuminance |
 | `BISTRO_DAY_NIGHT=1` | Start the sun/moon cycle immediately |
-| `BISTRO_TIME_HOURS=22` | Start the cycle at a given hour (0–24) |
+| `BISTRO_TIME_HOURS=22` | Start the cycle at a given hour (0 to 24) |
 | `BISTRO_DAY_SPEED=x` | Hours per second while the day cycle runs (default 0.1: a 240-second day); `0` holds the clock |
 | `BISTRO_NIGHT=1` | Start with the day/night swap: the sky goes to night as the demo starts |
 | `BISTRO_CLOUDS=0` | Start without the clouds |
@@ -570,7 +539,7 @@ interface):
 | `BISTRO_LIGHTING=solari` | Start with Solari, the raytraced lighting (see Solari above) |
 | `BISTRO_SOLARI_RESTIR=0` | Solari without ReSTIR: faster, far noisier without a denoiser (`1` turns it on where a denoiser's default is off) |
 | `BISTRO_SOLARI_DENOISER=svgf` | Start Solari with a denoiser: `svgf`, `dlss-rr`, `metalfx-denoiser` (default `none`) |
-| `BISTRO_PRESENT=vsync` | Fix how frames are presented: `vsync` (strict: a late frame waits for the next refresh), `relaxed` (a late frame is shown at once and tears), `immediate` (no vsync) or `mailbox`. Unset, the demo presents with strict vsync and a benchmark without. The Display menu's **VSync** row switches vsync on and off live; with it on, the mode is the one this variable picks. Until 2026-12-07 the default was Bevy's `AutoVsync`, which is `relaxed` where the driver offers it: on Vulkan a late frame went through, and every frame over 8.3 ms on a 120 Hz panel tore (RTX 4090, 4K, about 5% of frames on the tour) |
+| `BISTRO_PRESENT=vsync` | Fix how frames are presented: `vsync` (strict: a late frame waits for the next refresh), `relaxed` (a late frame is shown at once and tears), `immediate` (no vsync) or `mailbox`. Unset, the demo presents with strict vsync and a benchmark without. The Display menu's **VSync** row switches vsync on and off live; with it on, the mode is the one this variable picks. Until 2026-12-07 the default was Bevy's `AutoVsync`, which is `relaxed` where the driver offers it. On Vulkan a late frame went through, and every frame over 8.3 ms on a 120 Hz panel tore (RTX 4090, 4K, about 5% of frames on the tour) |
 | `BISTRO_CORTAO_RADIUS`, `_SCREEN_RADIUS`, `_SLOPE`, `_BACKFACE_THRESHOLD`, `_BACKFACE_BOOST`, `_MIP_BIAS`, `_STRENGTH` | Set one of CORTAO's parameters at start (tuning runs) |
 | `BISTRO_CORTAO_VIEW=ao` | Show CORTAO's occlusion buffer instead of the picture (`bent`: its bent normals) |
 | `BISTRO_CORTAO_HALF=1` | CORTAO traces one pixel in four (the demo traces every pixel, as the reference does; the menu's **AO resolution** row does the same) |
@@ -596,13 +565,13 @@ interface):
 | `BISTRO_GLASS=0` | Glass keeps the scene's near-black base colour and casts shadows |
 | `BISTRO_GLASS_REFLECTANCE=x` | How much window glass reflects (default 0.5, real glass; 0.2 without the street's cubemap, where a pane would mirror the sky map's horizon) |
 | `BISTRO_STREET_PROBE=0` | No cubemap of the street: everything outdoors reflects the sky's environment map and is lit by it |
-| `BISTRO_REFLECTION_RES=n` | Sharpness of the street's reflections, 25 to 100 percent (default 100): a cubemap face as many pixels across as the view is high, to the nearest power of two (2048 at 2160 lines, 1024 at 1080), at most 2048 (the menu's **Reflection resolution** slider does the same) |
+| `BISTRO_REFLECTION_RES=n` | Sharpness of the street's reflections, 25 to 100 percent (default 100). At 100 a cubemap face is as many pixels across as the view is high, to the nearest power of two (2048 at 2160 lines, 1024 at 1080), at most 2048. The menu's **Reflection resolution** slider does the same |
 | `BISTRO_INTERIOR_FIT=0` | Load the dining room file at its own scale (9% too small, the handling before 2026-12-06) |
 | `BISTRO_INTERIOR_SHELL=1` | Keep the dining room file's own copy of the bistro's building |
 | `BISTRO_DRINKS=0` | Wine, beer and ice stay alpha-blended, as in the scene (and are not drawn inside their glasses) |
 | `BISTRO_LAMPS_BY_DAY=1` | The lamps stay on by day |
 | `BISTRO_INTERIOR_PROBE=0` | No reflection probes in the dining room: it is lit by the sky |
-| `BISTRO_CONTACT_SHADOWS=n` | Contact shadows: 0 none (the default since 2026-12-07, on every GPU), 1 the sun's (the discrete-GPU default until then), 2 the lamps' too (about a third of the frame rate on the RX 6850M XT). The Graphics menu's **Contact shadows** row does the same; with 0 the camera has no contact shadows at all and the row has no effect. Under an upscaler too: Bevy 0.20 marched them over the whole depth buffer while the view is drawn into a corner of it, and from 2026-12-07 until the march was corrected (`patches/README.md`, "`bevy_pbr` 0.20.1") they were off under an upscaler |
+| `BISTRO_CONTACT_SHADOWS=n` | Contact shadows: 0 none (the default since 2026-12-07, on every GPU), 1 the sun's (the discrete-GPU default until then), 2 the lamps' too (about a third of the frame rate on the RX 6850M XT). The Graphics menu's **Contact shadows** row does the same; with 0 the camera has no contact shadows at all and the row has no effect. Under an upscaler too. Bevy 0.20 marched them over the whole depth buffer while the view is drawn into a corner of it. From 2026-12-07 until the march was corrected (`patches/README.md`, "`bevy_pbr` 0.20.1") they were off under an upscaler |
 | `BISTRO_METALNESS_MAPS=0` | Materials are dielectric unless their name contains `metal` (the handling before 2026-12-06) |
 | `BISTRO_FINISHES=0` | Roughness and metalness from the scene's constant Specular maps, not by kind of surface (see "Material handling") |
 | `BISTRO_NO_TRANSMISSION=1` | Zero specular/diffuse transmission (skips the transmissive pass) |
@@ -614,36 +583,36 @@ interface):
 | `BISTRO_SHADOW_FILTER=hw2x2` / `temporal` | Shadow filtering method (default Gaussian) |
 | `BISTRO_CASCADES=n`, `BISTRO_SHADOW_DISTANCE=m` | Cascade count and maximum shadow distance |
 | `BISTRO_SHADOW_MAP_SIZE=n` | Directional shadow-map resolution (default 2048 at Shadow quality High, 1024 at Low) |
-| `BISTRO_ANISOTROPY=n` | Anisotropic filtering for all textures (default off: glTF filters). Images without a sampler of their own (the reflection maps filtered from the street's cubemap) are trilinear either way; before 2026-12-07 the demo made them nearest, which gave the blocks in window glass hard edges (the blocks themselves were the magnification in "What the street reflects") |
+| `BISTRO_ANISOTROPY=n` | Anisotropic filtering for all textures (default off: glTF filters). Images without a sampler of their own (the reflection maps filtered from the street's cubemap) are trilinear either way. Before 2026-12-07 the demo made them nearest, which gave the blocks in window glass hard edges (the blocks themselves were the magnification in "What the street reflects") |
 | `BISTRO_PROFILE=full` / `igpu` | The GPU class the Graphics menu's shadow, lamp and cloud values start from; `igpu` is picked automatically on integrated GPUs (see below) |
 | `BISTRO_FPS_LIMIT=n` | Start with an FPS limit of `n` (the Display menu's **FPS limit** row does the same; lifted during a benchmark) |
-| `BISTRO_MENU=graphics` | Open a menu at the start (`general`, `level`, `graphics`, `display`, `debug`), for screenshots |
+| `BISTRO_MENU=graphics` | Open a menu at the start (`general`, `scene`, `graphics`, `display`, `debug`), for screenshots |
 | `BISTRO_DIRECT_DRAWING=0` / `1` | Draw meshes directly instead of with indirect, GPU-culled draws. On by default on Intel GPUs with DX12 only (see below) |
 | `BISTRO_OCCLUSION_CULLING=1` | Bevy two-phase GPU occlusion culling for the camera and sun cascades (no gain measured on Iris Xe) |
 | `BISTRO_PRESENT=immediate` / `mailbox` / `relaxed` | Present mode (default strict vsync; see above) |
 | `BISTRO_PLAN=plan.toml` | Run a capture plan in this launch: set cameras, upscalers, qualities, AO, lighting and denoisers live, let each settle, measure frames, save a screenshot and a JSON line per capture, exit. `BISTRO_PLAN_OUT=file.jsonl` moves the output (default next to the plan). See [`capture-plan.md`](capture-plan.md) |
 | `BISTRO_DEV_API=1` / `<port>` | Development: drive this one running demo from outside (set settings, read what runs, settle, screenshot, measure) over the Bevy Remote Protocol on 127.0.0.1 (`1` is port 15702), without relaunching it per test. Needs a build with `--features dev-api`; `scripts/dev-api.py` is the client. See [`dev-api.md`](dev-api.md) |
-| `BISTRO_DETERMINISTIC=1` | Determinism mode, for screenshots that compare between runs and machines: day clock and tour stopped, clouds frozen, auto exposure off unless `BISTRO_AUTO_EXPOSURE=1`, camera static (a plan's `deterministic = true` does the same; see [`capture-plan.md`](capture-plan.md)) |
-| `BISTRO_MENU_FUZZ=<frames>[,<seed>][,<Row>\|<Row>...][,immediate]` | Development aid: presses a random arrow of the settings menu every `<frames>` frames once the scene is ready (as a click does), and logs each press; rows named as logged (`Upscaler\|Lighting`) limit it to those. By default it uses the menu as a player does: heavy presses are staged and it presses Apply every 1 to 4 presses (Revert when the set does not fit), and answers a display confirmation with Keep or Revert. `immediate` makes every change at once, without Apply or confirmation, to stress the renderer with one rebuild per press (e.g. `BISTRO_MENU_FUZZ=30,1,Upscaler\|UpscalerQuality,immediate`). A fuzz run neither reads nor writes the settings file |
-| `BISTRO_SETTINGS_FILE=<path>` / `off` | Use another settings file, or none (see "Applying settings") |
-| `BISTRO_NO_SAFE_MODE=1` | Never start in safe mode, and write no session marker (automation) |
-| `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` | Place the start camera exactly (scripted captures). The performance HUD shows both for the current view (`POS`, `LOOK`), with its yaw and pitch and the sun's azimuth and elevation (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`), so a screenshot with the HUD is enough to stand in the same place under the same sun |
+| `BISTRO_DETERMINISTIC=1` | Determinism mode, for screenshots that compare between runs and machines: day clock and tour stopped, clouds frozen, auto exposure off unless `BISTRO_AUTO_EXPOSURE=1`, camera static. A plan's `deterministic = true` does the same (see [`capture-plan.md`](capture-plan.md)) |
+| `BISTRO_MENU_FUZZ=<frames>[,<seed>][,<Row>\|<Row>...][,immediate]` | Development aid: presses a random arrow of the menu bar every `<frames>` frames once the scene is ready (as a click does), and logs each press. Rows named as logged (`Upscaler\|Lighting`) limit it to those. By default it uses the menu as a player does. Heavy presses are staged, and it presses Apply every 1 to 4 presses (Revert when the set does not fit). It answers a display confirmation with Keep or Revert. `immediate` makes every change at once, without Apply or confirmation, to stress the renderer with one rebuild per press (e.g. `BISTRO_MENU_FUZZ=30,1,Upscaler\|UpscalerQuality,immediate`) |
+| `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` | Place the start camera exactly (scripted captures). The Debug menu's **Position readout** shows both for the current view (`POS`, `LOOK`), with its yaw and pitch and the sun's azimuth and elevation (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`). A screenshot with the readout is then enough to stand in the same place under the same sun |
 
 ### The player's benchmark
 
-`--benchmark`, the launcher's Benchmark button, or Esc > Run benchmark.
+In the Bistro: `--scene bistro --benchmark`, the main menu's Benchmark button
+with the Bistro chosen, or Esc > Run benchmark. `--benchmark` without
+`--scene`, which is what the launcher's Benchmark button passes, measures the
+Proving Ground.
 
 - Flies one loop of the camera tour (below) after a 5 s warm-up, with the
-  settings as they are. A line at the top counts down; Esc cancels.
+  settings as they are. A line at the top counts down; Esc cancels. The menu
+  bar is hidden while it runs.
 - `--benchmark` (and the launcher's button) starts from the defaults and the
-  `BISTRO_*` variables, not the settings file, so that its number does not
-  depend on what was last chosen in the menus; nothing is saved in that run.
-  Esc > Run benchmark measures what is applied at the time, and nothing is
-  saved while it runs.
+  `BISTRO_*` variables, as every run does.
+  Esc > Run benchmark measures what is applied at the time.
 - Vsync is off while it runs and comes back after (the JSON line's
   `present` field says what was used). With vsync the number depends on the
   display: a late frame waits for the next refresh. Before 2026-12-07 the
-  demo's vsync let a late frame through on Vulkan and held it on Direct3D 12,
+  demo's vsync let a late frame through on Vulkan and held it on DX12,
   which cost the RX 6850M XT 17% of its average on a 120 Hz panel.
   `BISTRO_PRESENT` fixes the mode instead.
 - It does not exit. The Esc menu opens with the result: average and 1% low
@@ -708,7 +677,7 @@ and on machines nobody is watching. The line records the result:
 One line plus its PNG is a complete, self-describing result, for collecting
 benchmarks from other machines.
 
-`F12` saves a screenshot at any time, outside benchmark mode too: to
+`F12` saves a screenshot at any time, outside benchmark mode too. It goes to
 `BISTRO_SCREENSHOT_DIR`, else `screenshots/` in the working directory
 (`~/Pictures/Bistro` when the game runs from a macOS application bundle), else
 the temp directory. The log says where.
@@ -741,8 +710,8 @@ XeSS run on their own command lists and are not timed.
 
 ## Loading screen
 
-The demo starts behind an opaque loading screen (the project's name, a bar,
-and each condition with how far it is) and hands off to the scene only when
+A scene starts behind an opaque loading screen (the project's name, a bar,
+and each condition with how far it is). The screen hands off to the scene only when
 it is ready to look right. The scene renders underneath all along: that is
 what compiles its pipelines, draws its shadow maps and takes the street's
 cubemaps. The readiness is `bevy_render_targets::RenderReadiness`
@@ -759,9 +728,9 @@ screen and the demo's own conditions are `crates/bistro_demo/src/loading.rs`.
 | `raytraced_scene` | Under Solari: no mesh is left to convert for ray tracing | `SolariSceneProgress` |
 
 When all hold, 10 more frames must pass with every condition still met, no
-new texture, mesh or material uploaded (one that changes and is prepared
-again, such as a lamp material at dusk, does not count) and no pipeline
-added. Shadow maps have no signal of their own: they are drawn every frame once their pipelines exist, so
+new texture, mesh or material uploaded and no pipeline added. A texture, mesh
+or material that changes and is prepared
+again, such as a lamp material at dusk, does not count. Shadow maps have no signal of their own: they are drawn every frame once their pipelines exist, so
 "pipelines compiled, then 10 frames" covers them. The overlay then fades out
 (0.4 s) and one line is logged, of this form (the times are made up, not
 measured):
@@ -770,11 +739,11 @@ measured):
 render ready after 21.4 s (assets 6.2 s, uploads 9.8 s, scene 10.1 s, pipelines 14.6 s, reflections 21.2 s; then 10 stable frames)
 ```
 
-Each time is when that condition was last met (a condition can be met, then
+Each time is when that condition was last met. A condition can be met, then
 unmet again by a later stage: uploads go pending again when the scene's
-materials are fixed at instancing). If the scene is not ready within
+materials are fixed at instancing. If the scene is not ready within
 `BISTRO_READY_TIMEOUT` seconds (120 by default), the screen says what is
-still pending for 5 s and shows the scene anyway, and the log has
+still pending for 5 s and shows the scene anyway. The log has
 `render not ready after 120.0 s, still pending: ...`. A capture plan and a
 scripted benchmark stop there with exit code 3 and that list instead: their
 pictures and timings never include the loading screen or a scene still
@@ -783,12 +752,16 @@ handoff.
 
 ## Assets
 
-The Bistro assets are **part of the project**, in `assets/bistro/` and
-`assets/environment_maps/` (1.9 GB; under git they are Git LFS objects).
+The Bistro is a pack. Its manifest and its files are in `packs/bistro/`, put
+there by hand and not part of this repository ([`packs.md`](packs.md)). The
+pack is not hosted yet: [`scripts/packs/README.md`](../scripts/packs/README.md)
+has its small files and says how the large ones are made. The
+environment maps are in `assets/environment_maps/`. Together they are
+1.9 GB; under git the large files are Git LFS objects.
 They are the ORCA scene, CC BY 4.0, in the glTF conversion
-by qian-o with the changes listed below; the licence asks for those changes
-to be stated, which `assets/bistro/ATTRIBUTION.md` does. Nothing has to be
-downloaded or prepared to build and run.
+by qian-o with the changes listed below. The licence asks for those changes
+to be stated, which `packs/bistro/ATTRIBUTION.md` does. The pack's files are
+already prepared: nothing has to be converted after the clone.
 
 The script that made them is kept, to make them again from upstream after a
 change to the preparation:
@@ -818,18 +791,18 @@ The preparation script:
 
 ### Scene textures live on the GPU only
 
-The scene's textures are 1.75 GB of BC7 (`assets/bistro/Textures`, with their mip
+The scene's textures are 1.75 GB of BC7 (`packs/bistro/Textures`, with their mip
 chains). Bevy's glTF loader keeps a copy of every texture in the main world
 by default (`GltfLoaderSettings::load_materials` is
 `RenderAssetUsages::default()`, both worlds, and the loader hands it to each
-texture as its `asset_usage`), so the demo held those 1.75 GB twice: once in
-VRAM and once in ordinary memory. On a GPU that shares its memory with the
+texture as its `asset_usage`). So the demo held those 1.75 GB twice: once in
+GPU memory and once in ordinary memory. On a GPU that shares its memory with the
 CPU (Apple silicon, AMD APUs, Intel integrated graphics) both copies come out
-of the same pool, so the copy cost as much graphics memory as the textures
+of the same pool. There the copy cost as much GPU memory as the textures
 themselves.
 
 The demo loads the three glTF files with `load_materials =
-RenderAssetUsages::RENDER_WORLD` (`gpu_only_textures` in `main.rs`): Bevy
+RenderAssetUsages::RENDER_WORLD` (`gpu_only_textures` in `main.rs`). Bevy
 uploads each texture and drops its pixels from the main world, which keeps
 only the image's size and format. Nothing reads scene texels on the CPU:
 
@@ -856,7 +829,7 @@ use it (a lost device ends the run).
 ### Texture mip chains (`bistro_texprep`)
 
 The qian-o KTX2 textures are UASTC with **only mip level 0**. Without mips,
-distant surfaces sample a full-resolution texture per pixel: high-frequency
+distant surfaces sample a full-resolution texture per pixel. High-frequency
 detail aliases into shimmer, and emissive dot textures (the green pharmacy
 cross is an LED-dot matrix) turn into hundreds of flickering points across the
 square. It also costs bandwidth on every GPU, most visibly on integrated ones.
@@ -864,23 +837,23 @@ square. It also costs bandwidth on every GPU, most visibly on integrated ones.
 `crates/bistro_texprep` transcodes each single-level UASTC texture to BC7 with
 a full mip chain (sRGB-correct downsampling per the file's transfer function)
 and rewrites the KTX2. It is idempotent (textures that already have mips are
-skipped) and keeps the originals in `assets/bistro/Textures.nomips`.
+skipped) and keeps the originals beside them, in `Textures.nomips`.
 
 It also completes the normal maps. The `*_Normal.ktx2` files hold X and Y
 only: blue is 0 in every texel. A renderer that reads three channels, as Bevy
-does for BC7, takes that for a normal pointing into the surface, which is why
+does for BC7, takes that for a normal pointing into the surface. That is why
 the scene used to look lit from below with normal maps on. The tool rebuilds
 blue as `sqrt(1 - x² - y²)` and encodes level 0 again for these files.
 
 ```powershell
-cargo run -p bistro_texprep --release -- assets/bistro/Textures
+cargo run -p bistro_texprep --release -- packs/bistro/Textures
 ```
 
 `--redo-normals` converts the normal maps again from their originals in
 `Textures.nomips`, for textures processed before the tool completed them:
 
 ```powershell
-cargo run -p bistro_texprep --release -- --redo-normals assets/bistro/Textures
+cargo run -p bistro_texprep --release -- --redo-normals packs/bistro/Textures
 ```
 
 On the Iris Xe this alone moved the Vulkan baseline from ~14.5 to ~16 FPS.
@@ -898,14 +871,14 @@ menu changes each value live (see "Shadows and detail" above).
 
 ### Direct drawing on Intel DX12
 
-On an Intel GPU with DirectX 12 the camera gets Bevy's `NoIndirectDrawing`:
+On an Intel GPU with DX12 the camera gets Bevy's `NoIndirectDrawing`:
 meshes are drawn with plain draw calls instead of indirect, GPU-culled ones.
 `BISTRO_DIRECT_DRAWING=0` or `1` overrides the choice on any GPU.
 
 Bevy needs the first instance of an indirect draw in the shader, which on
 DX12 takes a command signature that also sets root constants. Intel's driver
 needs about 0.1 ms for each such call. Opaque meshes go out in a few
-multi-draws, but every glass and transparent mesh is a call of its own, so
+multi-draws, but every glass and transparent mesh is a call of its own. So
 the glass pass alone took 8 ms on the Iris Xe (1 ms on Vulkan).
 
 | Iris Xe, 1920x1200, no upscaler | Indirect | Direct |
@@ -916,7 +889,7 @@ the glass pass alone took 8 ms on the Iris Xe (1 ms on Vulkan).
 | Vulkan, no AO | 22.6 FPS | 23.5 FPS |
 
 Direct drawing costs CPU time (recording 6.5 -> 10.6 ms on the Iris Xe,
-5.4 -> 8.0 ms on the RX 6850M XT) and gives up GPU culling, so it stays off
+5.4 -> 8.0 ms on the RX 6850M XT) and gives up GPU culling. So it stays off
 where the GPU is not the limit. The RX 6850M XT pays 0.35 ms a frame for the
 same indirect calls on DX12 and keeps them. It is off with
 `BISTRO_OCCLUSION_CULLING=1`, which needs indirect draws.
@@ -937,8 +910,8 @@ At scene instancing, `fix_scene_materials`:
   occlusion, G roughness, B metalness) are 16x16 constants for all but the
   Vespa, the bistro's main door and a traffic sign: occlusion 0, roughness
   0.74 (188/255), metalness 0 or 1. Stone, wood, paint, cloth, the cobbles
-  the scene calls wet and chrome all had one roughness, the bronze fittings
-  were mirrors (roughness 0), and the occlusion channel holds nothing (it is
+  the scene calls wet and chrome all had one roughness, and the bronze fittings
+  were mirrors (roughness 0). The occlusion channel holds nothing (it is
   not used). The table gives typical values for each kind of surface: stone
   and render 0.85, cloth 0.9, leaves 0.55, gloss paint 0.45, worn varnish
   0.45, cement floor tiles 0.55, wet cobbles 0.4, china 0.15, chrome 0.15 to
@@ -946,14 +919,14 @@ At scene instancing, `fix_scene_materials`:
   metal (`Banner_Metal` sRGB 14, `Streetlight_Metal` 82,
   `MASTER_Black_Metal` 123; a metal's base colour is its reflectance, at
   least about half the light) are painted or blackened iron, dielectric at
-  0.5: as metals they were dark mirrors of the street. The three real maps
+  0.5. As metals they were dark mirrors of the street. The three real maps
   are kept. `BISTRO_FINISHES=0` uses the scene's values;
   `BISTRO_FLAT_MATERIALS=1` falls back to a uniform dielectric roughness for
   debugging. The values are typical, not the scene's lost ones, and are in
   testing against the published renderings.
 - takes metalness from the scene's metallic/roughness maps where `finish`
   leaves a material alone (every material has a metallic factor of 1 and a
-  map that says where the metal is): the Vespa's chrome, its mirror and the
+  map that says where the metal is). The Vespa's chrome, its mirror and the
   door handles are metal. Until 2026-12-06 everything was dielectric unless
   the material name contained `metal`; `BISTRO_METALNESS_MAPS=0` is that
   handling,
@@ -965,7 +938,7 @@ At scene instancing, `fix_scene_materials`:
 - enables double-sided alpha-mask materials and transmitted shadow receivers,
 - with translucency on (off by default), lets light through leaves, plants
   and curtains (diffuse transmission 0.6, the value of Bevy's own Bistro
-  example), so a hedge or a tree with the sun behind it is lit and not a dark
+  example). A hedge or a tree with the sun behind it is then lit and not a dark
   mass. The forged iron and the lettering are cut-outs too and stay opaque.
   Each light is worked out a second time for the far side of these surfaces;
   the **Translucency** row switches it. It is off by default because the
@@ -980,7 +953,7 @@ Tiny normal maps are flat; other KTX2 textures stay BC7 compressed.
 ### Glass and the room behind it
 
 The bistro's dining room is a second scene file behind the windows and the
-door. Until 2026-12-06 it could not be seen from the street, for two reasons:
+door. Until 2026-12-06 it could not be seen from the street, for these reasons:
 
 - Bevy draws what is behind a transmissive surface from a copy of the
   picture, and `ScreenSpaceTransmission::steps` says how many such copies
@@ -993,7 +966,7 @@ door. Until 2026-12-06 it could not be seen from the street, for two reasons:
   bottles keep theirs. Glass casts no shadow. `BISTRO_GLASS=0` keeps the
   scene's own glass.
 - What a pane reflected was the sky's environment map, which knows nothing
-  of the houses across the street: seen at an angle a window was a mirror of
+  of the houses across the street. Seen at an angle a window was a mirror of
   the horizon and hid the room behind it. Glass is non-metal, and it now
   reflects the street (next section) at the `reflectance` of real glass, 0.5.
   Without the street's cubemap it is 0.2, which fades the reflection out
@@ -1013,13 +986,13 @@ walls above (55 pieces), for a rendering of the room on its own. The two
 files were made at one scale and in one place: at the street's scale 54 of
 the 55 pieces lie on the street file's to the centimetre. The converted
 files do not load that way. The street's root node has a scale of 0.016 and
-the room's 0.01461 with a small shift, so until 2026-12-06 the room was 9%
-too small, with gaps between its walls and the building, and its copy of the
+the room's 0.01461 with a small shift. So until 2026-12-06 the room was 9%
+too small, with gaps between its walls and the building. Its copy of the
 building stood 0.2 to 0.7 m behind the real one: two doors one behind the
 other, and a second set of frames seen through every window.
 
 The demo now loads the room at the street's scale and takes its copy of the
-building out; the street file's building is the one that is drawn, from
+building out. The street file's building is the one that is drawn, from
 outside and from inside. `BISTRO_INTERIOR_FIT=0` and
 `BISTRO_INTERIOR_SHELL=1` are the earlier handling.
 
@@ -1027,46 +1000,46 @@ outside and from inside. `BISTRO_INTERIOR_FIT=0` and
 
 The sky's environment map has no houses in it. Everything glossy outdoors
 (glass, the scooter, the lamps' globes) reflected the
-horizon where a house front should be, by day and at night, and a wall in
+horizon where a house front should be, by day and at night. A wall in
 the shade was lit by a sky it cannot see.
 
 The demo now takes a cubemap of the scene from the square in front of the
-bistro's door (256 pixels a face, at 3 m) and gives it to everything outside
-the bistro as its surroundings: three reflection probes whose boxes end on
-the bistro's two fronts and its door, with the cubemap filtered at run time
+bistro's door (at 3 m) and gives it to everything outside
+the bistro as its surroundings. It does so with three reflection probes whose boxes end on
+the bistro's two fronts and its door, and the cubemap is filtered at run time
 by Bevy's `GeneratedEnvironmentMapLight`. A pane shows the houses opposite
-and the sky above the roofs; a wall in the shade gets the light the sunlit
-paving throws back (warm, where the sky's fill was blue); at night the
+and the sky above the roofs. A wall in the shade gets the light the sunlit
+paving throws back (warm, where the sky's fill was blue). At night the
 street has the lamp-lit fronts around it and not the night sky's blue.
 
-- It is one cubemap for the whole outdoors, without parallax correction: a
+- It is one cubemap for the whole outdoors, without parallax correction. A
   reflection is right in direction and only roughly right in place, and a
   street far from the square has the square's surroundings.
 - Until 2026-12-07 Bevy turned each reflected ray by its probe's box, size
-  included, and the box in front of the door is 160 by 72 by 3.8 m: the door
+  included, and the box in front of the door is 160 by 72 by 3.8 m. The door
   glass magnified the street about tenfold, and the leaves of the trees
   opposite came out as blocks 10 to 15 pixels wide at 4K at any reflection
   resolution. The ray now keeps its world direction (`patches/README.md`,
   "`bevy_pbr` 0.20.1"); the walls near the door are lit from the right
   directions too, and are a little darker for it.
 - Its faces follow the view: as many pixels across as the view is high, to
-  the nearest power of two (2048 at 2160 lines, 1024 at 1080), which the
+  the nearest power of two (2048 at 2160 lines, 1024 at 1080). The
   Graphics menu's **Reflection resolution** slider and `BISTRO_REFLECTION_RES` scale
-  from 25 to 100 percent (default 100). They were a fixed 256 until
+  that from 25 to 100 percent (default 100). They were a fixed 256 until
   2026-12-07, and glass showed the street in blocks. A new size takes a new
   cubemap, the way the first one is taken (a warm-up of three seconds, then
-  the twelve faces of two cubemaps), and the street keeps its reflections
+  the twelve faces of two cubemaps). The street keeps its reflections
   until it is whole. At 2048 a face is drawn at about the cost of a
   1440p frame, and the cubemap with its filtered copy takes about 200 MB of
   GPU memory.
 - Under an upscaler, Bevy 0.20 read the depth behind glass at the wrong
-  place and showed this cubemap instead of the room behind the pane, blurred
+  place and showed this cubemap instead of the room behind the pane. It also blurred
   frosted glass over too wide a share of the picture, and marched contact
   shadows over the wrong part of the depth buffer (`patches/README.md`,
   "`bevy_pbr` 0.20.1"). Measured against TAA at 4K over 27 views (inside and
   out, by day, at dusk and at night), DLSS, FSR 3.1 and FSR 1 at Quality
-  differ in 0.08% to 0.82% of pixels by more than 20 levels, at edges, in
-  foliage and on the smallest lights.
+  differ in 0.08% to 0.82% of pixels by more than 20 levels. The differences
+  are at edges, in foliage and on the smallest lights.
 - The sun's and the moon's discs are covered in the capture. They are the
   light the scene already has from its directional lights, and the sun's
   disc is too bright for the picture's format: with it the filtered cubemap
@@ -1080,7 +1053,7 @@ street has the lamp-lit fronts around it and not the night sky's blue.
   frames, kerbs, cobbles). As the camera jitter moved the normal maps under
   the glints, they jumped every frame. Sun shadows did not cause it; they
   only darkened what the glints sat on, which is why switching them off
-  hid it, and why Solari, which does not use the cubemap, had none.
+  hid it. Solari, which does not use the cubemap, had none.
   Each face is now copied into the cubemap with its texels held under 16 in
   the capture's own units (a sunlit white wall is about 1; colour kept).
   Measured still at 4K in the Archway view under TAA (RTX 4090), the mean
@@ -1091,20 +1064,20 @@ street has the lamp-lit fronts around it and not the night sky's blue.
   hot spots gone, the street is darker than before at a fixed exposure
   (about 30%). That light was the sun counted a second time.
 - The cubemap is used as it was taken where the sky light is at its default
-  strength (the sky light is turned down to 0.35 because nothing shades it;
-  the cubemap has the houses' shade in it). The Level menu's IBL slider moves
+  strength. (The sky light is turned down to 0.35 because nothing shades it;
+  the cubemap has the houses' shade in it.) The Scene menu's IBL slider moves
   both. With the lamps on it counts for 0.35: the square is the best-lit
   place in the scene, and the lamps are in the picture next to what they
   light.
-- It is taken twice while the demo starts (the second has the first one's
-  light in it) and again when the light has changed: the sun has turned 15
+- It is taken twice while the scene loads (the second has the first one's
+  light in it). It is taken again when the light has changed: the sun has turned 15
   degrees (4 when it is low), the lamps have come on or gone off, the
   exposure was set by hand. In between it is dimmed and brightened with the
   sun's height. A face costs the frame it is drawn in about as much again
   (the sun's shadow maps are drawn for that view too: 14 to 30 ms on the RX
-  6850M XT), so later cubemaps are taken a face at a time with seven frames
+  6850M XT). So later cubemaps are taken a face at a time with seven frames
   between, at most one cubemap in two seconds. With a steady light it costs
-  nothing; with the day cycle running the average frame rate is 3% lower
+  nothing. With the day cycle running the average frame rate is 3% lower
   (71 against 74 FPS) and the 1% low is 48 against 64; through dusk, the
   worst case, 60 against 64.
 - Under Solari it is not taken: the rays find the houses themselves.
@@ -1117,17 +1090,17 @@ The room itself needed two more things:
   filled with blue light and its glossy surfaces reflected the sky. Three
   reflection probes (`LightProbe` with `EnvironmentMapLight::solid_color`)
   cover the room with an even warm white: 120 cd/m2 by day, 6 at night,
-  following the sun. A probe is a box and the room is not (its two street
-  fronts are 95 degrees apart and the door cuts the corner), so there are
+  following the sun. A probe is a box and the room is not: its two street
+  fronts are 95 degrees apart and the door cuts the corner. So there are
   three boxes: one ending inside each front's wall, and one behind the door,
   turned to it and ending just inside it. `BISTRO_INTERIOR_PROBE=0` leaves
   them out.
 - **An exposure that follows the picture.** By day the room is about 100
   times darker than the street. The **Auto exposure** row (on by default)
-  puts Bevy's `AutoExposure` on the camera: it measures the picture and
-  corrects it towards a target that depends on how bright the picture was (a
-  floor for dark pictures; a brighter picture keeps a third of what it has
-  over the floor, so a sunlit square stays brighter than a shaded street).
+  puts Bevy's `AutoExposure` on the camera. It measures the picture and
+  corrects it towards a target that depends on how bright the picture was.
+  There is a floor for dark pictures; a brighter picture keeps a third of what it has
+  over the floor, so a sunlit square stays brighter than a shaded street.
   The exposure the day/night cycle or the slider sets is where the
   measurement starts. It also makes the day street about as bright as in
   Bevy's published pictures, which the fixed EV100 13.5 was nearly two stops
@@ -1161,10 +1134,10 @@ scene's readme (ORCA, Amazon Lumberyard Bistro):
 
 Open: reflections outdoors come from one cubemap, so they are not right in
 place (Bevy's screen-space reflections need deferred rendering and do not
-apply to transmissive surfaces); refraction in the interior's liquids and
-glasses; blended surfaces behind glass are not drawn (Bevy issue 8742: the
-drinks are opaque for that reason, water in a glass is still missing); and
-lamp emission, which is a fixed screen brightness: auto exposure brightens
+apply to transmissive surfaces). Refraction in the interior's liquids and
+glasses is not simulated. Blended surfaces behind glass are not drawn (Bevy issue 8742: the
+drinks are opaque for that reason, water in a glass is still missing).
+Lamp emission is a fixed screen brightness: auto exposure brightens
 the lamps with the rest of a dark picture.
 
 ### Lighting fixes (why the earlier shots looked bottom-lit and blown out)
@@ -1222,7 +1195,7 @@ removed. The two inside are at eye height for the scene (it is built about
 
 - Normal maps need textures prepared by the current `bistro_texprep`. With
   textures from before 2026-12-05 the scene looks lit from below: run
-  `cargo run -p bistro_texprep --release -- --redo-normals assets/bistro/Textures`
+  `cargo run -p bistro_texprep --release -- --redo-normals packs/bistro/Textures`
   (or start with `--no-normals`).
 - Fake GI is disabled by default (`BISTRO_FAKE_GI=1` enables it at 15%). Its
   spot lights point upward by construction, so full strength reads as light
@@ -1231,9 +1204,9 @@ removed. The two inside are at eye height for the scene (it is built about
   direction, roughly right in place, and the square's wherever you are.
 - With the day cycle running, a new cubemap of the street is taken every few
   seconds: six single frames that take about twice as long. It is what the
-  benchmark's 1% low now shows, because the tour runs through dusk: 36 FPS
-  against 64 without the cubemap on the RX 6850M XT (average 84 against 89),
-  7 against 15 on the A18 Pro. `BISTRO_STREET_PROBE=0` leaves it out.
+  benchmark's 1% low now shows, because the tour runs through dusk. The 1% low
+  is 36 FPS against 64 without the cubemap on the RX 6850M XT (average 84 against 89),
+  and 7 against 15 on the A18 Pro. `BISTRO_STREET_PROBE=0` leaves it out.
 - With auto exposure on, the picture takes a second or two to settle after a
   jump between a bright and a dark place (stepping in from the street).
 - Walk mode has floor clamping only. It does not collide with walls, curbs,
@@ -1241,21 +1214,21 @@ removed. The two inside are at eye height for the scene (it is built about
 - While the day/night cycle runs, the manual sun sliders are overridden by the
   cycle; dragging one disables the cycle and returns manual control.
 - With cloud shade on, a cloud shades the whole scene at once (no shadow
-  edge crosses it), the clouds are not in the sky light, and a screenshot
+  edge crosses it) and the clouds are not in the sky light. A screenshot then
   depends on where the clouds have drifted to. It is off by default, so
   pictures match from run to run; the sky itself still shows the clouds
   (`BISTRO_CLOUDS=0` for an empty sky).
 - Leaves, plants and curtains do not let light through by default. With
   translucency on (the menu's row, `BISTRO_TRANSLUCENCY=1`) their
   brightness depends on the light behind them and does not hold steady
-  across the AO techniques and lighting conditions; it is not part of the
+  across the AO techniques and lighting conditions. It is not part of the
   benchmark or of the reference scene (`remaining-work.md`).
-- Solari is slow, and grainy without a denoiser; it does not run on DX12 or
+- Solari is slow, and grainy without a denoiser. It does not run on DX12 or
   on the Iris Xe, leaves the trees without shadows, and on the A18 Pro lights
-  with the sun only; see Solari above. Under it
+  with the sun only (see Solari above). Under it
   the scene is darker in the shade than rasterised: the sky light is traced,
   and the rasterised picture's light probe is not used.
-- CORTAO is the demo's AO since 2026-12-06 (it was Bevy VBAO): it costs the
+- CORTAO is the demo's AO since 2026-12-06 (it was Bevy VBAO). It costs the
   least and, of the three techniques measured against it, is the closest to
   ray-traced occlusion (README, "Measured against ray-traced occlusion"). Its 16 rays are noisier than VBAO
   before the temporal filter: its seed changes every frame and TAA or an
@@ -1268,12 +1241,13 @@ removed. The two inside are at eye height for the scene (it is built about
   root or copy `nvngx_dlss*.dll` next to it.
 - DLSS here means Super Resolution, Frame Generation (x2) and Ray
   Reconstruction (as Solari's denoiser). Multi-frame generation is not
-  wired in. The package does not carry Ray Reconstruction's library
-  (`nvngx_dlssd.dll`) yet: it runs where NVIDIA's driver has fetched its own
-  copy, and reports "runtime not found" elsewhere.
+  wired in. A build with the `dlss` feature downloads Ray Reconstruction's library
+  (`nvngx_dlssd.dll`) with the rest of the SDK, and `cargo xtask dist` packages
+  it. Without the library, Ray Reconstruction runs where NVIDIA's driver has
+  its own copy, and reports "runtime not found" elsewhere.
 - The scene is about 3.7M triangles and ~745 MB of assets (1.8 GB of BC7
-  textures once `bistro_texprep` has added mips); expect a slow first load and
-  several GB of VRAM. The textures are held on the GPU only (see "Scene
+  textures once `bistro_texprep` has added mips). Expect a slow first load and
+  several GB of GPU memory. The textures are held on the GPU only (see "Scene
   textures live on the GPU only" above); the meshes are in memory twice.
 - **DX12 used to be 2-4x slower than Vulkan** because Bevy turned bindless
   materials off on DX12. The workspace patches Bevy for that
@@ -1283,8 +1257,8 @@ removed. The two inside are at eye height for the scene (it is built about
   (above). Vulkan is 22.6 FPS there and still the launcher's default.
 - **XeSS on the Iris Xe needs Intel's own driver bound to the GPU.** The
   ASUS driver 31.0.101.3962 returns `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`.
-  Installing Intel's driver is not enough on the validation laptop: the ASUS driver
-  matches the GPU's full hardware id, so Windows ranks it higher and Windows
+  Installing Intel's driver is not enough on the validation laptop. The ASUS driver
+  matches the GPU's full hardware id, so Windows ranks it higher. Windows
   Update put it back about a minute after Intel's installer finished
   (2026-12-04, `setupapi.dev.log`: two "Install Windows Update driver"
   sections run by `wuaucltcore.exe`; Optimus and XG Mobile switching do not
@@ -1318,7 +1292,7 @@ matrix.
 Performance baseline (Intel Iris Xe, RTX 3050 Ti, RX 6850M XT; Vulkan and
 DX12; every AO technique and upscaler) with frame-phase analysis and Iris Xe
 tuning: [`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md).
-Reproduce it with `scriptsench_matrix.ps1 -GpuTimings`.
+Reproduce it with `scripts\bench_matrix.ps1 -GpuTimings`.
 
 ## License / attribution
 
@@ -1327,5 +1301,5 @@ The environment maps, fake-GI light rig, sun transform, bookshop camera preset,
 and material-handling reference come from DGriffin91/bevy_bistro_scene
 (Apache-2.0). The San Giuseppe Bridge HDRI is by Greg Zaal / Poly Haven, CC0.
 Keep the notices from
-`assets/bistro/LICENSE.txt` and `assets/bistro/ATTRIBUTION.md` with any
+`packs/bistro/LICENSE.txt` and `packs/bistro/ATTRIBUTION.md` with any
 redistribution of the assets. See [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).

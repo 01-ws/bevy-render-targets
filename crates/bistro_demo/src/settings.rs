@@ -1,4 +1,4 @@
-//! The Bistro demo's menu bar: General, Level, Graphics, Display and Debug,
+//! The demo's menu bar: General, Scene, Graphics, Display and Debug,
 //! each a dropdown of settings. A heading opens its menu and closes the one
 //! that was open; `H` hides the bar.
 //!
@@ -26,6 +26,9 @@ use bevy_render_targets::{
     LightingTechnique, RenderFeatures, RendererCapabilities, SolariDenoiser, SolariDenoiserReasons,
     UpscalerQuality, UpscalerReasons, UpscalerTechnique, active_solari_denoiser,
 };
+
+use bevy_render_scatter::{DetailPreset, ScatterDetail};
+use bevy_render_weather::{Weather, WeatherKind};
 
 use crate::{
     CameraMode, ContactShadowLights, DayNight, PerfKnobs, SceneDetail, SkyRequest, SunLight,
@@ -59,7 +62,7 @@ const THUMB_SIZE: f32 = 10.0;
 pub const DEFAULT_SUN_AZIMUTH: f32 = -43.6;
 pub const DEFAULT_SUN_ELEVATION: f32 = 55.0;
 
-/// Sun placement controlled by the panel. The direction is rebuilt from these
+/// Sun placement set in the Scene menu. The direction is rebuilt from these
 /// two values whenever either slider changes.
 #[derive(Resource, Clone, Copy)]
 pub struct LightingState {
@@ -98,7 +101,7 @@ enum Menu {
     /// The camera, and the keys.
     General,
     /// The scene's day, sky, lamps and clouds.
-    Level,
+    Scene,
     /// How the picture is made: anti-aliasing, ambient occlusion, lighting,
     /// shadows and detail.
     Graphics,
@@ -111,7 +114,7 @@ enum Menu {
 impl Menu {
     const ALL: [Self; 5] = [
         Self::General,
-        Self::Level,
+        Self::Scene,
         Self::Graphics,
         Self::Display,
         Self::Debug,
@@ -120,7 +123,7 @@ impl Menu {
     fn title(self) -> &'static str {
         match self {
             Self::General => "GENERAL",
-            Self::Level => "LEVEL",
+            Self::Scene => "SCENE",
             Self::Graphics => "GRAPHICS",
             Self::Display => "DISPLAY",
             Self::Debug => "DEBUG",
@@ -137,7 +140,7 @@ struct MenuHeader(Menu);
 struct MenuDropdown(Menu);
 
 /// The menu that is open, if any. All are closed at the start, unless
-/// `BISTRO_MENU=general|level|graphics|display|debug` opens one (for
+/// `BISTRO_MENU=general|scene|graphics|display|debug` opens one (for
 /// screenshots).
 #[derive(Resource)]
 struct OpenMenu(Option<Menu>);
@@ -160,9 +163,15 @@ struct WidgetButton(ButtonKind);
 #[derive(Clone, Copy, PartialEq)]
 enum ButtonKind {
     SwapDayNight,
+    /// A layer of the shown scene, by its place in the scene's list: a
+    /// button for each place, shown while the scene has a layer there.
+    ToggleLayer(usize),
 }
 
-/// A setting with a few named values. It is one row of the panel: its name,
+/// The most layers of a scene the Scene menu has buttons for.
+const LAYER_BUTTONS: usize = 8;
+
+/// A setting with a few named values. It is one row of a menu: its name,
 /// and the current value between two arrows that step through the values.
 /// Only what this GPU, driver and graphics API can run (and the application
 /// has not locked) is stepped through, as in any game's settings; a row with
@@ -188,12 +197,27 @@ enum SelectorKind {
     ContactShadows,
     /// Full or Half ([`SceneDetail::lamp_range_full`]).
     LampRange,
+    /// On or Off ([`SceneDetail::lamp_shadows`]).
+    LampShadows,
     /// High or Low ([`SceneDetail::clouds_high`]).
     CloudQuality,
     Lamps,
     Translucency,
     Clouds,
     CloudShade,
+    /// The scene's camera effects (`bevy_render_targets::CameraEffects`), each
+    /// on or off: what is out of focus, what moved in the frame, haze round
+    /// the view, dark corners, a warmer picture.
+    DepthOfField,
+    MotionBlur,
+    Haze,
+    Vignette,
+    WarmGrade,
+    /// The weather ([`bevy_render_weather::Weather`]).
+    Weather,
+    /// How much of a scene's scatter is drawn
+    /// ([`bevy_render_scatter::ScatterDetail`]).
+    ScatterDetail,
     DayCycle,
     AutoExposure,
     Mode,
@@ -228,6 +252,8 @@ enum Choice {
     AoView(CortaoDisplay),
     Mode(CameraMode),
     Camera(usize),
+    Weather(WeatherKind),
+    Scatter(DetailPreset),
     /// On or off; for an AO resolution, half or full; for a quality, high
     /// or low.
     Flag(bool),
@@ -245,6 +271,28 @@ pub(crate) const CAMERA_NAMES: [&str; 7] = [
     "Dining room",
 ];
 
+/// Which of the scene's camera effects are on, as the rows show them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EffectRows {
+    depth_of_field: bool,
+    motion_blur: bool,
+    haze: bool,
+    vignette: bool,
+    warm: bool,
+}
+
+impl EffectRows {
+    fn of(effects: &bevy_render_targets::CameraEffects) -> Self {
+        Self {
+            depth_of_field: effects.depth_of_field.is_some(),
+            motion_blur: effects.motion_blur.is_some(),
+            haze: effects.air.is_some_and(|air| air.density > 0.0),
+            vignette: effects.vignette > 0.0,
+            warm: effects.grade.temperature > 0.0,
+        }
+    }
+}
+
 /// What the selectors read: the settings as they are, and what can run.
 #[derive(Clone)]
 struct PanelState {
@@ -261,6 +309,13 @@ struct PanelState {
     clouds: bool,
     /// The clouds dim the sun (`Clouds::shade`).
     cloud_shade: bool,
+    /// The scene's camera effects that are on.
+    effects: EffectRows,
+    /// The weather asked for.
+    weather: WeatherKind,
+    /// The scatter's detail; a detail that is none of the four reads as
+    /// the nearest below it.
+    scatter: DetailPreset,
     camera: usize,
     presentation: Presentation,
     fullscreen: bool,
@@ -386,11 +441,19 @@ impl SelectorKind {
             | Self::ShadowQuality
             | Self::ContactShadows
             | Self::LampRange
+            | Self::LampShadows
             | Self::CloudQuality
             | Self::Lamps
             | Self::Translucency
             | Self::Clouds
             | Self::CloudShade
+            | Self::DepthOfField
+            | Self::MotionBlur
+            | Self::Haze
+            | Self::Vignette
+            | Self::WarmGrade
+            | Self::Weather
+            | Self::ScatterDetail
             | Self::DayCycle
             | Self::AutoExposure
             | Self::Mode
@@ -462,11 +525,19 @@ impl SelectorKind {
             Self::ShadowQuality => "Shadow quality",
             Self::ContactShadows => "Contact shadows",
             Self::LampRange => "Lamp light range",
+            Self::LampShadows => "Lamp shadows",
             Self::CloudQuality => "Cloud quality",
             Self::Lamps => "Lamps",
             Self::Translucency => "Translucency",
             Self::Clouds => "Clouds",
             Self::CloudShade => "Cloud shade",
+            Self::DepthOfField => "Depth of field",
+            Self::MotionBlur => "Motion blur",
+            Self::Haze => "Haze",
+            Self::Vignette => "Vignette",
+            Self::WarmGrade => "Warm grade",
+            Self::Weather => "Weather",
+            Self::ScatterDetail => "Scatter detail",
             Self::DayCycle => "Day cycle",
             Self::AutoExposure => "Auto exposure",
             Self::Mode => "Camera mode (Alt+F)",
@@ -543,6 +614,8 @@ impl SelectorKind {
             ]
             .map(Choice::AoView)
             .to_vec(),
+            Self::Weather => WeatherKind::ALL.map(Choice::Weather).to_vec(),
+            Self::ScatterDetail => DetailPreset::ALL.map(Choice::Scatter).to_vec(),
             Self::Mode => vec![
                 Choice::Mode(CameraMode::Static),
                 Choice::Mode(CameraMode::Walk),
@@ -557,11 +630,17 @@ impl SelectorKind {
             | Self::SunShadows
             | Self::ShadowQuality
             | Self::LampRange
+            | Self::LampShadows
             | Self::CloudQuality
             | Self::Lamps
             | Self::Translucency
             | Self::Clouds
             | Self::CloudShade
+            | Self::DepthOfField
+            | Self::MotionBlur
+            | Self::Haze
+            | Self::Vignette
+            | Self::WarmGrade
             | Self::DayCycle
             | Self::AutoExposure
             | Self::WindowMode
@@ -614,6 +693,9 @@ impl SelectorKind {
             Self::LampRange => {
                 Choice::Flag(state.detail.is_none_or(|detail| detail.lamp_range_full))
             }
+            Self::LampShadows => {
+                Choice::Flag(state.detail.is_some_and(|detail| detail.lamp_shadows))
+            }
             Self::CloudQuality => {
                 Choice::Flag(state.detail.is_none_or(|detail| detail.clouds_high))
             }
@@ -621,6 +703,13 @@ impl SelectorKind {
             Self::Translucency => Choice::Flag(state.knobs.translucency),
             Self::Clouds => Choice::Flag(state.clouds),
             Self::CloudShade => Choice::Flag(state.cloud_shade),
+            Self::DepthOfField => Choice::Flag(state.effects.depth_of_field),
+            Self::MotionBlur => Choice::Flag(state.effects.motion_blur),
+            Self::Haze => Choice::Flag(state.effects.haze),
+            Self::Vignette => Choice::Flag(state.effects.vignette),
+            Self::WarmGrade => Choice::Flag(state.effects.warm),
+            Self::Weather => Choice::Weather(state.weather),
+            Self::ScatterDetail => Choice::Scatter(state.scatter),
             Self::DayCycle => Choice::Flag(state.day_cycle),
             Self::AutoExposure => Choice::Flag(state.knobs.auto_exposure),
             Self::Mode => Choice::Mode(state.mode),
@@ -661,7 +750,11 @@ impl SelectorKind {
             (Self::CloudShade | Self::CloudQuality, _) if !state.clouds => false,
             // The scene's quality settings come with the scene.
             (
-                Self::ShadowQuality | Self::ContactShadows | Self::LampRange | Self::CloudQuality,
+                Self::ShadowQuality
+                | Self::ContactShadows
+                | Self::LampRange
+                | Self::LampShadows
+                | Self::CloudQuality,
                 _,
             ) if state.detail.is_none() => false,
             // Solari traces the sun's shadows: no shadow maps, no contact
@@ -781,12 +874,12 @@ impl SelectorKind {
             (Self::WindowMode, Choice::Flag(fullscreen)) => {
                 if fullscreen { "Fullscreen" } else { "Windowed" }.into()
             }
+            (_, Choice::Weather(kind)) => kind.label().into(),
+            (_, Choice::Scatter(preset)) => preset.label().into(),
             (_, Choice::Mode(CameraMode::Static)) => "Static".into(),
             (_, Choice::Mode(CameraMode::Walk)) => "Walk".into(),
             (_, Choice::Mode(CameraMode::Fly)) => "Fly".into(),
-            (_, Choice::Camera(index)) => {
-                CAMERA_NAMES.get(index).copied().unwrap_or("Camera").into()
-            }
+            (_, Choice::Camera(index)) => crate::scenes::camera_name(index).into(),
             (
                 Self::CacaoResolution | Self::HbaoResolution | Self::CortaoResolution,
                 Choice::Flag(half),
@@ -811,7 +904,7 @@ struct SelectorArrow {
 #[derive(Component, Clone, Copy)]
 struct SelectorValue(SelectorKind);
 
-/// Selects Solari's denoiser, as the panel's Denoiser row does: each
+/// Selects Solari's denoiser, as the menu's Denoiser row does: each
 /// denoiser comes with the ReSTIR setting it was measured best with, and the
 /// ReSTIR row changes it from there.
 pub(crate) fn select_denoiser(features: &mut RenderFeatures, denoiser: SolariDenoiser) {
@@ -819,11 +912,11 @@ pub(crate) fn select_denoiser(features: &mut RenderFeatures, denoiser: SolariDen
     features.solari_restir = denoiser.default_restir();
 }
 
-/// The static camera the panel shows: the last one the view was put on.
+/// The static camera the menu shows: the last one the view was put on.
 #[derive(Resource, Clone, Copy)]
 pub(crate) struct ShownCamera(pub(crate) usize);
 
-/// Puts the view on static camera `index`, as the panel's Static camera row
+/// Puts the view on static camera `index`, as the menu's Static camera row
 /// does (a capture plan's `camera` too): the camera jumps there, temporal
 /// history is cut, and free movement stops. `false` when there is no such
 /// camera (the last two are not there without the dining room).
@@ -1141,6 +1234,8 @@ struct MenuSettings<'w, 's> {
     reflection: Option<Res<'w, ReflectionResolution>>,
     /// Where a heavy row's change goes.
     staged: ResMut<'w, Staged>,
+    weather: ResMut<'w, Weather>,
+    scatter: ResMut<'w, ScatterDetail>,
 }
 
 /// The same, to read.
@@ -1152,6 +1247,8 @@ struct MenuSettingsRead<'w, 's> {
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     reflection: Option<Res<'w, ReflectionResolution>>,
     staged: Res<'w, Staged>,
+    weather: Res<'w, Weather>,
+    scatter: Res<'w, ScatterDetail>,
 }
 
 /// A heading was pressed: open its menu, or close it if it is open.
@@ -1536,7 +1633,7 @@ fn spawn_settings(
         });
 
     commands
-        .entity(dropdown(Menu::Level))
+        .entity(dropdown(Menu::Scene))
         .with_children(|panel| {
             section_label(panel, "SKY");
             panel.spawn(selector_row(SelectorKind::DayCycle));
@@ -1547,6 +1644,21 @@ fn spawn_settings(
                     "Go to night (N)",
                 ));
             });
+            // The shown scene's layers: each loaded with the scene, and
+            // switched in and out here.
+            panel
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    row_gap: px(4.0),
+                    column_gap: px(4.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for index in 0..LAYER_BUTTONS {
+                        row.spawn(widget_button(ButtonKind::ToggleLayer(index), 120.0, ""));
+                    }
+                });
             panel.spawn(selector_row(SelectorKind::AutoExposure));
             for kind in [
                 ParamKind::SunIntensity,
@@ -1560,6 +1672,8 @@ fn spawn_settings(
             }
             section_label(panel, "SCENE");
             panel.spawn(selector_row(SelectorKind::Lamps));
+            panel.spawn(selector_row(SelectorKind::Weather));
+            panel.spawn(selector_row(SelectorKind::ScatterDetail));
             panel.spawn(selector_row(SelectorKind::Clouds));
             panel.spawn(selector_row(SelectorKind::CloudShade));
             panel.spawn(param_slider_bundle(spec(ParamKind::CloudCover)));
@@ -1580,6 +1694,12 @@ fn spawn_settings(
                     ..default()
                 },
             ));
+            section_label(panel, "LENS");
+            panel.spawn(selector_row(SelectorKind::DepthOfField));
+            panel.spawn(selector_row(SelectorKind::MotionBlur));
+            panel.spawn(selector_row(SelectorKind::Haze));
+            panel.spawn(selector_row(SelectorKind::Vignette));
+            panel.spawn(selector_row(SelectorKind::WarmGrade));
             section_label(panel, "ANTI-ALIASING");
             panel.spawn(selector_row(SelectorKind::Upscaler));
             panel.spawn((
@@ -1682,6 +1802,7 @@ fn spawn_settings(
 
             section_label(panel, "DETAIL");
             panel.spawn(selector_row(SelectorKind::LampRange));
+            panel.spawn(selector_row(SelectorKind::LampShadows));
             hint(
                 panel,
                 "Half: each lamp lights half as far, which saves frame time \
@@ -1992,6 +2113,16 @@ fn on_widget_button(
     };
     match button.0 {
         ButtonKind::SwapDayNight => day_night.request = Some(SkyRequest::Swap),
+        ButtonKind::ToggleLayer(index) => {
+            // A layer this GPU is not offered can be switched off, not on.
+            let layers = crate::scenes::layers();
+            if layers
+                .get(index)
+                .is_some_and(|layer| layer.on || layer.offered())
+            {
+                crate::scenes::set_layer(index, None);
+            }
+        }
     }
 }
 
@@ -2020,6 +2151,8 @@ pub(crate) struct MenuRows<'w, 's> {
     menu: MenuSettings<'w, 's>,
     knobs: Option<ResMut<'w, PerfKnobs>>,
     clouds: ResMut<'w, Clouds>,
+    effects: ResMut<'w, crate::scenes::SceneEffects>,
+    authored: Res<'w, crate::scenes::SceneEffectsAuthored>,
     shown_camera: ResMut<'w, ShownCamera>,
     commands: Commands<'w, 's>,
 }
@@ -2041,6 +2174,9 @@ impl MenuRows<'_, '_> {
             knobs: self.knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
             clouds: self.clouds.enabled,
             cloud_shade: self.clouds.shade,
+            effects: EffectRows::of(&self.effects.0),
+            weather: self.menu.weather.kind().unwrap_or_default(),
+            scatter: scatter_preset(&self.menu.scatter),
             camera: self.shown_camera.0,
             presentation: *self.menu.presentation,
             fullscreen: self.menu.windows.single().is_ok_and(is_fullscreen),
@@ -2091,6 +2227,11 @@ impl MenuRows<'_, '_> {
                     detail.lamp_range_full = value;
                 }
             }
+            (SelectorKind::LampShadows, Choice::Flag(value)) => {
+                if let Some(detail) = menu.detail.as_mut() {
+                    detail.lamp_shadows = value;
+                }
+            }
             (SelectorKind::CloudQuality, Choice::Flag(value)) => {
                 if let Some(detail) = menu.detail.as_mut() {
                     detail.clouds_high = value;
@@ -2126,6 +2267,54 @@ impl MenuRows<'_, '_> {
             }
             (SelectorKind::Clouds, Choice::Flag(value)) => self.clouds.enabled = value,
             (SelectorKind::CloudShade, Choice::Flag(value)) => self.clouds.shade = value,
+            // The scene's camera effects. On is what the scene's manifest
+            // says of it, or a setting that shows at a few metres.
+            (SelectorKind::DepthOfField, Choice::Flag(value)) => {
+                let authored = self.authored.0.depth_of_field;
+                self.effects.0.depth_of_field =
+                    value.then(|| authored.unwrap_or(bevy_render_targets::Focus::at(4.0)));
+            }
+            (SelectorKind::MotionBlur, Choice::Flag(value)) => {
+                let authored = self.authored.0.motion_blur;
+                self.effects.0.motion_blur = value.then(|| authored.unwrap_or_default());
+            }
+            (SelectorKind::Haze, Choice::Flag(value)) => {
+                let authored = self.authored.0.air.filter(|air| air.density > 0.0);
+                // Off keeps the air a scene's own fog volumes are seen through.
+                self.effects.0.air = if value {
+                    Some(authored.unwrap_or_default())
+                } else {
+                    self.authored.0.air.map(|air| bevy_render_targets::Air {
+                        density: 0.0,
+                        ..air
+                    })
+                };
+            }
+            (SelectorKind::Vignette, Choice::Flag(value)) => {
+                let authored = self.authored.0.vignette;
+                self.effects.0.vignette = if value {
+                    if authored > 0.0 { authored } else { 0.4 }
+                } else {
+                    0.0
+                };
+            }
+            (SelectorKind::WarmGrade, Choice::Flag(value)) => {
+                self.effects.0.grade = if value {
+                    bevy_render_targets::Grade {
+                        temperature: 0.02,
+                        saturation: 1.05,
+                        ..default()
+                    }
+                } else {
+                    self.authored.0.grade
+                };
+            }
+            (SelectorKind::Weather, Choice::Weather(kind)) => {
+                self.menu.weather.set(kind, WEATHER_CHANGE);
+            }
+            (SelectorKind::ScatterDetail, Choice::Scatter(preset)) => {
+                *self.menu.scatter = preset.detail();
+            }
             (SelectorKind::DayCycle, Choice::Flag(_)) => {
                 self.day_night.request = Some(SkyRequest::ToggleCycle);
             }
@@ -2181,9 +2370,25 @@ fn on_selector_arrow(activate: On<Activate>, arrows: Query<&SelectorArrow>, mut 
     rows.set_light(arrow.kind, choice);
 }
 
+/// The preset a scatter detail is; one set by hand reads as the nearest
+/// preset that asks for no more.
+fn scatter_preset(detail: &ScatterDetail) -> DetailPreset {
+    DetailPreset::of(detail).unwrap_or_else(|| {
+        DetailPreset::ALL
+            .into_iter()
+            .rev()
+            .find(|preset| preset.detail().triangles_per_pixel <= detail.triangles_per_pixel)
+            .unwrap_or(DetailPreset::Low)
+    })
+}
+
+/// How long the weather takes to turn when a person asks for another, in
+/// seconds: long enough to see the sky close, short enough to wait for.
+const WEATHER_CHANGE: f32 = 8.0;
+
 /// The menu rows the dev API's `bistro.set` takes that a capture plan's
 /// `set` does not, by key (`docs/dev-api.md`).
-const ROW_KEYS: [(&str, SelectorKind); 24] = [
+const ROW_KEYS: [(&str, SelectorKind); 32] = [
     ("frame_generation", SelectorKind::FrameGen),
     ("vbao_quality", SelectorKind::VbaoQuality),
     ("cacao_quality", SelectorKind::CacaoQuality),
@@ -2196,9 +2401,17 @@ const ROW_KEYS: [(&str, SelectorKind); 24] = [
     ("contact_shadows", SelectorKind::ContactShadows),
     ("lamps", SelectorKind::Lamps),
     ("lamp_range", SelectorKind::LampRange),
+    ("lamp_shadows", SelectorKind::LampShadows),
     ("clouds", SelectorKind::Clouds),
     ("cloud_quality", SelectorKind::CloudQuality),
     ("cloud_shade", SelectorKind::CloudShade),
+    ("depth_of_field", SelectorKind::DepthOfField),
+    ("motion_blur", SelectorKind::MotionBlur),
+    ("haze", SelectorKind::Haze),
+    ("vignette", SelectorKind::Vignette),
+    ("warm_grade", SelectorKind::WarmGrade),
+    ("weather", SelectorKind::Weather),
+    ("scatter", SelectorKind::ScatterDetail),
     ("translucency", SelectorKind::Translucency),
     ("street_reflections", SelectorKind::StreetReflections),
     ("window", SelectorKind::WindowMode),
@@ -2304,6 +2517,12 @@ impl MenuRows<'_, '_> {
     /// Makes the light rows of `rows` at once, as their arrows do.
     pub(crate) fn set_light_rows(&mut self, rows: &[RowChoice]) {
         for row in rows.iter().filter(|row| !row.kind.heavy()) {
+            // A script that asks for rain wants to look at rain, not wait
+            // for the sky to close and the street to get wet.
+            if let Choice::Weather(kind) = row.choice {
+                self.menu.weather.set(kind, 0.0);
+                continue;
+            }
             self.set_light(row.kind, row.choice);
         }
     }
@@ -2372,6 +2591,7 @@ fn update_selectors(
     menu: MenuSettingsRead,
     knobs: Option<Res<PerfKnobs>>,
     clouds: Res<Clouds>,
+    effects: Res<crate::scenes::SceneEffects>,
     mut shown_camera: ResMut<ShownCamera>,
     mut street_probe: Local<Option<bool>>,
     mut rows: Query<(&SelectorRow, &mut Node)>,
@@ -2403,6 +2623,9 @@ fn update_selectors(
         knobs: knobs.as_deref().copied().unwrap_or(KNOBS_DEFAULT),
         clouds: clouds.enabled,
         cloud_shade: clouds.shade,
+        effects: EffectRows::of(&effects.0),
+        weather: menu.weather.kind().unwrap_or_default(),
+        scatter: scatter_preset(&menu.scatter),
         camera: shown_camera.0,
         presentation: *menu.presentation,
         fullscreen: menu.windows.single().is_ok_and(is_fullscreen),
@@ -2445,6 +2668,13 @@ fn update_selectors(
             )
         } else {
             kind.text(kind.shown(&state))
+        };
+        // The weather takes its seconds to turn: without a word a person
+        // sees nothing happen and presses again.
+        let label = if kind == SelectorKind::Weather && !menu.weather.settled() {
+            format!("{label} (changing)")
+        } else {
+            label
         };
         if text.0 != label {
             text.0 = label;
@@ -2903,12 +3133,26 @@ fn update_button_visuals(
         &mut BackgroundColor,
         &mut BorderColor,
         &Children,
+        &mut Node,
     )>,
     mut text_query: Query<&mut Text>,
 ) {
-    for (button, hovered, pressed, mut background, mut border, children) in &mut buttons {
+    let layers = crate::scenes::layers();
+    for (button, hovered, pressed, mut background, mut border, children, mut node) in &mut buttons {
+        // A layer's button is there while the scene has that layer.
+        if let ButtonKind::ToggleLayer(index) = button.0 {
+            let display = if index < layers.len() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+            if node.display != display {
+                node.display = display;
+            }
+        }
         let selected = match button.0 {
             ButtonKind::SwapDayNight => day_night.swap.is_some(),
+            ButtonKind::ToggleLayer(index) => layers.get(index).is_some_and(|layer| layer.on),
         };
         style_button(
             &mut background,
@@ -2926,6 +3170,18 @@ fn update_button_visuals(
                 "Go to day (N)"
             }
             .to_string(),
+            ButtonKind::ToggleLayer(index) => layers.get(index).map_or(String::new(), |layer| {
+                if layer.on && crate::scenes::layer_loading(index) {
+                    // A big layer takes seconds to come in the first time.
+                    format!("{} (loading)", layer.name)
+                } else if layer.on || layer.offered() {
+                    layer.name.to_string()
+                } else if layer.missing {
+                    format!("{} (not installed)", layer.name)
+                } else {
+                    format!("{} (not on this GPU)", layer.name)
+                }
+            }),
         };
         if let Some(&child) = children.first()
             && let Ok(mut text) = text_query.get_mut(child)
@@ -2993,11 +3249,15 @@ mod tests {
                 shadows_high: true,
                 contact_shadows: ContactShadowLights::Off,
                 lamp_range_full: true,
+                lamp_shadows: true,
                 clouds_high: true,
             }),
             knobs: KNOBS_DEFAULT,
             clouds: true,
             cloud_shade: false,
+            effects: EffectRows::default(),
+            weather: WeatherKind::Clear,
+            scatter: DetailPreset::Medium,
             camera: 1,
             presentation: Presentation::from_env(),
             fullscreen: false,
@@ -3382,7 +3642,7 @@ mod tests {
     }
 
     /// Every row of the menus.
-    const ALL_ROWS: [SelectorKind; 35] = [
+    const ALL_ROWS: [SelectorKind; 43] = [
         SelectorKind::Upscaler,
         SelectorKind::UpscalerQuality,
         SelectorKind::FrameGen,
@@ -3400,11 +3660,19 @@ mod tests {
         SelectorKind::ShadowQuality,
         SelectorKind::ContactShadows,
         SelectorKind::LampRange,
+        SelectorKind::LampShadows,
         SelectorKind::CloudQuality,
         SelectorKind::Lamps,
         SelectorKind::Translucency,
         SelectorKind::Clouds,
         SelectorKind::CloudShade,
+        SelectorKind::DepthOfField,
+        SelectorKind::MotionBlur,
+        SelectorKind::Haze,
+        SelectorKind::Vignette,
+        SelectorKind::WarmGrade,
+        SelectorKind::Weather,
+        SelectorKind::ScatterDetail,
         SelectorKind::DayCycle,
         SelectorKind::AutoExposure,
         SelectorKind::Mode,

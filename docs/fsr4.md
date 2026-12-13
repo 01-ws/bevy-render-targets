@@ -3,16 +3,16 @@
 AMD FSR Upscaling 4 is the only upscaler in this workspace that runs AMD's own
 code rather than a port of it. It is implemented on DirectX 12 in
 `crates/bevy_upscalers` (`src/fsr4.rs`, enabled by the `fsr4` feature, compiled
-on Windows only), through AMD's signed runtime from FSR SDK 2.4 and the
+on Windows only). It runs through AMD's signed runtime from FSR SDK 2.4 and the
 `fsr-sdk` crate. It is validated on the RX 6850M XT. There is no Vulkan path
 yet.
 
 The integration is strict. AMD's loader picks a provider for the device it is
 given, and on a GPU that cannot run FSR 4 it picks FSR 3.1.6 without saying so.
 Running that under the FSR 4 name would be a different upscaler with a
-different picture and cost, so this integration asks the runtime which provider
-it selected and reports FSR 4 as unavailable, with the provider named, when it
-is not 4.x. Nothing stands in.
+different picture and cost. So this integration asks the runtime which provider
+it selected. When it is not 4.x, it reports FSR 4 as unavailable, with the
+provider named. Nothing stands in.
 
 ## What runs
 
@@ -30,7 +30,7 @@ for the demo; the demo's `full` feature includes it.
 
 The DLLs are not in the repository. On Windows x64 a build with
 `auto-install` (which `bevy_render_targets`' `fsr4` feature, and so the
-demo's default build, turns on) downloads and caches them, see "Finding the
+demo's default build, turns on) downloads and caches them; see "Finding the
 runtime". `scripts/fetch_vendor_sdks.ps1` can still put the SDK under
 `vendor/`, and `scripts/stage_vendor_runtimes.ps1` copy the two DLLs into
 `target/debug` and `target/release`. A packaged build takes them from
@@ -54,12 +54,12 @@ render at the render resolution, with the camera sized to it
     -> UI
 ```
 
-`upscale` runs first in `FrameGenSystems::Upscale`
-(`Core3dSystems::EarlyPostProcess`). It records the resource transitions with
-wgpu, stores the frame's inputs on the view, and returns. `upscale_deferred`
-runs straight after it, after `ApplyDeferred`: it flushes wgpu's command
-buffers, so everything recorded for the view so far is submitted, then records
-FSR 4 and executes it. From `FrameGenSystems::Upscale` on, the picture is at
+`upscale` runs in `FrameGenSystems::Upscale`
+(`Core3dSystems::EarlyPostProcess`), after `copy_inputs`. It records the
+resource transitions with wgpu, stores the frame's inputs on the view, and
+returns. `upscale_deferred` runs straight after it, after `ApplyDeferred`. It
+flushes wgpu's command buffers, so everything recorded for the view so far is
+submitted, then records FSR 4 and executes it. From `FrameGenSystems::Upscale` on, the picture is at
 output resolution, as with the other temporal techniques.
 
 ## Finding the runtime
@@ -67,20 +67,22 @@ output resolution, as with the other temporal techniques.
 `find_dll` (`crates/bevy_upscalers/src/runtime_dll.rs`) looks for
 `amd_fidelityfx_upscaler_dx12.dll` in this order:
 
-1. `BEVY_RENDER_TARGETS_FSR4_DLL`, if it names an existing file; The older name `CORTAO_FSR4_DLL` still works, with a deprecation warning.
+1. `BEVY_RENDER_TARGETS_FSR4_DLL`, if it names an existing file (the older
+   name `CORTAO_FSR4_DLL` still works, with a deprecation warning);
 2. the executable's own directory;
 3. the current directory;
 4. `$CARGO_MANIFEST_DIR/target/runtime`, which is what `cargo run` finds after
    the staging script has run;
 5. with `auto-install`, the copy the build provisioned:
-   `<target>/vendor-runtimes/FidelityFX-SDK-2.4.0/`, looked for in the folders above the
-   executable (up to six, enough for cargo's test programs), and taken only when both DLLs there
-   have their pinned SHA-256; they are then kept open, unwritable, for the
-   life of the process. The loader is loaded first, by its full path, so that
-   the upscaler finds it by name as it would next to the executable.
+   `<target>/vendor-runtimes/FidelityFX-SDK-2.4.0/`. It is looked for in the
+   folders above the executable (up to six, enough for cargo's test programs),
+   and taken only when both DLLs there have their pinned SHA-256. They are
+   then kept open, unwritable, for the life of the process. The loader is
+   loaded first, by its full path, so that the upscaler finds it by name as it
+   would next to the executable.
 
 The loader DLL is shipped beside it, and the staging script and `cargo xtask
-dist` copy both; steps 1 to 4 only look for the upscaler DLL. When no step
+dist` copy both. Steps 1 to 4 only look for the upscaler DLL. When no step
 finds a file, the reason is reported at startup and the camera renders
 native:
 
@@ -88,22 +90,22 @@ native:
 FSR 4 runtime not found: deploy amd_fidelityfx_upscaler_dx12.dll next to the executable or set BEVY_RENDER_TARGETS_FSR4_DLL (a build with bevy_upscalers' auto-install feature provisions it)
 ```
 
-That is not reported like a GPU that cannot run FSR 4:
+That is not reported like a GPU that cannot run FSR 4.
 `UpscalerStatus::fsr4_runtime_missing` is set, and the benchmark writes the
 reason as `upscaler_failed` with `upscaler_missing_runtime: true` instead of
-`upscaler_unavailable`, so a test matrix on a machine without the runtime
-fails instead of passing without FSR 4.
+`upscaler_unavailable`. A test matrix on a machine without the runtime
+therefore fails instead of passing without FSR 4.
 
 ### Provisioned at build time
 
 The `fsr4` feature of `bevy_render_targets` (and so of `bistro_demo`, where it
 is on by default) turns on `bevy_upscalers/auto-install`. On Windows x64 the
 build script of `bevy_upscalers` then downloads the FSR SDK 2.4.0 tag archive
-from AMD's GitHub repository (about 250 MB), takes only the two DLLs out of
-`Kits/FidelityFX/signedbin`, checks each against its pinned SHA-256 (GitHub
-builds tag archives on request, so the archive itself has no fixed hash), and
-caches them in `<target>/vendor-runtimes/FidelityFX-SDK-2.4.0/`; the archive
-is deleted. Later builds find the files there and download nothing; `cargo
+from AMD's GitHub repository (about 250 MB) and takes only the two DLLs out of
+`Kits/FidelityFX/signedbin`. It checks each against its pinned SHA-256 (GitHub
+builds tag archives on request, so the archive itself has no fixed hash) and
+caches them in `<target>/vendor-runtimes/FidelityFX-SDK-2.4.0/`. The archive
+is deleted. Later builds find the files there and download nothing. `cargo
 clean` removes them, and a deleted file comes back with the next build. The
 pins are in `crates/bevy_upscalers/src/runtime_pins.rs`, the same as in
 `scripts/fetch_vendor_sdks.ps1`. By building with the feature you accept
@@ -115,16 +117,16 @@ the DLLs next to it, which is what `cargo xtask dist` does (it takes them
 from the cache too).
 
 Without the network, put `FidelityFX-SDK-v2.4.0.zip` in that folder by hand
-and build again, or set `BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD` to build without
-provisioning (the game then reports the runtime missing unless it is deployed
-some other way).
+and build again. Or set `BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD` to build without
+provisioning; the game then reports the runtime missing unless it is deployed
+some other way.
 
 Nothing else about FSR 4 is configurable through `FrameGenSettings`: there is
 no settings struct, no path list and no project identifier, unlike DLSS.
 
 ## Provider selection
 
-The order of calls is the whole story:
+The calls, in order:
 
 1. `MovableRuntime::load(&dll)` loads the signed upscaler DLL and resolves its
    exports.
@@ -134,10 +136,10 @@ The order of calls is the whole story:
 4. `upscaler.provider()` returns the selected provider's name, which for this
    runtime is its version string.
 
-At startup `available()` does exactly this with a throwaway context, 32x32
+At startup `available()` does this with a throwaway context, 32x32
 upscaled to 64x64, reads the name, and drops the context. That probe is also
-the only proof that the DLL loads and that a context can be created at all; a
-broken runtime fails here rather than on the player's first frame.
+the only proof that the DLL loads and that a context can be created at all. A
+broken runtime fails here, not on the player's first frame.
 
 A name that starts with `4` (after trimming) is FSR 4. Anything else is
 reported as unavailable, with the provider in the message and in
@@ -151,7 +153,7 @@ Outcomes:
 
 | Device | Provider | Result |
 | --- | --- | --- |
-| AMD RX 6850M XT, DX12 (RDNA 2) | 4.1.2 | available; the panel shows "FSR 4 version 4.1.2" |
+| AMD RX 6850M XT, DX12 (RDNA 2) | 4.1.2 | available; the menu bar shows "FSR 4 version 4.1.2" |
 | Intel Iris Xe, DX12 | 3.1.6 | unavailable, provider named |
 | NVIDIA RTX 3050 Ti, DX12 | 3.1.6 | unavailable, provider named |
 | any Vulkan device, runtime present | n/a | "FSR 4 needs a DirectX 12 device" |
@@ -159,12 +161,11 @@ Outcomes:
 The last row is not a provider decision: `device.as_hal::<Dx12>()` returns
 `None` on Vulkan and the constructor stops there, after the DLL lookup.
 
-Two descriptions elsewhere are looser than the code. The comment at the top of
-`fsr4.rs` says the loader selects FSR 4 on RDNA 3/4, and `docs/targets.md` says
-FSR 4 "runs through its FSR 3.1.6 fallback on RDNA 2". The validated part is
+One description elsewhere is looser than the code. The comment at the top of
+`fsr4.rs` says the loader selects FSR 4 on RDNA 3/4. The validated part is
 RDNA 2 and it reports 4.1.2, so neither a comment nor a generation table
-decides: the provider does. AMD's published support list is RX 6000/7000/9000 and select Ryzen AI / Z2
-parts.
+decides: the provider does. AMD's published support list is RX 6000/7000/9000
+and select Ryzen AI / Z2 parts.
 
 ## What it is given
 
@@ -174,33 +175,33 @@ parts.
 | Depth | `R32Float`, reversed-Z, infinite far plane | `DepthConvention::ReversedInfinite`, `CameraParameters::new_infinite(near, fov_y, 1.0)` |
 | Motion vectors | `Rg16Float`, previous to current, in UV | multiplied by `(-render_width, -render_height)`: current to previous, in pixels |
 | Jitter | `TemporalJitter`, in render pixels | negated: Bevy jitters the projection, which moves the picture the other way |
-| Frame time | real delta, clamped to 0.1–100 ms | `FrameTimeMillis` |
+| Frame time | real delta, clamped to 0.1 to 100 ms | `FrameTimeMillis` |
 | Exposure | Bevy's HDR path | `ExposureMode::Automatic` and `ExposureInput::Automatic`; no 1x1 exposure texture |
 | History | `Upscaling::reset`, or a frame the upscaler did not run | `HistoryAction::Reset` |
 
 The depth convention is fixed to infinite on this path. `CameraFrame` exists
 only for perspective cameras, and Bevy's perspective projection is infinite
 reverse-Z even when `far` is finite (`far` is a culling distance, not a depth
-clip), so `prepare_upscalers` builds every upscaler with `depth_infinite: true`
+clip). So `prepare_upscalers` builds every upscaler with `depth_infinite: true`,
 and the constructor keeps the flag for other renderers. The finite branch in
 `evaluate` (`CameraParameters::new(near, far, fov_y, aspect)`) is therefore not
 exercised here; `aspect` comes from the output size.
 
 Exposure is automatic because Bevy owns exposure in the HDR camera path. FSR 4
-derives a value from the colour signal and the frame time, which avoids
+derives a value from the colour signal and the frame time. That avoids
 plumbing a 1x1 exposure texture through the render graph for a value the
 upscaler can estimate itself.
 
 Motion vectors need the sign and the scale explained. Bevy's prepass writes
 where each pixel came from, in texture coordinates; FSR wants the way back to
 the previous frame, in pixels. Multiplying by the negative render size does
-both in one step, which is exactly what `MotionVectorScale::Native` means: a
+both in one step, which is what `MotionVectorScale::Native` means: a
 literal multiplier applied to the UV displacement.
 
 Jitter is a Halton (2, 3) sequence offset by −0.5, wrapped over
 `jitter_phase_count`. That count is computed as
 `ceil(8 * (output_width / render_width)^2)`, the formula AMD's FSR 3.1 query
-uses, with one difference: that query truncates and this rounds up, so at
+uses, with one difference. That query truncates and this rounds up, so at
 Balanced (1.7×) it is 24 rather than 23. Either is a valid sequence length and
 the count is not reported to the runtime; it only sets how long the jitter
 takes to repeat. The binding also exposes the selected provider's own
@@ -223,7 +224,7 @@ Upscaling {
 MetalFX, then FSR 3.1, then FSR 1. On an AMD machine whose runtime offers 4.x,
 `Auto` is FSR 4.
 
-Quality sets the render size per axis, rounded down:
+Quality sets the render size per axis, rounded up:
 
 | Quality | Ratio | Render size for 1920x1200 |
 | --- | ---: | --- |
@@ -239,18 +240,18 @@ sharpness field to set. Use Bevy's `ContrastAdaptiveSharpening` after
 upscaling if a picture needs it.
 
 The camera requirements are the same as the other temporal techniques, and
-they are checked every frame: `Msaa::Off`, a viewport that covers the whole
-target, `Hdr` (the target must be `RGBA16Float`), `TemporalJitter`,
+they are checked every frame. They are `Msaa::Off`, a viewport that covers the
+whole target, `Hdr` (the target must be `RGBA16Float`), `TemporalJitter`,
 `DepthPrepass` and `MotionVectorPrepass`. `Upscaling` brings `Hdr`, the
 jitter, the mip bias and both prepasses itself. A view that lacks one is not
 upscaled at all: it renders at full resolution, with a one-time warning for
 the MSAA, viewport, format and jitter cases. There is no error to handle and no
-partial mode: the picture is simply native that frame.
+partial mode: the picture is native that frame.
 
 `reset` forgets the history for one frame and clears itself. The upscaler also
 resets whenever it did not run for the previous frame, through its `fresh`
-flag, so a resize, a missing prepass or a failed frame does not leave history
-from before it.
+flag. A resize, a missing prepass or a failed frame therefore does not leave
+history from before it.
 
 A context is created for one pair of sizes and one depth convention, so a
 change of technique, quality or output size builds a new one. The first build
@@ -258,7 +259,7 @@ is immediate; later ones wait for twelve frames of a stable size
 (`ResizeGate`), which keeps a dragged window edge from rebuilding every frame.
 Until the new context exists the camera renders at full resolution. Unlike FSR
 3.1, whose pipelines compile on a worker thread, FSR 4 is built on the render
-thread (`Building::Done`), inside `prepare_upscalers`; the frame that starts the
+thread (`Building::Done`), inside `prepare_upscalers`. The frame that starts the
 build is the frame that pays for it.
 
 Frame generation is not part of this path. `FrameGenSupport::max_multiplier`
@@ -266,7 +267,7 @@ returns 1 for FSR 4, and the crate's frame-generation selection only considers
 DLSS and FSR 3.1. `bevy_render_targets` removes `FrameGeneration` outright
 when the upscaler is FSR 4, so the demo never asks. A hand-built
 `FrameGeneration` left on `Auto` beside an FSR 4 upscaler would resolve to FSR
-3.1 frame generation if FSR 3.1 is available; an explicit `Technique::Fsr4`
+3.1 frame generation if FSR 3.1 is available. An explicit `Technique::Fsr4`
 generates nothing.
 
 ## Reporting
@@ -283,7 +284,7 @@ comes up:
 
 The demo turns that into the line under the anti-aliasing row: "FSR 4 version
 4.1.2" in the normal colour, or "FSR 4: not available. <reason>" in the warning
-colour. A failed frame is separate from an unavailable technique: it goes to
+colour. A failed frame is separate from an unavailable technique. It goes to
 `last_upscaler_error()` and `UpscalerReasons::failure`, the view drops its
 upscaler, and the next frame renders native.
 
@@ -310,11 +311,11 @@ allocators, and one fence, on wgpu's device and queue:
    the allocator is reused only when the fence's completed value says the GPU
    is done with it.
 
-There is no CPU wait anywhere in this path: unlike the XeSS and DLSS paths,
-FSR 4 never calls `CommandLists::wait`. If recording fails, the list is closed
-whatever happened, because a list that is not closed cannot be reset again;
-the error is reported, the upscaler is marked broken, and the next frame
-renders full resolution.
+There is no CPU wait per frame in this path. `CommandLists::wait` is called
+only when the context is dropped, so that the GPU is done with it before it is
+destroyed. If recording fails, the list is closed whatever happened, because a
+list that is not closed cannot be reset again. The error is reported, the
+upscaler is marked broken, and the next frame renders full resolution.
 
 ## Validation
 
@@ -349,7 +350,7 @@ What they say:
 
 - On RDNA 2, FSR 4 4.1.2 costs more than it saves: 60.1 against 70.1 native.
   No profile was taken, so the split between the model's cost and the
-  submission is not established here; what is established is the frame rate,
+  submission is not established here. What is established is the frame rate,
   and `docs/remaining-work.md` records the same conclusion. FSR 3.1 or XeSS is
   the recommendation on that GPU.
 - Native AA is not a free comparison: 29.6 FPS on the pre-fix build against
@@ -365,7 +366,7 @@ What they say:
 FSR 3.1.6 is a different algorithm from 4.x: analytical rather than learned,
 and the same family as the WGSL port (3.1.4) this workspace already ships for
 every GPU. If the FSR 4 setting quietly ran it, a settings menu would claim a
-technique the player is not getting, and every FSR 4 comparison in these docs
+technique the player is not getting. Every FSR 4 comparison in these docs
 would be measuring 3.1.6. Reporting the provider costs one string and keeps
 the name honest. It also makes the failure mode obvious: a GPU that cannot run
 FSR 4 gets FSR 3.1 or XeSS, chosen deliberately, rather than a silent
@@ -376,7 +377,7 @@ substitution.
 - **Vulkan.** `fsr-sdk` 0.3 has no Vulkan backend; its reserved `vulkan`
   feature deliberately fails to compile. AMD's SDK 2.4 does ship
   `amd_fidelityfx_upscaler_vk.dll` and a Vulkan loader in
-  `Kits/FidelityFX/signedbin`, so the runtime exists; what is missing is a
+  `Kits/FidelityFX/signedbin`, so the runtime exists. What is missing is a
   binding and the hand-off from a `wgpu-hal` Vulkan device. `support_matrix.md`
   now says "not wired (no Vulkan backend in `fsr-sdk`)" in the Vulkan row,
   which is true of this integration, not of the vendor SDK.
@@ -392,7 +393,7 @@ substitution.
 - **The HDR creation flag.** `UpscalerOptions::set_high_dynamic_range` is left
   off and the input colour space stays at its linear default, while the colour
   is `RGBA16F` scene-linear before tonemapping. Nothing here has been compared
-  against a reference for highlight handling; if a scene with very bright
+  against a reference for highlight handling. If a scene with very bright
   highlights clips, that flag is the first thing to try.
 
 ## When it does not run

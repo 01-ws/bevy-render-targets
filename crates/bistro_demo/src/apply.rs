@@ -333,7 +333,7 @@ pub(crate) fn apply_order(fields: &[Field], from: &Heavy, to: &Heavy) -> Vec<Fie
 pub(crate) struct Staged {
     target: Option<Heavy>,
     fields: Vec<Field>,
-    /// Apply was pressed (or `Enter`, Restore, the menu fuzz).
+    /// Apply was pressed (by a person or the menu fuzz), or `Enter`.
     apply_requested: bool,
 }
 
@@ -434,8 +434,9 @@ pub(crate) struct Confirming {
 pub(crate) struct DisplayConfirm(pub Option<Confirming>);
 
 impl DisplayConfirm {
-    /// What the display is to be saved as: what was confirmed, not what is
-    /// on trial.
+    /// The display as last confirmed: `running`, with a change that is on
+    /// trial put back.
+    #[cfg(test)]
     pub(crate) fn confirmed(&self, mut running: Heavy) -> Heavy {
         if let Some(confirming) = &self.0 {
             if confirming.fullscreen {
@@ -564,8 +565,7 @@ impl HeavyRead<'_, '_> {
     }
 }
 
-/// An Apply happened: the safe-mode notice goes and saving resumes
-/// (`persist.rs`).
+/// An Apply happened.
 #[derive(Message, Clone, Copy, Debug)]
 pub(crate) struct Applied;
 
@@ -666,8 +666,7 @@ pub(crate) fn apply_staged(
     }
     if !mode.immediate {
         // One display change on trial at a time. A request made while the
-        // confirmation is open waits for it: the press (or a safe-mode
-        // Restore) is not lost.
+        // confirmation is open waits for it: the press is not lost.
         if confirm.0.is_some() {
             return;
         }
@@ -1217,7 +1216,7 @@ mod tests {
             confirm_outcome(&confirming, Some(ConfirmAnswer::Keep), 3.0),
             Some(ConfirmAnswer::Keep)
         );
-        // What is saved meanwhile is the display as it was.
+        // Meanwhile the confirmed display is the display as it was.
         let mut trial = running();
         trial.fullscreen = true;
         let confirm = DisplayConfirm(Some(confirming));

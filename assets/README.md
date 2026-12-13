@@ -1,21 +1,32 @@
 # Assets
 
-Everything here is third-party material, adapted for this project. None of it
-is covered by the repository's MIT licence; each folder carries its own.
+Everything here but `packs/proving-ground/` is third-party material, adapted
+for this project. None of that is covered by the repository's MIT licence;
+each folder carries its own.
 
 | Folder | What | Licence | Details |
 | --- | --- | --- | --- |
-| `bistro/` | Amazon Lumberyard Bistro (ORCA), glTF 2.0 + KTX2, with our changes | CC BY 4.0 | [`bistro/ATTRIBUTION.md`](bistro/ATTRIBUTION.md), [`bistro/LICENSE.txt`](bistro/LICENSE.txt) |
-| `bistro/BistroExteriorFakeGI.gltf` | Fill-light rig from DGriffin91/bevy_bistro_scene, unchanged | Apache-2.0 | [`LICENSE-APACHE-2.0.txt`](LICENSE-APACHE-2.0.txt) |
-| `environment_maps/` | San Giuseppe Bridge HDRI (Greg Zaal, Poly Haven), prefiltered cubemaps from DGriffin91/bevy_bistro_scene, unchanged | CC0 (the HDRI), Apache-2.0 (the prefiltered files) | [`environment_maps/ATTRIBUTION.md`](environment_maps/ATTRIBUTION.md) |
+| `packs/proving-ground/` | The Proving Ground, the demo that ships: made by scripts in this repository (`scripts/range/make_range.py`, `scripts/gallery/make_gallery.py`) | MIT | `packs/proving-ground/pack.toml` |
+| `packs/classroom/` | The Classroom (Christophe Seux's Blender demo): its manifest, picture and notices. Its one GLB (97 MB) is not here: the demo downloads it from its publisher | CC0 1.0 | [`packs/classroom/ATTRIBUTION.md`](packs/classroom/ATTRIBUTION.md), [`packs/classroom/LICENSE.txt`](packs/classroom/LICENSE.txt) |
+| `environment_maps/` | San Giuseppe Bridge HDRI (Greg Zaal, Poly Haven), prefiltered cubemaps from DGriffin91/bevy_bistro_scene, unchanged | CC0 (the HDRI), Apache-2.0 (the prefiltered files) | [`environment_maps/ATTRIBUTION.md`](environment_maps/ATTRIBUTION.md), [`LICENSE-APACHE-2.0.txt`](LICENSE-APACHE-2.0.txt) |
 
-Under git the `.bin` and `.ktx2` files are Git LFS objects (`.gitattributes`
-at the top of the project): run `git lfs install` before adding or cloning
-them, or `git lfs pull` in a clone made without it.
+The Bistro and Jungle Ruins are packs of their own, each in a repository of
+its own, with its own licence and attribution files
+([`docs/packs.md`](../docs/packs.md)): `bevy-brt-demo-bistro` and
+`bevy-brt-demo-jungle-ruins`. An installed pack lives in `packs/`, next
+to this folder, and is not part of this repository.
+
+`packs/sponza/` here holds a manifest and the main menu's picture of the
+demo, and nothing else. The manifest tells the demo where Intel publishes
+the scene, and the demo downloads it from there when it is asked for. None
+of Intel's files is in this repository.
+
+Under git the `.glb`, `.bin` and `.ktx2` files are Git LFS objects
+(`.gitattributes` at the top of the project): run `git lfs install` before
+adding or cloning them, or `git lfs pull` in a clone made without it.
 
 `cargo xtask dist` copies this folder into the package as it is, notices
-included. The package carries `ATTRIBUTION.md` and `LICENSE.txt` with the
-files; CC BY 4.0 requires both to travel with them.
+included.
 
 Not included: the `pisa_*` environment maps that come with
 `DGriffin91/bevy_bistro_scene` (made from the Pisa light probe of the USC ICT

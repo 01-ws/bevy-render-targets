@@ -1,9 +1,8 @@
 //! The launcher: `launcher.toml` next to it (in a macOS application bundle,
 //! in `Contents/Resources`) names the game.
 //!
-//! - Shows the menu, or starts the game straight away when the player ticked
-//!   "Don't ask again" and that GPU and API are still here, or when there is
-//!   nothing to choose (one GPU with one API).
+//! - Shows the menu every time. Only when there is nothing to choose (one GPU
+//!   with one API) does it start the game straight away.
 //! - Hold Shift while starting it, or pass `--choose`, to get the menu anyway.
 //! - `--list` prints the GPUs and APIs found, and exits.
 //! - Every other argument is passed on to the game.
@@ -15,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bevy_render_launcher::{
-    Backend, Choice, Gpu, LauncherConfig, detect, launch, launch_in_place, only_option,
+    Backend, Gpu, LauncherConfig, detect, launch, launch_in_place, only_option,
 };
 use eframe::egui;
 
@@ -61,16 +60,6 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let remembered = Choice::load(&config.title);
-
-    if error.is_none()
-        && !choose
-        && let Some(choice) = remembered.as_ref().filter(|choice| choice.skip_menu)
-        && let Some((_, api)) = choice.find(&gpus)
-        && launch_in_place(&config, &base, Some(api), &extra_args).is_ok()
-    {
-        return ExitCode::SUCCESS;
-    }
 
     // One GPU with one API: nothing to ask.
     if error.is_none()
@@ -81,7 +70,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let mut menu = Menu::new(config, base, gpus, remembered, extra_args);
+    let mut menu = Menu::new(config, base, gpus, extra_args);
     menu.error = error;
     // The height is fitted to the contents after the first frame.
     let options = eframe::NativeOptions {
@@ -112,7 +101,6 @@ struct Menu {
     extra_args: Vec<OsString>,
     gpu: usize,
     backend: Option<Backend>,
-    skip_menu: bool,
     error: Option<String>,
 }
 
@@ -121,17 +109,14 @@ impl Menu {
         config: LauncherConfig,
         base: PathBuf,
         gpus: Vec<Gpu>,
-        remembered: Option<Choice>,
         extra_args: Vec<OsString>,
     ) -> Self {
-        let found = remembered.as_ref().and_then(|choice| choice.find(&gpus));
-        let gpu = found.map_or(0, |(index, _)| index);
-        let backend = found
-            .map(|(_, api)| api.backend)
-            .or_else(|| gpus.get(gpu).and_then(|gpu| config.default_backend(gpu)));
+        // The menu opens on the first GPU found and the API the game prefers
+        // on it. The launcher keeps nothing between runs.
+        let gpu = 0;
+        let backend = gpus.get(gpu).and_then(|gpu| config.default_backend(gpu));
         Self {
             height: 0.0,
-            skip_menu: remembered.is_some_and(|choice| choice.skip_menu),
             config,
             base,
             gpus,
@@ -148,13 +133,6 @@ impl Menu {
         let api = gpu
             .zip(self.backend)
             .and_then(|(gpu, backend)| gpu.api(backend));
-        if let (Some(gpu), Some(api)) = (gpu, api)
-            && let Err(error) =
-                Choice::new(gpu, api.backend, self.skip_menu).save(&self.config.title)
-        {
-            // Not worth stopping the game for.
-            eprintln!("launcher: could not remember the choice: {error}");
-        }
         let mut args = self.extra_args.clone();
         if let Some(mode) = mode.and_then(|index| self.config.modes.get(index)) {
             args.extend(mode.args.iter().map(OsString::from));
@@ -224,15 +202,12 @@ impl eframe::App for Menu {
                     .into_iter()
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
-                    .join(" · ");
+                    .join(" ");
                 if !line.is_empty() {
                     ui.indent(backend.env_value(), |ui| ui.weak(line));
                 }
             }
 
-            ui.add_space(8.0);
-            ui.checkbox(&mut self.skip_menu, "Don't ask again")
-                .on_hover_text("Hold Shift while starting the launcher to see this menu again.");
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }

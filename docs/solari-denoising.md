@@ -31,7 +31,7 @@ Reasons a machine reports (examples from the two GPUs here):
   not an NVIDIA GPU". Solari keeps running, without a denoiser.
 - A build without `dlss`: "built without the `dlss` feature".
 - A device without what Solari needs (DX12 in wgpu 30): "Solari does not run
-  here: ...", for both denoisers.
+  here: ...", for all three denoisers.
 
 Availability is asked of the device and the runtime, never read from a GPU's
 name: `Svgf` needs what Solari needs (the device's features), and DLSS RR
@@ -92,13 +92,15 @@ the Bistro, are unaffected.
 
 ### The runtime library
 
-Ray Reconstruction needs `nvngx_dlssd.dll`. The SDK copy the build fetches
-(`target/dlss-sdk/v310.9.16`) holds `nvngx_dlss.dll` and `nvngx_dlssg.dll`
-only; `build.rs` never asked for the third one.
+Ray Reconstruction needs `nvngx_dlssd.dll`. On 2026-12-06 the SDK copy the
+build fetches (`target/dlss-sdk/v310.9.16`) held `nvngx_dlss.dll` and
+`nvngx_dlssg.dll` only. Since 2026-12-09 `build.rs` downloads the third one
+too, with `auto-install`, for Windows and Linux.
 
-On the validation machines it runs anyway: NGX loads the copy NVIDIA's driver service
-downloaded (`C:\ProgramData\NVIDIA\NGX\models\dlssd\versions\20318480\`,
-which is 310.9.16).
+On the validation machines it ran without the SDK's copy: NGX loads the copy
+NVIDIA's driver service downloaded
+(`C:\ProgramData\NVIDIA\NGX\models\dlssd\versions\20318480\`, which is
+310.9.16).
 
 Nothing depends on the file to build or to run. NGX is asked whether the
 feature is available. If it says yes, Ray Reconstruction runs, whoever brought
@@ -114,9 +116,9 @@ To ship it: `scripts/fetch_vendor_sdks.ps1` downloads it into `vendor/`
 with the other two DLSS libraries
 (`lib/Windows_x86_64/rel/nvngx_dlssd.dll` of the tag `v310.9.16`,
 48,343,664 bytes, checked against the id git gives the file in NVIDIA's
-repository), and `cargo xtask dist` packages it from there. The build script
-does not fetch it. Linux (`libnvidia-ngx-dlssd.so.310.9.16`, same tag) is
-not covered by the script.
+repository). `cargo xtask dist` packages it from there. Linux
+(`libnvidia-ngx-dlssd.so.310.9.16`, same tag) is not covered by that script;
+the build script downloads it with `auto-install`.
 
 ### Result on the RTX 3050 Ti
 
@@ -126,7 +128,7 @@ Without a denoiser the same views are grain, and with ReSTIR off they are
 also far too dark (most likely TAA rejecting the few very bright samples;
 not investigated).
 
-The cost is the problem on this 4 GB card. At full resolution Ray
+The cost is the problem on this 4 GB GPU. At full resolution Ray
 Reconstruction takes about 27 ms per frame (see the table below). It is an
 upscaler, and that is how it has to be used here: at Performance quality the
 frame rate is above the un-denoised full-resolution one.
@@ -144,9 +146,9 @@ With `SolariLighting::restir` on (`restir.wesl`, two passes), the path goes
 into a reservoir instead, and the pixel may swap it for a better one:
 
 1. Temporal reuse. The reservoir the same surface held last frame is found
-   through the motion vectors and the previous frame's G-buffer and depth
-   (which Bevy keeps for this, a second copy of both), and merged with the new
-   path. `confidence_weight_cap` limits how many frames one sample can live.
+   through the motion vectors and the previous frame's G-buffer and depth,
+   and merged with the new path. Bevy keeps a second copy of both for this.
+   `confidence_weight_cap` limits how many frames one sample can live.
 2. Spatial reuse. The reservoir of one random neighbour within 30 pixels is
    merged as well.
 3. Shading. The surviving sample lights the pixel.
@@ -189,7 +191,7 @@ RTX 3050 Ti Laptop (4 GB), driver 621.40:
 (*) Both attempts were overlapped by another demo run on the same GPU
 before the XG Mobile went back to AMD. The night row is the clean one.
 
-What each denoiser costs on this card, from the rows above: DLSS-RR at full
+What each denoiser costs on this GPU, from the rows above: DLSS-RR at full
 resolution 27 ms (32.3 to 17.2 FPS), SVGF at full resolution 6 ms (32.3 to
 26.9 FPS).
 
@@ -220,8 +222,8 @@ demo now follows it unless `BISTRO_SOLARI_RESTIR` is set.
 
 ### In motion (fly-through, 2026-12-06)
 
-ReSTIR's reuse helps most when the camera moves and history is thin, so the
-defaults above were checked on the camera tour (51 s around the square,
+ReSTIR's reuse helps most when the camera moves and history is thin. The
+defaults above were therefore checked on the camera tour (51 s around the square,
 through dusk into night), with pictures taken along the way
 (`BISTRO_BENCH_MOTION=tour BISTRO_TOUR_SHOTS=n`).
 
@@ -302,7 +304,7 @@ is kept for when the denoiser is switched off.
   `supportsDevice:` says yes), `FrameGenSupport::metalfx_denoiser` and
   `UpscalerStatus::metalfx_denoiser`. A camera asks for it with the same
   `RayReconstruction` marker and the same `RayReconstructionGuides` as DLSS
-  RR; the guides gained a texture with the roughness alone, which MetalFX
+  RR. The guides gained a texture with the roughness alone, which MetalFX
   wants apart from the normals.
 - Conventions, taken from Bevy's open PR (bevyengine/bevy#26306) and checked
   on the A18 Pro: world-space normals in RGBA16F, perceptual roughness in
@@ -317,11 +319,11 @@ is kept for when the denoiser is switched off.
   its previous frame has been submitted. Bevy submits a frame at a time, so
   the demo never waits; a test that recorded several frames before
   submitting any hung there.
-- `bevy_render_targets`: the guide pass writes the roughness texture;
-  `denoiser.rs` has the value, its reason ("MetalFX does not run here:
-  ..." off Apple, the runtime's own where macOS is older than 26), `upscales()` for the two
-  denoisers that take the upscaler's place, and the policy lock
-  `metalfx-denoiser`.
+- `bevy_render_targets`: the guide pass writes the roughness texture.
+  `denoiser.rs` has the value and its reason ("MetalFX does not run here:
+  ..." off Apple, the runtime's own where macOS is older than 26). It also
+  has `upscales()` for the two denoisers that take the upscaler's place.
+  `policy.rs` has the policy lock `metalfx-denoiser`.
 - Test on the Mac: `the_denoiser_keeps_a_flat_wall_flat` (a grey wall goes
   in at 0.25 with noise-free guides and comes out between 0.2498 and 0.2510).
 
@@ -335,17 +337,17 @@ view, Solari, `dist` build:
 | none, MetalFX's temporal scaler | on | 14.0 | 7.1 |
 
 The picture is free of grain, and small text (the menu board) is sharper
-than behind SVGF; thin wires against the sky (the hanging lamps) smear a
+than behind SVGF. Thin wires against the sky (the hanging lamps) smear a
 little. That is said of what is lit: Solari on this Mac lights with the sun
-only (see "Per machine"), so most of this view is dark with any denoiser. It costs about 6 ms a frame more than SVGF with the temporal scaler
-on this GPU. Left out, as with Ray Reconstruction: primary surface
-replacement for mirrors.
+only (see "Per machine"), so most of this view is dark with any denoiser. It
+costs about 6 ms a frame more than SVGF with the temporal scaler on this GPU.
+Left out, as with Ray Reconstruction: primary surface replacement for mirrors.
 
 ### SVGF with every upscaler
 
 SVGF runs at render resolution, between Solari and whatever the camera
 upscales with. Every upscaler of `bevy_upscalers` renders into the corner of
-the full-size textures (`MainPassResolutionOverride`), and the filter works
+the full-size textures (`MainPassResolutionOverride`). The filter works
 on that corner, so there is one path for all of them. `effective_upscaler`
 leaves the camera's selection alone (unit test
 `ray_reconstruction_takes_the_place_of_the_upscaler` goes through all seven).
@@ -392,9 +394,9 @@ day and night cycle (51 s, dev build on Windows, release build on the Mac):
 | A18 Pro | Metal | 2816x1484 | MetalFX Performance | 6.9 | 167 ms | `target/tmp/denoise/mac_svgf2_tour.png` |
 
 Still views on the same settings: RX 6850M XT with FSR 3.1 Quality 32.8 FPS
-and with FSR 1 Performance 50.3 (before the two changes); RTX 3050 Ti with
-DLSS SR Performance 44.1, against 42.2 for DLSS RR at Performance; A18 Pro
-with MetalFX Performance 6.9, against 8.2 without a denoiser. The tour shot
+and with FSR 1 Performance 50.3 (before the two changes). RTX 3050 Ti with
+DLSS SR Performance: 44.1, against 42.2 for DLSS RR at Performance. A18 Pro
+with MetalFX Performance: 6.9, against 8.2 without a denoiser. The tour shot
 on the RX 6850M XT was 4 FPS lower with its four screenshots, which cost
 frames.
 
@@ -415,7 +417,8 @@ before glass is drawn:
    variance of the light's luminance over those frames is kept alongside.
 2. Four a-trous passes, 5x5 taps at 1, 2, 4 and 8 pixels apart. A neighbour
    counts by how well its normal, its distance (against the surface's own
-   slope) and its luminance (against the pixel's variance) match.
+   slope) and its luminance (against the variance of the 3x3 pixels around
+   the pixel) match.
 3. The last pass multiplies the surface colour back in, adds the emissive
    light and writes the view target. Sky pixels are not touched.
 
@@ -473,7 +476,7 @@ translucency, cloud shade, clouds, the atmosphere, glass and its
 transmission step, the street's and the room's probes, the dining room, the
 reduced scene profile, the upscaler, the metalness maps, flat materials. The
 sun's direct light and its shadows are right, and so are sky reflections on
-glossy surfaces, so rays and the acceleration structure work; what fails is
+glossy surfaces, so rays and the acceleration structure work. What fails is
 what needs a hit's mesh and material data (emissive triangles as lights,
 the world cache's bounce). Not looked into further.
 

@@ -20,10 +20,17 @@ import package::render::rgb9e5;
 @if(MORPH_TARGETS)
 // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 // See https://github.com/gfx-rs/naga/issues/2416
-fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex  {
+/// bevy-render-targets patch (CHALLENGES P18): `index` must be the entry point's own
+/// `vertex_no_morph.index`. naga's HLSL adds the draw's base vertex to `@builtin(vertex_index)`
+/// only where the entry point reads it; in a struct handed to another function (as
+/// `decompress_vertex` keeps it in `vertex_in.index`) it is Direct3D's `SV_VertexID`, without
+/// the base vertex. Subtracting `first_vertex_index` from that reads another mesh's morph
+/// targets, or none: on Direct3D 12 a morphed mesh that is not first in its slab did not morph.
+/// The same naga issue as for `instance_index` below (naga#2416).
+fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32, index: u32) -> UncompressedVertex  {
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
-    let vertex_index = vertex.index - first_vertex;
+    let vertex_index = index - first_vertex;
     let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
 
     let weight_count = morph::layer_count(morph_descriptor_index);
@@ -49,10 +56,10 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
 ///
 /// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 /// See https://github.com/gfx-rs/naga/issues/2416
-fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
+fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32, index: u32) -> UncompressedVertex {
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
-    let vertex_index = vertex.index - first_vertex;
+    let vertex_index = index - first_vertex;
     let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
     let weight_count = morph::layer_count(morph_descriptor_index);
     for (var i: u32 = 0u; i < weight_count; i ++) {
@@ -72,7 +79,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 @if(MORPH_TARGETS)
-    var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index, vertex_no_morph.index);
 @else
     var vertex = uncompressed_vertex_no_morph;
 
@@ -132,7 +139,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     // Take morph targets into account.
 @if(MORPH_TARGETS && HAS_PREVIOUS_MORPH)
-    let prev_vertex = morph_prev_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    let prev_vertex = morph_prev_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index, vertex_no_morph.index);
 @elif(MORPH_TARGETS)
     let prev_vertex = uncompressed_vertex_no_morph;
 @else   // MORPH_TARGETS

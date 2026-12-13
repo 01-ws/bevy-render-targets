@@ -68,7 +68,7 @@ use bevy::{
         renderer::{RenderAdapterInfo, RenderGraph, RenderGraphSystems},
         view::{
             prepare_windows,
-            screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
+            screenshot::{ScreenshotCaptured, save_to_disk},
         },
     },
     window::{PresentMode, PrimaryWindow},
@@ -121,6 +121,7 @@ impl Plugin for BenchPlugin {
                 (
                     run_bench.run_if(resource_exists::<Bench>),
                     show_status,
+                    hide_menu_bar,
                     main_end,
                 )
                     .chain(),
@@ -175,7 +176,7 @@ impl Plugin for BenchPlugin {
                 summary: String::new(),
             });
         } else if self.player {
-            app.insert_resource(Bench::for_player());
+            app.insert_resource(Bench::for_player(crate::scenes::current()));
         }
     }
 }
@@ -201,14 +202,17 @@ pub(crate) struct Bench {
 }
 
 impl Bench {
-    /// The player's benchmark: one loop of the tour.
-    pub(crate) fn for_player() -> Self {
+    /// The player's benchmark of `scene`: one loop of the tour where the
+    /// scene has one (the Bistro's street), and otherwise twenty seconds from
+    /// where the scene is looked at, the view swaying about its spot.
+    pub(crate) fn for_player(scene: crate::scenes::SceneId) -> Self {
+        let tour = scene.is_bistro();
         Self {
-            measure: Duration::from_secs(1),
+            measure: Duration::from_secs(if tour { 1 } else { 20 }),
             warmup: Duration::from_secs(5),
             phase: Phase::Loading,
             frames: Vec::new(),
-            motion: Motion::Tour,
+            motion: if tour { Motion::Tour } else { Motion::Pan },
             shots: 0,
             shots_taken: 0,
             presented_at_start: (0, 0),
@@ -280,9 +284,17 @@ impl SceneReady {
         self.ready
     }
 
+    /// Re-arm for a scene change: the next [`track_scene`] recount sees the
+    /// new scene's roots.
+    pub(crate) fn rearm(&mut self) {
+        *self = Self::default();
+    }
+
     /// What is still missing, for the loading screen.
     pub(crate) fn detail(&self) -> String {
-        if self.roots == 0 {
+        if self.ready && self.roots == 0 {
+            "nothing to place".into()
+        } else if self.roots == 0 {
             "no scene yet".into()
         } else if self.instanced < self.roots {
             format!("{} of {} scenes placed", self.instanced, self.roots)
@@ -312,8 +324,14 @@ fn track_scene(
     mut scene: ResMut<SceneReady>,
     pending: Query<(), With<SceneLightsPending>>,
     roots: Query<Has<SceneInstanced>, With<WorldAssetRoot>>,
+    selected: Option<Res<crate::scenes::SelectedScene>>,
 ) {
     if scene.ready {
+        return;
+    }
+    // The main menu's scene is nothing, and nothing is there at once.
+    if selected.is_some_and(|selected| selected.0.is_menu()) {
+        scene.ready = true;
         return;
     }
     scene.roots = roots.iter().count();
@@ -348,6 +366,31 @@ impl TourControl<'_> {
 /// The line at the top of the screen during the player's benchmark.
 #[derive(Component)]
 struct BenchStatus;
+
+/// The menu bar is not up while the player's benchmark runs: nothing is over
+/// the scene that is measured but the line that says so, and the picture
+/// taken at its end has no menu in it. The bar comes back as it was when the
+/// benchmark is done or cancelled.
+fn hide_menu_bar(
+    bench: Option<Res<Bench>>,
+    mut bars: Query<&mut Visibility, With<crate::settings::SettingsRoot>>,
+    mut before: Local<Option<Visibility>>,
+) {
+    let running = bench.is_some_and(|bench| bench.player && bench.running());
+    let Ok(mut bar) = bars.single_mut() else {
+        return;
+    };
+    if running {
+        if before.is_none() {
+            *before = Some(*bar);
+        }
+        if *bar != Visibility::Hidden {
+            *bar = Visibility::Hidden;
+        }
+    } else if let Some(before) = before.take() {
+        *bar = before;
+    }
+}
 
 fn show_status(
     bench: Option<Res<Bench>>,
@@ -500,7 +543,7 @@ pub(crate) fn take_screenshot(commands: &mut Commands, path: PathBuf) -> Arc<Ato
     let saved = Arc::new(AtomicBool::new(false));
     let flag = saved.clone();
     let mut save = save_to_disk(path);
-    commands.spawn(Screenshot::primary_window()).observe(
+    commands.spawn(crate::offscreen::screenshot()).observe(
         move |captured: On<ScreenshotCaptured>| {
             save(captured);
             flag.store(true, Ordering::Release);
@@ -636,15 +679,23 @@ impl FramePhases {
     pub(crate) fn stop_recording(&self) -> String {
         let mut log = self.0.lock().unwrap();
         log.recording = false;
+        // The mean of each phase, then the longest single frame of the four
+        // a stall can hide in: a mean of 11 ms can be 300 frames of 11 or
+        // 290 of 6 and ten of 150, and only the second is a fault.
         format!(
-            "{{\"main_ms\":{:.3},\"render_ms\":{:.3},\"acquire_ms\":{:.3},\"submit_present_ms\":{:.3},\"record_ms\":{:.3},\"queue_submit_ms\":{:.3},\"present_ms\":{:.3}}}",
+            "{{\"main_ms\":{:.3},\"render_ms\":{:.3},\"acquire_ms\":{:.3},\"submit_present_ms\":{:.3},\"record_ms\":{:.3},\"queue_submit_ms\":{:.3},\"present_ms\":{:.3},\"main_max_ms\":{:.3},\"acquire_max_ms\":{:.3},\"record_max_ms\":{:.3},\"queue_submit_max_ms\":{:.3},\"present_max_ms\":{:.3}}}",
             mean(&log.main),
             mean(&log.render),
             mean(&log.acquire),
             mean(&log.submit),
             mean(&log.record),
             mean(&log.queue_submit),
-            mean(&log.present)
+            mean(&log.present),
+            longest(&log.main),
+            longest(&log.acquire),
+            longest(&log.record),
+            longest(&log.queue_submit),
+            longest(&log.present)
         )
     }
 }
@@ -740,6 +791,22 @@ fn render_end(phases: Res<FramePhases>) {
 
 fn mean(values: &[f32]) -> f32 {
     values.iter().sum::<f32>() / values.len().max(1) as f32
+}
+
+fn longest(values: &[f32]) -> f32 {
+    values.iter().copied().fold(0.0, f32::max)
+}
+
+/// The frames that stalled: how many took more than three times the median,
+/// and the time they took beyond it.
+fn stalls(sorted: &[f32]) -> (usize, f32) {
+    let median = percentile(sorted, 0.5);
+    let stalled = sorted.iter().filter(|ms| **ms > median * 3.0);
+    (
+        stalled.clone().count(),
+        // An empty sum of floats is -0.0, which would print as "-0.0".
+        stalled.map(|ms| ms - median).sum::<f32>() + 0.0,
+    )
 }
 
 fn env_f32(name: &str) -> Option<f32> {
@@ -895,8 +962,8 @@ fn run_bench(
                 if let Motion::Cut { reset } = bench.motion
                     && let Ok((camera, mut transform)) = transforms.single_mut()
                 {
-                    // To the next static camera, as the 1-5 keys do.
-                    let presets = crate::camera_presets();
+                    // To the next static camera, as the 1/2/3 keys do.
+                    let presets = crate::bistro_camera_presets();
                     let current = std::env::var("BISTRO_CAMERA")
                         .ok()
                         .and_then(|n| n.parse::<usize>().ok())
@@ -1117,10 +1184,11 @@ pub(crate) fn json_str(value: &str) -> String {
 }
 
 /// The frame-time statistics of a line, over `frames` (ms), as JSON numbers.
-pub(crate) fn frame_stats(frames: &[f32]) -> [(&'static str, String); 8] {
+pub(crate) fn frame_stats(frames: &[f32]) -> [(&'static str, String); 10] {
     let mut sorted = frames.to_vec();
     sorted.sort_by(f32::total_cmp);
     let mean = frames.iter().sum::<f32>() / frames.len().max(1) as f32;
+    let (stall_frames, stall_ms) = stalls(&sorted);
     [
         ("frames", frames.len().to_string()),
         ("mean_ms", format!("{mean:.3}")),
@@ -1133,6 +1201,8 @@ pub(crate) fn frame_stats(frames: &[f32]) -> [(&'static str, String); 8] {
             "max_ms",
             format!("{:.3}", sorted.last().copied().unwrap_or(0.0)),
         ),
+        ("stall_frames", stall_frames.to_string()),
+        ("stall_ms", format!("{stall_ms:.1}")),
     ]
 }
 

@@ -626,7 +626,16 @@ pbr_input.material.uv_transform = uv_transform;
         //
         // This code comes from the `KHR_materials_anisotropy` spec:
         // <https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_anisotropy/README.md#individual-lights>
-@if(PBR_ANISOTROPY_TEXTURE_SUPPORTED && VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY) {
+        //
+        // bevy-render-targets patch (CHALLENGES P22): the direction of the
+        // brushing is worked out whether or not the build can take it from a
+        // texture. Upstream had this whole block under
+        // `PBR_ANISOTROPY_TEXTURE_SUPPORTED` (the `pbr_anisotropy_texture`
+        // cargo feature, off by default), while the lighting that divides by
+        // the tangent's part of the half vector runs for any material with
+        // anisotropy: without the feature the tangent and the bitangent were
+        // zero and whatever a lamp lit was white.
+@if(VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY) {
 
 @if(BINDLESS)
         var anisotropy_strength =
@@ -640,6 +649,7 @@ pbr_input.material.uv_transform = uv_transform;
         var anisotropy_direction = pbr_bindings::material.anisotropy_rotation;
 
         // Adjust based on the anisotropy map if there is one.
+@if(PBR_ANISOTROPY_TEXTURE_SUPPORTED) {
         if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_ANISOTROPY_TEXTURE_BIT) != 0u) {
             @if(BINDLESS)
             let texture = bindless_textures_2d[material_indices[slot].anisotropy_texture];
@@ -665,6 +675,7 @@ pbr_input.material.uv_transform = uv_transform;
                 anisotropy_direction_from_texture;
             anisotropy_strength *= anisotropy_texel.b;
         }
+}
 
         pbr_input.anisotropy_strength = anisotropy_strength;
 
@@ -675,6 +686,30 @@ pbr_input.material.uv_transform = uv_transform;
 
 }
 
+}
+
+        // bevy-render-targets patch (CHALLENGES P22): a view with a normal
+        // prepass takes a surface's normal from it and leaves the block above
+        // out, the direction of a material's brushing with it; the lighting
+        // still divides by that direction. Every camera with ambient
+        // occlusion has a normal prepass. The direction is worked out here
+        // for that case, from the mesh's own normal and tangent (not from a
+        // texture: that needs the block above).
+@if(LOAD_PREPASS_NORMALS && VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY) {
+        let prepass_TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
+@if(BINDLESS)
+        let prepass_anisotropy_direction =
+                pbr_bindings::material_array[material_indices[slot].material].anisotropy_rotation;
+@else
+        let prepass_anisotropy_direction = pbr_bindings::material.anisotropy_rotation;
+@if(BINDLESS)
+        pbr_input.anisotropy_strength =
+                pbr_bindings::material_array[material_indices[slot].material].anisotropy_strength;
+@else
+        pbr_input.anisotropy_strength = pbr_bindings::material.anisotropy_strength;
+        let prepass_anisotropy_T = normalize(prepass_TBN * vec3(prepass_anisotropy_direction, 0.0));
+        pbr_input.anisotropy_T = prepass_anisotropy_T;
+        pbr_input.anisotropy_B = normalize(cross(pbr_input.world_normal, prepass_anisotropy_T));
 }
 
 // TODO: Meshlet support

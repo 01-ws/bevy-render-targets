@@ -3,7 +3,7 @@
 The `bevy_render_targets` default build must stay vendor-free: no vendor SDK is
 compiled in and nothing is downloaded for a target that cannot use it. The demo's
 default feature set does install the pinned FSR 4/XeSS runtime DLLs on Windows x64
-(`auto-install`), which it loads at runtime; on any other platform those features
+(`auto-install`), which it loads at runtime. On any other platform those features
 are inert. DLSS remains a separate build-time opt-in.
 
 ## Feature matrix
@@ -20,9 +20,11 @@ are inert. DLSS remains a separate build-time opt-in.
 | `--features full` | `dlss` + `dxc` + `fsr4` + `xess` + `solari` | all vendor DLLs above | all three vendor licenses |
 
 `dlss` implies `upscaling`; `full` implies `dlss` + `dxc` + `fsr4` + `xess` + `solari`.
-`bistro_demo` defaults to `upscaling` + `dxc` + `fsr4` + `xess` + `solari`: FSR 3.1/4 and
-XeSS are compiled in, but only load if their signed runtime DLLs are staged, so
-a clean checkout still builds without any vendor SDK download. DLSS remains
+`bistro_demo` defaults to `upscaling` + `dxc` + `fsr4` + `xess` + `solari`.
+FSR 3.1, FSR 4 and XeSS are compiled in. FSR 4 and XeSS load only if their
+signed runtime DLLs are found. On Windows x64 the build downloads the pinned
+archives and keeps only those DLLs (`auto-install`); on any other platform it
+downloads nothing. DLSS remains
 opt-in through `full` because of its build-time SDK download.
 
 ## FSR 3.1
@@ -54,8 +56,9 @@ Before shipping:
    - `nvngx_dlss.dll` (Super Resolution)
    - `nvngx_dlssg.dll` (Frame Generation, only if you ship FG)
    - `nvngx_dlssd.dll` (Ray Reconstruction, only if you ship Solari with the
-     DLSS RR denoiser). The build does not fetch this one; put it in
-     `vendor/` and `cargo xtask dist` packages it (the DLL table below).
+     DLSS RR denoiser). A build with the `dlss` feature downloads it with
+     the rest of the SDK, and `cargo xtask dist` packages it ("Vendor
+     runtimes (Windows)" below).
      Without it Ray Reconstruction runs where NVIDIA's driver has its own
      copy and reports "runtime not found" elsewhere.
 4. Do not redistribute the SDK archive, headers, import libraries, or samples.
@@ -79,11 +82,11 @@ HBAO is the published algorithm written in WGSL here: no runtime files, the
 notice is in `THIRD_PARTY_LICENSES.md`, and a patent note (US 8,878,849 B2)
 is in `bistro.md`, "HBAO".
 
-HBAO+ is not in any build. It is a DX12-only opt-in target whose licence and
-notices are cleared: a feature of its own, NVIDIA's `GFSDK_SSAO_D3D12` library
-next to the executable, its notice in `THIRD_PARTY_LICENSES.md`, and nothing
-of it in a build without the feature. The plan is in `remaining-work.md`,
-"Platform work".
+HBAO+ is not in any build. It is planned as a DX12-only opt-in target, and its
+licence and notices are cleared. It is to have a feature of its own, NVIDIA's
+`GFSDK_SSAO_D3D12` library next to the executable, its notice in
+`THIRD_PARTY_LICENSES.md`, and nothing of it in a build without the feature.
+The plan is in `remaining-work.md`, "Platform work".
 
 ## FSR 4 (DX12)
 
@@ -97,10 +100,11 @@ only a 4.x provider and reports FSR 4 unavailable otherwise.
 For a release, `cargo xtask dist --ffx-sdk <dir>` (or `FFX_SDK`) takes both
 DLLs from the extracted FidelityFX SDK. `scripts/stage_vendor_runtimes.ps1`
 copies them into `target/release` and `target/debug` for development runs; a
-release does not need it. On Windows x64 a build with `auto-install` (which
-the `fsr4` feature of `bevy_render_targets` turns on, so the dist build too)
-provisions both into `target/vendor-runtimes/`, where development builds find
-them and `cargo xtask dist` takes them from.
+release does not need it. On Windows x64 a build with `auto-install`
+provisions both into `target/vendor-runtimes/`. The `fsr4` feature of
+`bevy_render_targets` turns `auto-install` on, so the dist build has it too.
+Development builds find the DLLs there, and `cargo xtask dist` takes them
+from there.
 
 ## XeSS (DX12)
 
@@ -112,8 +116,8 @@ workspace. For a release, `cargo xtask dist --xess-sdk <dir>` (or `XESS_SDK`)
 takes it from the extracted SDK; `scripts/stage_vendor_runtimes.ps1` stages
 it for development runs. On Windows x64 a build with `auto-install` (which the
 `xess` feature of `bevy_render_targets` turns on) provisions it into
-`target/vendor-runtimes/`, where development builds find it and `cargo xtask
-dist` takes it from. XeSS also runs on Vulkan on Windows (see
+`target/vendor-runtimes/`. Development builds find it there, and `cargo xtask
+dist` takes it from there. XeSS also runs on Vulkan on Windows (see
 [`support_matrix.md`](support_matrix.md)).
 
 ## MetalFX
@@ -137,18 +141,17 @@ macOS). See the README for the package's contents.
 
 The SDKs and their DLLs are never part of the repository. A developer gets
 them with `scripts/fetch_vendor_sdks.ps1` (FSR, XeSS and the DLSS runtime
-DLLs, into the git-ignored `vendor/`) or places them there; the DLSS static
-library is downloaded by a build with the `dlss` feature. `vendor/README.md`
+DLLs, into the git-ignored `vendor/`) or places them there. A build with the
+`dlss` feature downloads the DLSS static library. `vendor/README.md`
 has the table of files and sources.
 
-For each DLL the task looks, in this order, in the SDK folder given
+For each DLL the task looks first in the SDK folder given
 (`--ffx-sdk` / `FFX_SDK` for the two FSR 4 DLLs, `--xess-sdk` / `XESS_SDK` for
-`libxess.dll`; searched recursively, x64 first), then anywhere under
-`vendor/`, then `target/dist`, `target/release`, and for DLSS its SDK folder
+`libxess.dll`; searched recursively, x64 first). Then it looks anywhere under
+`vendor/`, then in `target/vendor-runtimes/`, `target/dist` and
+`target/release`, and last, for DLSS, in its SDK folder
 under `target`. A DLL that is found nowhere is left out with a warning, and
-that upscaler is unavailable in the package. `nvngx_dlssd.dll` (Ray
-Reconstruction) is packaged only from `vendor/`: the build does not download
-it.
+that upscaler is unavailable in the package.
 
 A package that carries a vendor DLL is passed on under that vendor's terms
 for the DLL; one built with an empty `vendor/` and without the `dlss`
@@ -156,28 +159,27 @@ feature carries none.
 
 ### What the launcher adds for players
 
-- `game.log` in the player's settings folder (`%APPDATA%\Bistro`,
+- `game.log` in a folder named after the game (`%APPDATA%\Bistro`,
   `~/Library/Application Support/Bistro`, `~/.config/Bistro`): everything
   the game prints, with a panic's backtrace. The run before is kept as
   `game.previous.log`. This is the file to ask a player for.
 - A Benchmark button (`[[modes]]` in `launcher.toml`), which starts the game
   with `--benchmark`. The same benchmark is in the game's Esc menu, for
-  players who never see the launcher's menu (one GPU with one API, or "Don't
-  ask again").
+  players who never see the launcher's menu (one GPU with one API).
 
 ### macOS: the bundle, signing and notarisation
 
 `dist/Bistro.app` has the launcher as its executable, the game beside it in
 `Contents/MacOS`, and `launcher.toml`, the assets and the licence files in
 `Contents/Resources`. Nothing is written into the bundle at runtime:
-screenshots and benchmark results go to `~/Pictures/Bistro`, the log and the
-launcher's choice to `~/Library/Application Support/Bistro`. The bundle needs
+screenshots and benchmark results go to `~/Pictures/Bistro`, the log
+to `~/Library/Application Support/Bistro`. The bundle needs
 macOS 13 (MetalFX).
 
 Without `--sign` the bundle is signed ad hoc. That runs on the Mac that built
 it and on Macs it is copied to by means that do not quarantine it (`scp`,
 `rsync`, a USB stick). A copy that was downloaded with a browser is
-quarantined, and Gatekeeper refuses an ad hoc signature: the player has to
+quarantined, and Gatekeeper refuses an ad hoc signature. The player has to
 allow it under System Settings > Privacy & Security, or remove the
 quarantine (`xattr -dr com.apple.quarantine Bistro.app`).
 
@@ -209,8 +211,8 @@ is kept in the repository.
    ```
 
 Not verified here: the validation Mac has no Developer ID, so only the ad hoc path has
-been run (`codesign --verify --deep --strict` passes, and the bundle starts
-through its launcher). The hardened runtime may need entitlements if a later
+been run. On that path `codesign --verify --deep --strict` passes, and the bundle starts
+through its launcher. The hardened runtime may need entitlements if a later
 dependency loads unsigned code; the game as it is loads none.
 
 ## Release checklist
@@ -225,7 +227,7 @@ dependency loads unsigned code; the game as it is loads none.
    ```
 4. Package with `cargo xtask dist`, with `--ffx-sdk` / `--xess-sdk` for the
    vendor runtimes, and check their notices are in `THIRD_PARTY_LICENSES.md`.
-5. Verify the menu only offers techniques reported by
+5. Verify the menu bar only offers techniques reported by
    `RendererCapabilities`, and that unsupported selections fall back.
 6. Smoke-test camera cuts, thin geometry, alpha-tested foliage, particles, and
    UI for ghosting and disocclusion artifacts.

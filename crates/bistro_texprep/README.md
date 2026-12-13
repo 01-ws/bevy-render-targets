@@ -10,7 +10,7 @@ dots under bloom) and thrashes the texture cache, which is worst on integrated
 GPUs.
 
 ```text
-cargo run -p bistro_texprep --release -- assets/bistro/Textures
+cargo run -p bistro_texprep --release -- packs/bistro/Textures
 ```
 
 - Level 0 is transcoded from the original UASTC blocks, not re-encoded.
@@ -23,5 +23,5 @@ already have mips are skipped, so the tool is idempotent; `--redo-normals`
 reprocesses normal maps from those originals.
 
 It is run by `scripts/fetch_bistro.ps1` when the assets are rebuilt. The
-prepared textures are what the repository stores, so running the tool is not
-needed to build or play the demo.
+prepared textures are what the Bistro's pack stores,
+so running the tool is not needed to build or play the demo.

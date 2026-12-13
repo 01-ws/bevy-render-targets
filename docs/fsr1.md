@@ -18,9 +18,9 @@ The implementation is `crates/bevy_upscalers/src/fsr1.rs` (pipelines, history,
 recording) and `fsr1.wgsl` (the three passes), wired into the shared upscaler in
 `crates/bevy_upscalers/src/upscaling.rs` as `Upscaler::Fsr1`. A camera selects it
 with `Upscaling` and `Technique::Fsr1`. Availability and validation cells are in
-[support_matrix.md](support_matrix.md); the numbers below come from
-[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md), and the rest of the
-upscaler set is covered in [upscalers.md](upscalers.md).
+[support_matrix.md](support_matrix.md). The numbers below come from
+[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md). The rest of the
+upscaler set is in [upscalers.md](upscalers.md).
 
 ## Quick start
 
@@ -60,7 +60,7 @@ care).
 ## Where it sits
 
 * It has no cargo feature. `mod fsr1` is compiled unconditionally, unlike `fsr`,
-  `dlss`, `fsr4` and `xess`, and `detect` sets `FrameGenSupport::fsr1` on every
+  `dlss`, `fsr4` and `xess`. `detect` sets `FrameGenSupport::fsr1` on every
   device that has `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`. Without that
   feature the crate reports every technique unavailable with that reason,
   FSR 1 included.
@@ -69,7 +69,7 @@ care).
 * It generates no frames. `FrameGenSupport::max_multiplier` returns 1 for it and
   `frame_generation` returns `None`, so the frame-generation row is hidden when
   it is selected.
-* The Bistro demo lists it in the anti-aliasing row directly after TAA, and
+* The demo lists it in the anti-aliasing row directly after TAA, and
   cycles to it with `U`. See [bistro.md](bistro.md).
 * Like every upscaler here it is an anti-aliasing replacement: a camera should
   not also run Bevy's `TemporalAntiAliasing`. FSR 1's own TAA pass is the
@@ -96,7 +96,7 @@ compute pass in this order, each in 8x8 workgroups covering its own resolution:
 | `rcas` | output size | `upscaled` | the view's output texture | 5-tap contrast-adaptive sharpen |
 
 The split is deliberate. EASU and RCAS are FSR 1's own passes and follow
-`ffx_fsr1.h`; the TAA is this crate's, because FSR 1 is spatial and wants an
+`ffx_fsr1.h`. The TAA is this crate's: FSR 1 is spatial and wants an
 anti-aliased input, while the frame the renderer hands it is aliased and
 sub-pixel jittered.
 
@@ -132,10 +132,10 @@ EASU and RCAS differ only in entry point, so they share the second layout:
 The history and the EASU intermediate are `Rgba16Float` textures created with
 `storage_texture`: `STORAGE_BINDING`, `TEXTURE_BINDING`, `COPY_SRC` and
 `COPY_DST`, one mip, one sample. The history is the only filterable one, because
-the TAA fetches it with a Catmull-Rom reconstruction built from bilinear taps;
-colour, depth and motion vectors are declared non-filterable and read with
+the TAA fetches it with a Catmull-Rom reconstruction built from bilinear taps.
+Colour, depth and motion vectors are declared non-filterable and read with
 `textureLoad`. At Quality at 1600x900 that is 4.9 MiB per history texture and
-11 MiB for the intermediate; the output is the view target's, not the
+11 MiB for the intermediate. The output is the view target's, not the
 upscaler's.
 
 `Params` is written per recorded frame:
@@ -156,10 +156,10 @@ Building is synchronous (`Building::Done`): three pipelines compiled and three
 textures plus a sampler allocated, all on the render thread. `Fsr1Upscaler::new`
 pushes validation, out-of-memory and internal error scopes, polls them without an
 async runtime, and returns `FrameGenError::Build("FSR 1: ...")` if any fired.
-`prepare_upscalers` then leaves the camera at full resolution, or with the
-upscaler it already had, and records the reason for `last_upscaler_error`;
-nothing stands in for it. A rebuild is held back by `ResizeGate` until the
-request has been stable for 12 frames; the first build is immediate.
+`prepare_upscalers` then leaves the camera at full resolution and records the
+reason for `last_upscaler_error`. Nothing stands in for it. `ResizeGate` holds
+a rebuild back until the request has been stable for 12 frames; the first
+build is immediate.
 
 Recording returns nothing, so a validation error raised while recording goes to
 wgpu's default handler instead of `last_upscaler_error`; the error scopes cover
@@ -167,9 +167,9 @@ construction only.
 
 The RCAS dispatch writes to `ViewTarget::post_process_write().destination_texture`,
 so it flips the view target's ping-pong and everything after it reads the
-upscaled picture. `upscale` runs first in `Core3dSystems::EarlyPostProcess`, and
+upscaled picture. `upscale` runs first in `Core3dSystems::EarlyPostProcess`. It
 returns early if the inputs are not filled or their size does not match the
-upscaler, in which case the frame stays as it was rendered. A diagnostic span,
+upscaler, and the frame then stays as it was rendered. A diagnostic span,
 `fsr1_upscale`, brackets the compute pass in submission order, so the profiler
 shows one figure for all three dispatches.
 
@@ -187,22 +187,23 @@ separate disocclusion mask.
    the jitter. The sample drawn at pixel `q` shows the scene at
    `q + 0.5 - jitter`, so each is weighted by `exp(-2.29 d²)` of its distance
    `d = (q - p) - jitter` from the centre (a Gaussian fit of Blackman-Harris).
-   Until 2026-12-07 the jittered centre sample was used as it was: the picture
+   Until 2026-12-07 the jittered centre sample was used as it was. The picture
    followed the jitter, which changes direction every frame, and thin and
-   distant detail shook at half the frame rate (up to 0.04 px of whole-picture
-   movement between frames at 4K; 0.009 after, against 0.005 for Bevy's TAA).
+   distant detail shook at half the frame rate. Whole-picture movement between
+   frames at 4K was up to 0.04 px; it is 0.009 after, against 0.005 for Bevy's
+   TAA.
 2. The mean and per-channel standard deviation give a clipping box,
    `mean +/- 1.25 sigma`, widened to include the current pixel. This is the
    variance clamp: history outside the box is pulled back to it.
 3. The motion vector is taken from the nearest surface in the 3x3 block
    (reversed-Z, so the largest depth), not from the centre. At a silhouette this
-   keeps the foreground's motion and stops the background trailing through it;
-   the cost is that a thin foreground object can lend its vector to its
+   keeps the foreground's motion and stops the background trailing through it.
+   The cost is that a thin foreground object can lend its vector to its
    neighbours.
 4. The previous position is `uv - motion`. If it falls outside the frame, the
    blend becomes 1 for that pixel: there is nothing to fetch.
 5. The history is fetched with nine bilinear taps arranged as a Catmull-Rom
-   kernel, which is sharper than one bilinear tap and keeps the history from
+   kernel. That is sharper than one bilinear tap and keeps the history from
    blurring a little more every frame. The result is clamped to zero, converted
    to YCoCg and clamped to the box.
 6. The output is `mix(past, current, blend)`, with `blend` 0.1 normally and 1.0
@@ -214,10 +215,10 @@ texture. EASU reads that texture, not the previous one, so the current frame is
 upscaled without a copy.
 
 The camera's jitter comes from `jitter(frame, 8)`: a Halton (2, 3) offset that
-repeats every eight frames, hence `jitter_phase_count` returning 8. The offset
-is applied to the projection by Bevy and passed to this shader, which takes it
-out of the current frame (step 1); the history fetch uses the motion vectors,
-which Bevy writes without the jitter.
+repeats every eight frames, hence `jitter_phase_count` returning 8. Bevy
+applies the offset to the projection, and it is passed to this shader, which
+takes it out of the current frame (step 1). The history fetch uses the motion
+vectors, which Bevy writes without the jitter.
 
 ## EASU
 
@@ -233,8 +234,8 @@ can look close to native at 1.5x. It runs once per output pixel:
    length are accumulated over the four central texels `f`, `g`, `j`, `k`,
    weighted by their bilinear weights. For each axis the local slope is the
    difference across the centre divided by the larger of the two adjacent
-   differences, clamped to 0..1 and squared, so a flat area contributes no
-   direction and a hard edge contributes a full one.
+   differences, clamped to 0..1 and squared. A flat area therefore contributes
+   no direction and a hard edge contributes a full one.
 3. The direction is normalised, with a guard on the squared length at
    `1/32768` that selects `(1, 0)` for a zero vector. The accumulated length is
    halved and squared into 0..1.
@@ -262,10 +263,10 @@ create a value outside the neighbourhood:
 1. Five texels are loaded: the centre `e` and the cross `b`, `d`, `f`, `h`.
 2. The ring's per-channel minimum and maximum bound the lobe. `hit_min` is how
    far the centre can go down before it reaches zero, `hit_max` how far it can go
-   up before it reaches one; `lobe_rgb` is the tighter of the two.
+   up before it reaches one. `lobe_rgb` is the tighter of the two.
 3. `max3(lobe_rgb)` takes the least negative lobe of the three channels, so one
    scalar lobe drives all three channels instead of per-channel sharpening that
-   could fringe colours, and `min(..., 0)` keeps the lobe non-positive. It is
+   could fringe colours. `min(..., 0)` keeps the lobe non-positive. It is
    limited to `RCAS_LIMIT = 0.25 - 1/16 = 0.1875`, "the limit of unnatural
    results", and scaled by the sharpness setting.
 4. A noise term compares the centre's luma with the mean of the ring, relative to
@@ -314,17 +315,17 @@ resolution.
 ## History and cuts
 
 The two history textures ping-pong by frame parity. `reset` from the component
-is combined with `fresh` in `ViewUpscaler`, which is true for the first frame of
-a newly built upscaler and for the first frame after it did not run (a paused or
-inactive camera); both force `blend` to 1.0 for that frame. The same frame also
+is combined with `fresh` in `ViewUpscaler`. `fresh` is true for the first frame
+of a newly built upscaler and for the first frame after it did not run (a paused
+or inactive camera). Either forces `blend` to 1.0 for that frame. The same frame also
 writes the current picture into the history, so the next frame has something to
 blend with. There is no separate clear pass: a reset frame weights the current
 picture at 1.0, so whatever the history holds does not contribute.
 
 Per pixel, a history position outside the frame forces the blend to 1.0 as well,
 which covers newly revealed areas at the edges. Inside the frame there is no
-depth test against the previous frame: disocclusion is handled by the colour
-clamp and by the conservative 10% blend, not by rejecting history. That is why a
+depth test against the previous frame. The colour clamp and the conservative
+10% blend handle disocclusion; history is not rejected. That is why a
 fast exposure change or a teleport resolves over tens of frames instead of one.
 
 ## Performance
@@ -361,10 +362,11 @@ Apple A18 Pro, Metal, 2816x1762:
 - On the Iris Xe it is level with XeSS at Quality (31.5 against 31.1), but XeSS
   looks better, so XeSS stays the Intel recommendation.
 - Over the camera tour on the Iris Xe it is +16% (34.8 against 30.0), and the
-  frames match native's framing: mean difference 1-8/255, the same shots that
-  differ for every upscaler because the capture lands a frame earlier or later.
-- DX12 gains little. On the RX 6850M XT it is 3% below native and a lower render
-  resolution does not help (Performance matches Quality), which points at
+  frames match native's framing. The mean difference is 1-8/255, and the shots
+  that differ are the ones that differ for every upscaler, because the capture
+  lands a frame earlier or later.
+- DX12 gains little. On the RX 6850M XT it is 3% below native, and a lower
+  render resolution does not help (Performance matches Quality). That points at
   something other than shading, such as presentation through the Intel GPU.
   Vulkan is the recommendation there. On the Iris Xe the gain is small (19.3
   against 18.2) but p99 drops from 90 ms to 55 ms as Intel DX12's periodic
@@ -379,25 +381,25 @@ softer. Thin string-light wires are missed, as they are by native; XeSS and
 FSR 3.1 reconstruct them from a longer history.
 
 What EASU cannot do is invent samples that were never taken. A temporal
-technique accumulates sub-pixel detail across frames; FSR 1 reconstructs from
+technique accumulates sub-pixel detail across frames. FSR 1 reconstructs from
 one frame's gradients, so at the same render resolution it resolves less fine
-detail than FSR 3.1 or DLSS, and at 2x or 3x it is relying on the kernel rather
-than on new information.
+detail than FSR 3.1 or DLSS. At 2x or 3x it relies on the kernel, not on new
+information.
 
 ## Limits
 
 * Spatial: no frame generation, no motion-vector-driven accumulation beyond the
   eight-phase TAA, and no depth history for disocclusion.
 * Still and at 4K (Archway, AO off, RTX 4090, 2026-12-07), FSR 1 at Quality
-  flickers about 3.5 times as much as native TAA (mean temporal deviation 0.87
-  against 0.24 on 0-255 luminance; 1.18 before the jitter was taken out). It
-  sees 44% of the pixels, and RCAS sharpens what flicker is left.
+  flickers about 3.5 times as much as native TAA. The mean temporal deviation
+  is 0.87 against 0.24 on 0-255 luminance; it was 1.18 before the jitter was
+  taken out. It sees 44% of the pixels, and RCAS sharpens what flicker is left.
 * The blend is fixed at 0.1 except on a reset; it is not exposed as a setting.
 * DX12 gains little, and the RX 6850M XT was 3% below native at the time of
   measurement.
 * HDR is squeezed for the whole chain, so temporal blending and all kernel
-  weights are evaluated in compressed space rather than linear light, and the
-  clamp before `unsqueeze` caps the output at about 999.
+  weights are evaluated in compressed space, not in linear light. The clamp
+  before `unsqueeze` caps the output at about 999.
 * Perspective `Camera3d` only, full-target viewports only, `Msaa::Off` and `Hdr`
   required, and at least 32 pixels on each output axis.
 * Validation is Windows Vulkan and DX12 (Iris Xe, RX 6850M XT) and macOS Metal

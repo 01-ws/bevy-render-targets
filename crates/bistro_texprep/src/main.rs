@@ -23,7 +23,7 @@
 //! runtime any more.
 //!
 //! ```text
-//! cargo run -p bistro_texprep --release -- assets/bistro/Textures
+//! cargo run -p bistro_texprep --release -- packs/bistro/Textures
 //! ```
 //!
 //! It also completes the normal maps. They hold X and Y only (blue is 0 in
@@ -84,14 +84,14 @@ fn main() {
             other => dir = Some(PathBuf::from(other)),
         }
     }
-    let dir = dir.unwrap_or_else(|| PathBuf::from("assets/bistro/Textures"));
+    let dir = dir.unwrap_or_else(|| PathBuf::from("packs/bistro/Textures"));
     if !dir.is_dir() {
         // Checked first: started from the wrong folder (say, double-clicked in
         // target/release), it must not create anything.
         eprintln!(
             "bistro_texprep: {} not found. This is a build tool for the Bistro textures, run by\n\
              scripts/fetch_bistro.ps1 from the workspace root; the demo does not need it.\n\
-             usage: bistro_texprep [--no-backup] [--threads N] <Textures dir>",
+             usage: bistro_texprep [--no-backup] [--redo-normals] [--threads N] <Textures dir>",
             dir.display()
         );
         std::process::exit(2);

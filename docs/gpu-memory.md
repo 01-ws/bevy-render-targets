@@ -2,8 +2,8 @@
 
 A settings change must never crash the application or the player's GPU. A
 feature that does not fit in the GPU's free memory is not offered, or is
-refused with a reason, the way a policy lock or a GPU that lacks a feature is
-reported.
+refused with a reason. A policy lock or a GPU that lacks a feature is
+reported the same way.
 
 What happened before the gate (December 2026):
 
@@ -46,9 +46,10 @@ than 64 MiB (`RUST_LOG=bevy_render_targets=debug`).
 
 ## What features cost
 
-One table, `costs.rs`, each feature a fixed part plus bytes per output pixel
-(the window) and per render pixel (`output / ratio²`, the quality's ratio:
-Native AA 1, Quality 1.5, Balanced 1.7, Performance 2, Ultra Performance 3).
+One table, `costs.rs`: each feature is a fixed part plus bytes per output
+pixel (the window) and per render pixel. The render pixels are
+`output / ratio²`, by the quality's ratio:
+Native AA 1, Quality 1.5, Balanced 1.7, Performance 2, Ultra Performance 3.
 The figures are on the high side on purpose: refusing a little early costs
 less than an `OutOfMemory`.
 
@@ -116,13 +117,13 @@ camera:
 
 A refused target is locked like a `RenderTargetPolicy` lock, but only where
 nothing else stands in its way (a GPU that cannot run it keeps its own
-reason): the capabilities drop it, `UpscalerReasons`, `LightingReasons` and
-`SolariDenoiserReasons` carry the reason, a camera that asks for it runs
-without it (no stand-in), a menu does not list it. The reason reads
+reason). The capabilities drop it. `UpscalerReasons`, `LightingReasons` and
+`SolariDenoiserReasons` carry the reason. A camera that asks for it runs
+without it (no stand-in), and a menu does not list it. The reason reads
 `needs about 1.6 GB of GPU memory; 0.4 GB free`, free meaning beyond the
-margin. A quality cannot be locked: a refused quality holds the camera at the
-quality it runs at (`GpuMemoryGate::held_quality`, read by `sync_upscaler`),
-and `GpuMemoryGate::quality_reason` tells a menu not to offer it. When memory
+margin. A quality cannot be locked. A refused quality holds the camera at the
+quality it runs at (`GpuMemoryGate::held_quality`, read by `sync_upscaler`).
+`GpuMemoryGate::quality_reason` tells a menu not to offer it. When memory
 frees up the lock goes and the change is taken.
 
 Logs, once per change of state:
@@ -137,11 +138,12 @@ Logs, once per change of state:
 
 On a discrete GPU with less than 5 GiB of local memory Solari is not offered
 at all, whatever is free at the moment: `Solari: not available. needs a GPU
-with at least 5.0 GB of memory; this one has 4.0 GB`. The line: Solari's
-working set (about 1 GB at 1920x1200, 1.8 GB at 4K) and its scene's
-acceleration structures (a few hundred MB) next to the rasterised scene (the
-Bistro: about 2.4 GB on the RTX 3050 Ti, 2.7-3.0 GB of the 4 GB in use once
-loaded), with the driver's own share, is about 4 GB at the least. A 4 GB GPU
+with at least 5.0 GB of memory; this one has 4.0 GB`. Where the line comes
+from: Solari's working set is about 1 GB at 1920x1200 and 1.8 GB at 4K. Its
+scene's acceleration structures are a few hundred MB. The rasterised scene
+is beside them (the Bistro: about 2.4 GB on the RTX 3050 Ti, 2.7-3.0 GB of
+the 4 GB in use once loaded). With the driver's own share, that is about
+4 GB at the least. A 4 GB GPU
 cannot hold it; a 6 GB GPU can at moderate sizes, and the budget gate decides
 there. Shared-memory devices (Apple silicon, integrated GPUs) are left to the
 budget. `GpuMemoryGateSettings::solari_min_local_memory` changes the line.
@@ -172,7 +174,7 @@ Solari rule off, to reproduce a failure.
 ## Limits
 
 - The estimates are estimates. A feature that allocates more than its line
-  says can still run the device out of memory; the margin is there for that,
+  says can still run the device out of memory. The margin is there for that,
   and the figures should be corrected from measurements (`gpu_memory_mib` in
   plan lines).
 - The start-up check sees the memory as it is when the renderer is up,
@@ -184,8 +186,8 @@ Solari rule off, to reproduce a failure.
 - The Metal query is not compiled on the Windows build machine; it is checked
   on a Mac.
 - wgpu's own `MemoryBudgetThresholds` (wgpu 25 and later) makes allocations
-  past a share of the budget fail with `OutOfMemory`, which Bevy's default
-  `RenderErrorHandler` turns into a quit: a cleaner failure, not a refusal.
+  past a share of the budget fail with `OutOfMemory`. Bevy's default
+  `RenderErrorHandler` turns that into a quit: a cleaner failure, not a refusal.
   It is not set here.
 
 ## Validating on a 4 GB RTX 3050 Ti

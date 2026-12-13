@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `auto-install` also provisions the FSR 4 and XeSS runtime DLLs on Windows x64 when `fsr4` / `xess`
-  is enabled: the pinned SDK archives are downloaded, the DLLs taken out and checked by SHA-256, and
-  cached in `target/**/vendor-runtimes/`. The runtime looks there last, from the executable's
+  is enabled. The build downloads the pinned SDK archives, takes the DLLs out, checks them by SHA-256
+  and caches them in `target/**/vendor-runtimes/`. The runtime looks there last, from the executable's
   position, and loads a cached file only when it hashes to its pin. `BEVY_UPSCALERS_NO_RUNTIME_DOWNLOAD`
   skips the download.
 - `FrameGenError::RuntimeMissing`, and `UpscalerStatus::fsr4_runtime_missing` /

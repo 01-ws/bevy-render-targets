@@ -4,9 +4,9 @@ bevy-render-targets is meant to be the first crate a team adds after Bevy
 when it starts a game. It gives the game render targets that are validated
 on real hardware and that it can select: ambient occlusion, upscaling and
 frame generation, ray-traced lighting and presentation. It also carries the
-benchmark and visual-fidelity suite that shows they work: first as part of
-this workspace, then, as planned, as the core of a separate benchmarking
-project with more scenes than Bistro.
+benchmark and visual-fidelity suite that shows they work. The suite is part
+of this workspace today. Planned: the suite as the core of a separate
+benchmarking project with more scenes than Bistro.
 
 This document covers three things: the structure needed to get there, the
 contract a game relies on, and how the suite measures. The principles are in
@@ -41,6 +41,22 @@ one.
 | 2. Vendor SDK and runtime | inside `bevy_upscalers` today: DLSS (NGX), FSR 4, XeSS, MetalFX bindings, plus runtime provisioning | Each vendor sits behind its own feature, isolated so that a game that turns it off compiles none of its code and fetches none of its files. |
 | 1. Techniques | `bevy_cortao`; CACAO, HBAO, the VBAO bridge and TAA inside `bevy_render_targets`; FSR 1 and FSR 3.1 inside `bevy_upscalers` | Portable WGSL where possible, and each one usable on its own. |
 
+Beside the layers, since 11 December, are the **scene-side crates**. Each
+depends on Bevy alone: not on the facade, not on a technique, not on each
+other. The demo is what puts them together.
+
+| Crate | What a game gets from it | Note |
+| --- | --- | --- |
+| `bevy_render_packs` | A scene as a folder with a manifest: found at run time, downloaded from its publisher, checked, prepared once, reduced for a small GPU | [packs.md](packs.md) |
+| `bevy_render_weather` | Rain, wet surfaces, mist, cloud cover, lightning, from one state | [weather.md](weather.md) |
+| `bevy_render_water` | A surface that flows, foams, shows its bed and mirrors the scene | [water.md](water.md) |
+| `bevy_render_scatter` | A forest's whole placement, and one rule for what of it is drawn | [scatter.md](scatter.md) |
+| `bevy_render_geometry_cache` | A mesh that is another mesh every frame, played from a compact file | [geometry-cache.md](geometry-cache.md) |
+
+The rule for them: usable alone, no knowledge of the demo, and Bevy's own
+feature wherever Bevy has one (a pack's animation is Bevy's animation
+player, [animation.md](animation.md), and has no crate here).
+
 ### Restructuring, in order
 
 1. **Done (2026-12-09):** `bevy_cortao` moved from the repository root into
@@ -67,7 +83,7 @@ one.
 
 - Every feature only adds, and none removes behaviour.
 - A vendor feature may provision its pinned, hash-checked runtime when it is
-  built. DLSS does already; FSR 4 and XeSS are moving to the same scheme. A
+  built. DLSS, FSR 4 and XeSS do, with `auto-install`. A
   game that leaves the feature off fetches nothing.
 - Platform limits are compile-time configuration (cfgs), not run-time
   surprises:
@@ -182,10 +198,20 @@ Measured 2026-12-09, Bistro, Solari:
 Bistro is the first scene, not the only one. Each new scene should cover
 what Bistro does not:
 
-- a simple scene that loads fast, for quick checks (Sponza);
-- dense foliage and alpha (San Miguel);
-- a synthetic AO and edge test scene with known answers;
-- an interior that is heavy on indirect light, for ray tracing.
+- a simple scene that loads fast, for quick checks: the Classroom and
+  Sponza (in, with six layers), both downloaded from their publishers;
+- dense foliage, alpha, weather and effects: Jungle Ruins, Intel's sample
+  scene (in; what it lacks is in [remaining-work.md](remaining-work.md));
+- a synthetic AO and edge test scene with known answers (not built);
+- an interior that is heavy on indirect light, for ray tracing (the
+  Classroom is the interior there is; it has not been set up for this).
+
+Those scenes stand still. What the upscalers and
+frame generation are judged on is motion, and that has a scene of its own
+since 12 December: the Range ([range.md](range.md)), which a script makes.
+It is one of the two yards of the Proving Ground, the demo that comes with
+the engine. A picture of it can be taken at a known
+moment, so two upscalers are compared on the same one.
 
 ## 4. Recommendations
 

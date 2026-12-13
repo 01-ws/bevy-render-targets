@@ -149,10 +149,13 @@ pub(crate) fn extract_ao_technique(
     }
 
     for entity in previous.drain(..) {
-        if !current.contains(&entity) {
-            commands
-                .entity(entity)
-                .remove::<(CortaoAmbientBridge, AmbientBridgeResources)>();
+        // A camera that was despawned (a scene change makes a new one) took
+        // its render entity with it: there is nothing left to take off.
+        if current.contains(&entity) {
+            continue;
+        }
+        if let Ok(mut entity) = commands.get_entity(entity) {
+            entity.try_remove::<(CortaoAmbientBridge, AmbientBridgeResources)>();
         }
     }
 

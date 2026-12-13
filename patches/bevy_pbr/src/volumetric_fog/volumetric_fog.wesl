@@ -108,6 +108,23 @@ fn henyey_greenstein(neg_LdotV: f32) -> f32 {
     return FRAC_4_PI * (1.0 - g * g) / (denom * sqrt(denom));
 }
 
+// bevy-render-targets patch (CHALLENGES P21): how much of the fog volume lies
+// between a point in it and where a ray from that point leaves it, in
+// metres. `point` is in the volume's own box (0 to 1 on each side) and
+// `towards` is a direction of length one in the world, taken into that box.
+//
+// Upstream dims the light that reaches a point by the fog in as much of the
+// volume as its bounding sphere is across, wherever the point is and
+// wherever the light comes from. A point a metre inside a window is then as
+// dark as one in the middle of the room, and no density gives a shaft: more
+// fog scatters more and is lit less, and what it scatters is at most a
+// third of what one bounding radius of fog lets through.
+fn fog_towards(point: vec3<f32>, towards: vec3<f32>) -> f32 {
+    let safe = select(towards, vec3(1e-6), abs(towards) < vec3(1e-6));
+    let leaves = max(-point / safe, (vec3(1.0) - point) / safe);
+    return max(min(leaves.x, min(leaves.y, leaves.z)), 0.0);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // Unpack the `volumetric_fog` settings.
@@ -298,7 +315,13 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             }
 
             if (local_light_attenuation != 0.0) {
-                let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
+                // bevy-render-targets patch (CHALLENGES P21): by the fog the sun's
+                // light came through to here, not by the volume's size.
+                let fog_crossed = fog_towards(
+                    (uvw_from_world * vec4(P_world, 1.0)).xyz,
+                    (uvw_from_world * vec4(normalize(L), 0.0)).xyz
+                );
+                let light_attenuation = exp(-density * fog_crossed * (absorption + scattering));
                 var light_factors_per_step = fog_color * light_tint * light_attenuation *
                     scattering * density * step_size_world * light_intensity * exposure;
 
@@ -408,7 +431,16 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
                 local_light_attenuation *= spot_attenuation * shadow;
             }
 
-            let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
+            // bevy-render-targets patch (CHALLENGES P21): by the fog between here
+            // and the lamp, which is no more than the way to the lamp.
+            let fog_crossed = min(
+                fog_towards(
+                    (uvw_from_world * vec4(P_world, 1.0)).xyz,
+                    (uvw_from_world * vec4(L, 0.0)).xyz
+                ),
+                sqrt(distance_square)
+            );
+            let light_attenuation = exp(-density * fog_crossed * (absorption + scattering));
             let light_factors_per_step = fog_color * light_tint * light_attenuation *
                 scattering * density * step_size_world * light_intensity * exposure;
 

@@ -25,8 +25,9 @@ features = ["full"]
 ```
 
 `default` enables nothing. Features are `upscaling`, `dxc`, `fsr4`, `xess`,
-`dlss` and `solari`; `full` enables all of them. Only `dlss` links a vendor
-library at build time.
+`dlss` and `solari`; `full` enables all of them. `packs`, which `full` does
+not enable, makes a scene of what a pack's manifest says beyond its files.
+Only `dlss` links a vendor library at build time.
 
 ## Use it
 

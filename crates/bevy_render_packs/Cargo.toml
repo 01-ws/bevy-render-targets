@@ -1,0 +1,23 @@
+[package]
+name = "bevy_render_packs"
+version = "0.1.0"
+edition = "2024"
+description = "Scene packs for Bevy: a scene as a folder with a manifest (files, cameras, sun, view), found at run time and loaded through the asset server."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["bevy_asset", "bevy_log"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+# Installing a pack (src/install.rs): the archive's checksum, and taking the
+# pack's files out of it. Both are in the workspace's lockfile already.
+sha2 = "0.10"
+# The low-end pass (src/optimize.rs): reading a scene's image list, and
+# reducing its PNG and JPEG textures. All three are in the lockfile already,
+# through Bevy.
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

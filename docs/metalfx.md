@@ -13,7 +13,7 @@ of its classes through `objc2-metal-fx` 0.3 and drives them from
 Status: validated on an Apple A18 Pro (MacBook Neo, 6 CPU cores, 5-core GPU,
 8 GB) running macOS 27.0.1, at 2816x1762. On that GPU Performance is 11% faster
 than native and Quality breaks even. Of the techniques wired here, `Auto`
-picks MetalFX on Apple ahead of FSR 3.1, because the WGSL FSR passes cost more
+picks MetalFX on Apple ahead of FSR 3.1. The WGSL FSR passes cost more
 than the lower render resolution saves on a base Apple GPU.
 
 The rows that summarise it live in [`support_matrix.md`](support_matrix.md);
@@ -41,7 +41,7 @@ Two consequences are written into the code:
   writes, so what follows (tonemapping, UI) needs no special case.
 
 The scaler is built on the render thread, not on the background build thread
-FSR's is, because MetalFX compiles its pipelines when the scaler is created; a
+FSR's is, because MetalFX compiles its pipelines when the scaler is created. A
 stall there belongs to a resolution or quality change, where one is expected.
 `ResizeGate` still waits for the window size to hold still for twelve frames
 before a rebuild, so dragging a window edge does not compile a scaler per
@@ -61,7 +61,7 @@ the temporal scaler, or from a slower stand-in from the denoised one.
 | Output | `Rgba16Float` | The upscaled frame, at the output resolution |
 
 - **Motion vectors** are scaled by `-render_size`, the same conversion FSR 3.1,
-  FSR 4, XeSS and DLSS get: Bevy writes how far a pixel came from, in texture
+  FSR 4, XeSS and DLSS get. Bevy writes how far a pixel came from, in texture
   coordinates, and the techniques want the way back to the previous frame, in
   pixels.
 - **Jitter** is negated. Bevy jitters the projection, which moves the picture
@@ -71,9 +71,9 @@ the temporal scaler, or from a slower stand-in from the denoised one.
   techniques use at the same ratio: 18 at Quality, 24 at Balanced, 32 at
   Performance, 72 at Ultra. The sequence is Halton (2, 3), centred, so no
   offset is more than half a pixel from the sample it belongs to.
-- **Depth** must be the prepass Bevy already writes; `Upscaling` requires
+- **Depth** must be the prepass Bevy already writes. `Upscaling` requires
   `DepthPrepass`, `MotionVectorPrepass`, `TemporalJitter`, `MipBias(0.0)` and
-  `Hdr`, and the camera must be a perspective `Camera3d` with `Msaa::Off` that
+  `Hdr`. The camera must be a perspective `Camera3d` with `Msaa::Off` that
   covers its whole target. Leave TAA off: two temporal filters in a row is one
   too many.
 
@@ -96,7 +96,7 @@ that range is refused when the scaler is built, with both bounds in the
 message. Nothing is substituted.
 
 There is no frame generation. `FrameGenSupport::max_multiplier` returns 1 for
-MetalFX, so a `FrameGeneration` component on the same camera does nothing;
+MetalFX, so a `FrameGeneration` component on the same camera does nothing.
 MetalFX frame interpolation exists in the framework but is not wired here.
 
 ## Exposure
@@ -138,14 +138,14 @@ MetalFX accumulates over frames, so it has to be told when the previous frame
 is not a valid predecessor. `Upscaling::reset` is set on a cut, consumed when
 the frame is extracted, and reaches `setReset` (temporal) or
 `setShouldResetHistory` (denoised). Two more cases reset it without the
-application asking: the first frame after a scaler is built (`ViewUpscaler`
-marks it fresh, which covers a resolution or quality change), and the first
-frame after any frame in which the upscaler did not run, which covers a
-failure and a wait for guides.
+application asking. One is the first frame after a scaler is built
+(`ViewUpscaler` marks it fresh, which covers a resolution or quality change).
+The other is the first frame after any frame in which the upscaler did not
+run, which covers a failure and a wait for guides.
 
 The denoised scaler is stricter about ordering. Its `encodeToCommandBuffer:`
 waits until the command buffer of its previous frame has been submitted. Bevy
-submits one frame at a time, so the demo never waits; a test that recorded
+submits one frame at a time, so the demo never waits. A test that recorded
 several frames before submitting any hung there, which is why the test submits
 each frame as it goes.
 
@@ -154,8 +154,8 @@ each frame as it goes.
 `MetalFxDenoiser` is the `MTLFXTemporalDenoisedScaler`: it denoises and upscales
 in one step, like DLSS Ray Reconstruction, and it takes the upscaler's place
 rather than sitting under it. A camera asks for it with the same
-`RayReconstruction` marker and the same `RayReconstructionGuides` as DLSS RR;
-when it is switched off, the camera's own upscaler selection comes back.
+`RayReconstruction` marker and the same `RayReconstructionGuides` as DLSS RR.
+When it is switched off, the camera's own upscaler selection comes back.
 
 The guides, all at the render resolution:
 
@@ -169,8 +169,8 @@ The guides, all at the render resolution:
 Two differences from the temporal scaler matter:
 
 - **No content-size inputs.** The temporal scaler has
-  `setInputContentWidth`/`Height` for rendering into part of a larger texture;
-  the denoised one has no such pair, so colour and every guide are exactly the
+  `setInputContentWidth`/`Height` for rendering into part of a larger texture.
+  The denoised one has no such pair, so colour and every guide are exactly the
   render size, and the view is built that way.
 - **It takes the camera's matrices.** `setWorldToViewMatrix:` and
   `setViewToClipMatrix:` take a `simd_float4x4` by value and are not bound in
@@ -181,7 +181,7 @@ Two differences from the temporal scaler matter:
   `respondsToSelector:` first, and a warning is logged once if it says no.
 
 In `bevy_render_targets` the guide pass writes the roughness texture, and
-`SolariDenoiser::MetalFxDenoiser` selects it; `denoiser.rs` carries the value,
+`SolariDenoiser::MetalFxDenoiser` selects it. `denoiser.rs` carries the value,
 its lock name (`metalfx-denoiser`) and the reason it cannot run ("MetalFX does
 not run here: ..." off Apple, the runtime's own where macOS is older than 26).
 See [`solari-denoising.md`](solari-denoising.md).
@@ -285,9 +285,9 @@ runtime staging.
 
 The GPU unit tests build a scaler on whatever Metal device the machine has,
 and skip with the reason where there is none. Each writes a sentinel into the
-output first: wgpu clears a texture it has not seen written before it is read,
-and MetalFX writes behind wgpu's back, so the sentinel both marks the texture
-written and shows whether MetalFX ran at all.
+output first. wgpu clears a texture it has not seen written before it is read,
+and MetalFX writes behind wgpu's back. The sentinel therefore both marks the
+texture written and shows whether MetalFX ran at all.
 
 | Test | What it pins |
 | --- | --- |
@@ -299,7 +299,7 @@ written and shows whether MetalFX ran at all.
 
 ## What is left
 
-Three things, none of them blocking: the yellow edge on very bright lights
-against dark metal; primary surface replacement for mirrors; and encoder-level
-timestamps (or an Xcode Metal capture) to put a number on the scaler itself
-rather than on the frame rate it produces.
+Three things are left, none of them blocking. They are the yellow edge on very
+bright lights against dark metal, primary surface replacement for mirrors, and
+encoder-level timestamps (or an Xcode Metal capture) to put a number on the
+scaler itself instead of on the frame rate it produces.

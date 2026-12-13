@@ -39,7 +39,7 @@ use bevy_render_targets::{RenderFeatures, UpscalerTechnique};
 
 use crate::{MoonLight, ScaleProfile, SceneDetail, SunLight, env_parse};
 
-/// Cloud settings, changed from the panel.
+/// Cloud settings, changed from the menus.
 #[derive(Resource, Clone, Debug)]
 pub(crate) struct Clouds {
     pub enabled: bool,
@@ -227,52 +227,78 @@ fn start_noise(mut commands: Commands) {
     commands.insert_resource(NoiseTask(task));
 }
 
+/// The dome's mesh and material, made once the noise is in.
+#[derive(Resource)]
+struct DomeAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<CloudMaterial>,
+}
+
+/// Keeps a dome around the player's camera. The dome is the camera's child,
+/// so it goes when the camera does (a scene change makes a new camera), and
+/// the new camera gets one here.
 fn spawn_dome(
     mut commands: Commands,
     task: Option<ResMut<NoiseTask>>,
+    assets: Option<Res<DomeAssets>>,
     cameras: Query<Entity, crate::MainView>,
+    domes: Query<(), With<CloudDome>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CloudMaterial>>,
 ) {
-    let Some(mut task) = task else {
-        return;
-    };
     let Ok(camera) = cameras.single() else {
         return;
     };
-    let Some(data) = check_ready(&mut task.0) else {
-        return;
-    };
-    commands.remove_resource::<NoiseTask>();
-    commands.insert_resource(CloudField(data.clone()));
+    let (mesh, material) = if let Some(assets) = assets {
+        if !domes.is_empty() {
+            return;
+        }
+        (assets.mesh.clone(), assets.material.clone())
+    } else {
+        let Some(mut task) = task else {
+            return;
+        };
+        let Some(data) = check_ready(&mut task.0) else {
+            return;
+        };
+        commands.remove_resource::<NoiseTask>();
+        commands.insert_resource(CloudField(data.clone()));
 
-    let size = noise::SIZE as u32;
-    let mut image = Image::new(
-        Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: size,
-        },
-        TextureDimension::D3,
-        data,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        address_mode_w: ImageAddressMode::Repeat,
-        ..ImageSamplerDescriptor::linear()
-    });
+        let size = noise::SIZE as u32;
+        let mut image = Image::new(
+            Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: size,
+            },
+            TextureDimension::D3,
+            data,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            address_mode_w: ImageAddressMode::Repeat,
+            ..ImageSamplerDescriptor::linear()
+        });
+        let assets = DomeAssets {
+            mesh: meshes.add(Sphere::new(1.0).mesh().ico(2).expect("a small icosphere")),
+            material: materials.add(CloudMaterial {
+                uniform: CloudUniform::default(),
+                noise: images.add(image),
+            }),
+        };
+        let handles = (assets.mesh.clone(), assets.material.clone());
+        commands.insert_resource(assets);
+        handles
+    };
 
     commands.spawn((
         CloudDome,
-        Mesh3d(meshes.add(Sphere::new(1.0).mesh().ico(2).expect("a small icosphere"))),
-        MeshMaterial3d(materials.add(CloudMaterial {
-            uniform: CloudUniform::default(),
-            noise: images.add(image),
-        })),
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
         Transform::from_scale(Vec3::splat(DOME_RADIUS)),
         Visibility::Hidden,
         RenderLayers::layer(CLOUD_LAYER),
@@ -286,6 +312,7 @@ fn spawn_dome(
 fn update_clouds(
     time: Res<Time>,
     mut clouds: ResMut<Clouds>,
+    weather: Res<bevy_render_weather::Weather>,
     detail: Option<Res<SceneDetail>>,
     sun: Query<(&DirectionalLight, &Transform), (With<SunLight>, Without<MoonLight>)>,
     moon: Query<(&DirectionalLight, &Transform), (With<MoonLight>, Without<SunLight>)>,
@@ -327,7 +354,7 @@ fn update_clouds(
             )
         })
     };
-    let (sun_direction, sun_lux) = light(sun.single().ok(), Some(crate::SUN_COLOR));
+    let (sun_direction, sun_lux) = light(sun.single().ok(), Some(crate::scenes::sun_color()));
     let (moon_direction, moon_lux) = light(moon.single().ok(), None);
     let lighting = CloudLighting::new(sun_direction, sun_lux, moon_direction, moon_lux);
 
@@ -352,7 +379,13 @@ fn update_clouds(
         ambient_top: lighting.ambient_top.extend(0.0),
         ambient_bottom: lighting.ambient_bottom.extend(0.0),
         wind: clouds.drift.extend(clouds.evolution),
-        params: Vec4::new(clouds.cover, EXTINCTION, steps as f32, light_steps as f32),
+        // The weather closes the sky over whatever a clear day has.
+        params: Vec4::new(
+            weather.cloud_cover(clouds.cover),
+            EXTINCTION,
+            steps as f32,
+            light_steps as f32,
+        ),
     };
 }
 
@@ -360,6 +393,7 @@ fn update_clouds(
 /// With cloud shade off it is all of it, whatever the sky shows.
 fn shade_ground(
     clouds: Res<Clouds>,
+    weather: Res<bevy_render_weather::Weather>,
     field: Option<Res<CloudField>>,
     sun: Query<&Transform, With<SunLight>>,
     mut shade: ResMut<CloudShade>,
@@ -370,6 +404,9 @@ fn shade_ground(
         }
         _ => 1.0,
     };
+    // The weather's closed sky takes the sun whether or not the drifting
+    // clouds are let shade the scene: it is the whole sky, and it holds still.
+    let through = through * weather.sun_through();
     if (shade.0 - through).abs() > 1.0e-3 {
         shade.0 = through;
     }

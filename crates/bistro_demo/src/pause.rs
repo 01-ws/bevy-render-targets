@@ -1,4 +1,7 @@
-//! The Esc menu: Resume, Run benchmark or Quit to desktop.
+//! The Esc menu: Resume, Run benchmark, Main menu or Quit to desktop.
+//!
+//! It is the one way out of a scene: the demos are chosen in the main menu
+//! (`main_menu.rs`), and a scene's own menus are about that scene.
 //!
 //! The player's benchmark (`bench.rs`) shows its result here when it is done.
 //!
@@ -60,6 +63,8 @@ struct PauseRoot;
 enum MenuButton {
     Resume,
     Benchmark,
+    /// Back to the main menu.
+    MainMenu,
     Quit,
 }
 
@@ -113,7 +118,15 @@ impl PauseControl<'_, '_> {
     }
 }
 
-fn toggle_on_escape(keys: Res<ButtonInput<KeyCode>>, mut control: PauseControl) {
+fn toggle_on_escape(
+    keys: Res<ButtonInput<KeyCode>>,
+    main_menu: Option<Res<crate::main_menu::MainMenu>>,
+    mut control: PauseControl,
+) {
+    // Over the main menu Esc is the main menu's own (`main_menu::keys`).
+    if main_menu.is_some_and(|main_menu| main_menu.is_open()) {
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         if control.paused.open {
             control.close();
@@ -128,6 +141,8 @@ fn on_menu_button(
     buttons: Query<&MenuButton>,
     mut control: PauseControl,
     bench: Option<Res<Bench>>,
+    selected: Res<crate::scenes::SelectedScene>,
+    mut main_menu: ResMut<crate::main_menu::MainMenu>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -137,8 +152,12 @@ fn on_menu_button(
             // Not on top of a scripted bench that is still running.
             if bench.is_none_or(|bench| !bench.running()) {
                 control.close();
-                commands.insert_resource(Bench::for_player());
+                commands.insert_resource(Bench::for_player(selected.0));
             }
+        }
+        Ok(MenuButton::MainMenu) => {
+            control.close();
+            main_menu.show();
         }
         Ok(MenuButton::Quit) => {
             exit.write(AppExit::Success);
@@ -169,7 +188,7 @@ fn style_buttons(mut buttons: Query<(&MenuButton, &Hovered, Has<Pressed>, &mut B
     for (button, hovered, pressed, mut background) in &mut buttons {
         let wanted = match (button, hovered.get() || pressed) {
             (_, false) => IDLE,
-            (MenuButton::Resume | MenuButton::Benchmark, true) => HOVER,
+            (MenuButton::Resume | MenuButton::Benchmark | MenuButton::MainMenu, true) => HOVER,
             (MenuButton::Quit, true) => QUIT_HOVER,
         };
         if background.0 != wanted {
@@ -231,6 +250,7 @@ fn spawn_menu(mut commands: Commands) {
                 ),
                 menu_button(MenuButton::Resume, "Resume"),
                 menu_button(MenuButton::Benchmark, "Run benchmark"),
+                menu_button(MenuButton::MainMenu, "Main menu"),
                 menu_button(MenuButton::Quit, "Quit to desktop"),
                 (
                     Text::new("Esc to resume"),

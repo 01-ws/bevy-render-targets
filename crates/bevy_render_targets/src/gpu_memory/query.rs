@@ -19,8 +19,8 @@
 //! The figures are the driver's own and move as it reserves memory; they are
 //! read a couple of times a second, not per allocation.
 //!
-//! Based on asus-opencode's oom-2 patch (`bevy_upscalers/src/memory.rs`
-//! there): its Vulkan query is this one, restricted to the device's largest
+//! Based on an earlier patch (`bevy_upscalers/src/memory.rs`): its Vulkan
+//! query is this one, restricted to the device's largest
 //! local heap; its DirectX 12 query asked the device for an `IDXGIDevice`,
 //! which a D3D12 device does not have, so it is read from the adapter here.
 

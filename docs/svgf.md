@@ -8,10 +8,10 @@ between denoisers, and for ReSTIR, see
 
 SVGF is this workspace's own denoiser for Solari's raytraced lighting: five
 compute dispatches of plain WGSL, no vendor SDK and no vendor runtime. It is
-the one denoiser that runs wherever Solari runs (seen on the RX 6850M XT and
-the RTX 3050 Ti with Vulkan and on the A18 Pro with Metal), where DLSS Ray
-Reconstruction needs an RTX card and the MetalFX denoised scaler needs macOS 26
-on Apple silicon.
+the one denoiser that runs wherever Solari runs: it has been seen on the RX
+6850M XT and the RTX 3050 Ti with Vulkan and on the A18 Pro with Metal. DLSS
+Ray Reconstruction needs an RTX GPU, and the MetalFX denoised scaler needs
+macOS 26 on Apple silicon.
 
 It is a filter, not an upscaler. It works at the resolution Solari rendered at,
 and the camera's own upscaler or TAA follows it exactly as it would without a
@@ -27,10 +27,11 @@ decals and albedo detail stay as sharp as Solari made them, because only the
 light is blurred.
 
 Diffuse and specular light are one signal here. A mirror keeps its noise for
-longer and its reflection smears while it moves; splitting the two would need
+longer and its reflection smears while it moves. Splitting the two would need
 Solari to output them apart, which it does not. That is the filter's main
-weakness against the vendor denoisers, and it is why NRD is kept as an opt-in
-in [solari-denoising.md](solari-denoising.md).
+weakness against the vendor denoisers, and it is why NRD is listed as a
+possible opt-in in [solari-denoising.md](solari-denoising.md). NRD is not
+built.
 
 ## Where it sits in the frame
 
@@ -40,8 +41,8 @@ in [solari-denoising.md](solari-denoising.md).
 | Resources | `prepare_svgf` | `Render`, `PrepareResources` | Pipelines on first use; one set of textures and a 96-byte uniform per view; the ping-pong index flips |
 | Passes | `denoise` | `Core3d`, `Core3dSystems::MainPass`, after `main_opaque_pass_3d`, before `main_transmissive_pass_3d` and `main_transparent_pass_3d` | Five dispatches in two compute passes |
 
-The placement is what makes it behave: the opaque pass leaves the picture to
-filter, so what is seen *through* a window is denoised and the window itself,
+The placement decides what is filtered. The opaque pass leaves the picture to
+filter, so what is seen *through* a window is denoised. The window itself,
 drawn with the transmissive and transparent passes, is not.
 
 `denoise` returns without touching the frame if any of its inputs is missing
@@ -53,14 +54,14 @@ or of the wrong kind:
 - a view target that is not `Rgba16Float`, which is what Solari writes and the
   only format the shader declares.
 
-The shader is one module with five entry points, and each pipeline is created
+The shader is one module with five entry points. Each pipeline is created
 with `layout: None`, so wgpu derives a bind group layout from the bindings that
-entry point actually uses. The temporal pipeline therefore has the G-buffer,
-depth, motion vectors and the picture; the filter pipelines have the two
+entry point uses. The temporal pipeline therefore has the G-buffer,
+depth, motion vectors and the picture. The filter pipelines have the two
 textures they read and one they write, and the last adds the uniform, the
 G-buffer and the depth again for the resolve.
 The pipelines are built once, in `prepare_svgf`, by the first camera that wants
-them; the bind groups are built afresh each frame in `denoise`, because they
+them. The bind groups are built afresh each frame in `denoise`, because they
 point at the textures the ping-pong chose for that frame.
 
 ## The uniform
@@ -78,17 +79,19 @@ point at the textures the ping-pong chose for that frame.
 The shader rebuilds a pixel's world position as
 `world_from_clip * vec4(ndc, depth, 1)`, which uses the depth buffer value as
 the clip-space z; that holds for Bevy's reverse-Z convention. The camera
-position is there for one thing only: the length of the vector to the surface,
-which is the distance every later test compares.
+position gives the vector from the surface to the camera. Its length is the
+distance every later test compares, and its direction goes into the specular
+part of the albedo.
 
-A unit test, `the_uniform_is_laid_out_as_the_shader_reads_it`, reads the bytes
-back at these offsets so the two sides cannot drift apart silently.
+A unit test, `the_uniform_is_laid_out_as_the_shader_reads_it`, reads back the
+bytes the Rust side writes at these offsets. It does not read the shader's
+struct.
 
 ## The passes
 
 The order below is the order the entry points are dispatched in: `temporal`,
 then `a_trous_1`, `a_trous_2`, `a_trous_4`, `a_trous_8_and_resolve`. The
-temporal dispatch is a compute pass of its own; the four filter dispatches
+temporal dispatch is a compute pass of its own. The four filter dispatches
 share a second one, because the last of them writes the view target that the
 temporal dispatch reads. Every dispatch covers the render resolution in 8x8
 workgroups.
@@ -108,9 +111,9 @@ Per pixel:
    `gpixel.a`), the base colour and roughness (`gpixel.r`, the colour raised to
    2.2 and the roughness squared), reflectance and metallic (`gpixel.b`), and
    emissive (`gpixel.g`, `rgb9e5`). The albedo is the base colour with the
-   metallic part removed plus the specular a uniform environment would return
+   metallic part removed, plus the specular a uniform environment would return
    for that F0 and roughness (Unreal's mobile environment BRDF, the one Solari
-   uses), floored at 0.03 so the division below cannot blow up.
+   uses). It is floored at 0.03 so the division below cannot blow up.
 3. **Light.** `light = max(picture - emissive, 0) / albedo`. A value that is
    not a number, or has no end to it, becomes zero. A luminance above 128
    (`MAX_LUMINANCE`) is scaled down to 128: one lucky ray that would take
@@ -125,9 +128,9 @@ Per pixel:
    `1 / (history + 1)`. The mean of the squared luminance is blended the same
    way, alongside the mean light.
 6. **Variance.** `variance = max(mean_square - mean_luminance^2, 0)`. While
-   fewer than four frames have been gathered, a floor of `16 / history` is
-   applied, so pixels that have only just come into view are treated as
-   uncertain and smoothed rather than trusted.
+   fewer than four frames have been gathered, the shader applies a floor of
+   `16 / history`. Pixels that have only just come into view are therefore
+   treated as uncertain and smoothed rather than trusted.
 
 It writes three texels: the surface (octahedral normal, distance, frames
 gathered), the light (mean light, mean of the squared luminance), and the
@@ -136,8 +139,8 @@ first filter texture (mean light, variance).
 ### 2 to 4. `a_trous_1`, `a_trous_2`, `a_trous_4`
 
 Each of these passes is the same function, `a_trous`, with the tap spacing as
-its only argument: a 5x5 kernel whose taps are 1, 2, 4 and then 8 pixels apart,
-which together reach 30 pixels. The weights are the B3-spline coefficients
+its only argument. It is a 5x5 kernel whose taps are 1, 2, 4 and then 8 pixels
+apart, which together reach 30 pixels. The weights are the B3-spline coefficients
 0.375, 0.25 and 0.0625, two-dimensionally, so the centre tap alone carries 14%
 of the sum and a corner tap 0.4%.
 
@@ -151,17 +154,17 @@ edge:
 | Same light | `exp(-\|lum_a - lum_b\| / (4 * sqrt(spread) + 1e-4))` | a neighbour whose light is not this pixel's light |
 
 `slope` is the smaller of the two one-pixel depth differences on each axis,
-and the larger of the two axes: taking the smaller difference on each axis
+and the larger of the two axes. Taking the smaller difference on each axis
 keeps the near side of a silhouette from being read as a slope. `spread` is
 the variance of the 3x3 pixels around the centre, Gaussian-weighted, not the
-centre's own: a pixel whose samples all came back black is not certain of
+centre's own. A pixel whose samples all came back black is not certain of
 being black while its neighbours flicker. The luminance term is an exponential
-falloff scaled by `SIGMA_LUMINANCE` = 4 times the square root of that variance,
-so a neighbour four standard deviations away still counts about a third as much
-as one that matches exactly.
+falloff scaled by `SIGMA_LUMINANCE` = 4 times the square root of that variance.
+A neighbour four standard deviations away therefore still counts about a third
+as much as one that matches exactly.
 
 Variance is combined as `sum(w^2 * variance) / total^2`, which is the variance
-of the weighted sum and not of the weights: the filter's own confidence falls
+of the weighted sum and not of the weights. The filter's own confidence falls
 as it averages more, and the next pass knows it.
 
 Sky pixels return their centre tap unchanged, and taps on sky are skipped, so
@@ -172,7 +175,7 @@ no light is pulled in from outside the geometry.
 The last pass does the same filter at 8 pixels and then puts the colour back:
 `light * albedo + emissive`, written to the view target with alpha 1. The
 surface is resolved a second time from the G-buffer, because the first pass's
-albedo is long gone by now. Sky pixels are not written at all.
+albedo is not kept. Sky pixels are not written at all.
 
 ## What is kept between frames
 
@@ -194,21 +197,20 @@ in front of it.
 The two copies of each texture are swapped every frame in `prepare_svgf`, so a
 pass reads last frame's result and writes this frame's without ever aliasing.
 
-`reset` is a flag in the uniform, not a clear, and it is set only when a view's
+`reset` is a flag in the uniform, not a clear. It is set only when a view's
 state is rebuilt: a view with no state yet, or one whose size has changed. The
-textures are made afresh then, so nothing stale can be read either way; the
-shader tests `reset < 0.5` and skips the history taps entirely, and the frame
+textures are made afresh then, so nothing stale can be read either way. The
+shader reads the history taps only while `reset < 0.5`, so a reset frame
 starts at `history = 1`.
 
 There is no reset on a camera cut. Disocclusion is caught per pixel by the
-distance and normal tests, which is enough to stop ghosting: a cut costs a few
+distance and normal tests, which is enough to stop ghosting. A cut costs a few
 frames of blur where the old and new views disagree, and a pixel that has never
 been seen before is smoothed because of the variance floor.
 
 The history is capped at 32 frames (`MAX_HISTORY`). The newest sample never
 weighs less than 1/32, so a light that changes is followed within about 32
-frames and a pixel that has been still for minutes does not become deaf to
-change.
+frames. A pixel that has been still for minutes still responds to change.
 
 ## The exposure input
 
@@ -223,7 +225,7 @@ out.emissive = rgb9e5_to_vec3(gpixel.g) * denoise.exposure;
 
 That multiply is the only place exposure enters. Everything after it (the
 division by albedo, the history, the a-trous passes, the multiplication back in)
-stays in the units Solari wrote, and the filter never re-exposes or
+stays in the units Solari wrote. The filter never re-exposes or
 renormalises the light. Two things follow from where exposure sits:
 
 - Each frame's light is stored in the exposure of the frame that gathered it.
@@ -273,14 +275,15 @@ means editing WGSL and rebuilding:
 | n/a | 0.375, 0.25, 0.0625 | The B3-spline kernel |
 
 The pass list is duplicated in Rust (`FILTER_PASSES`) because pipelines are
-built per entry point; a test, `the_denoiser_shader_parses_and_validates`,
+built per entry point. A test, `the_denoiser_shader_parses_and_validates`,
 asserts that every name in it is an entry point of the shader, and that the
 WGSL validates under naga with all capabilities.
 
-One setting of Solari's interacts with the filter. Without ReSTIR, Solari asks
-for 32 direct light samples a pixel (`primary_di_samples`): with the Bistro's
-hundreds of lamps, 8 rarely included the sun, and sunlit ground got one very
-bright sample every twenty-odd frames, which the filter showed as speckles.
+One setting of Solari's interacts with the filter. Without ReSTIR, `solari.rs`
+asks Solari for 32 direct light samples a pixel (`primary_di_samples`). With
+the Bistro's hundreds of lamps, 8 rarely included the sun. Sunlit ground got
+one very bright sample every twenty-odd frames, which the filter showed as
+speckles.
 The 32 cost no rays and 0.3 FPS on the RX 6850M XT.
 
 ## Cost
@@ -295,7 +298,7 @@ That is 6 ms a frame on the RTX 3050 Ti and under 1 ms on the RX 6850M XT, at
 SVGF columns are both with ReSTIR off, so the like-for-like pairs are 32.3
 against 26.9 and 21.9 against 21.5. The night row has ReSTIR on and night
 lighting, so it compares with nothing but itself. ReSTIR's own cost with SVGF
-is 63 ms a frame on the RX 6850M XT (21.5 to 9.1 FPS); on the RTX 3050 Ti the
+is 63 ms a frame on the RX 6850M XT (21.5 to 9.1 FPS). On the RTX 3050 Ti the
 comparison with SVGF on was not measured cleanly, and only the night row,
 16.8 FPS, has ReSTIR on.
 
@@ -310,9 +313,9 @@ In motion, the 51 s camera tour with its day and night cycle, ReSTIR off:
 Because the filter runs at render resolution, it gets cheaper with an upscaler
 behind it. Still views on the same settings: 32.8 FPS on the RX 6850M XT with
 FSR 3.1 Quality and 50.3 with FSR 1 Performance (both before the two changes
-below); 44.1 on the RTX 3050 Ti with DLSS Super Resolution at Performance,
-against 42.2 for DLSS Ray Reconstruction at the same quality; 6.9 on the A18
-Pro with MetalFX Performance, against 8.2 with no denoiser.
+below). The RTX 3050 Ti makes 44.1 with DLSS Super Resolution at Performance,
+against 42.2 for DLSS Ray Reconstruction at the same quality. The A18 Pro
+makes 6.9 with MetalFX Performance, against 8.2 with no denoiser.
 
 ## Quality
 
@@ -323,7 +326,7 @@ Reconstruction picture. Against Ray Reconstruction it is a little softer in
 contact shadows, and foliage keeps a trace of grain.
 
 In motion, the tour comparison finds SVGF as clean without ReSTIR as with it,
-with the same softness in foliage; with ReSTIR on, a lit wall shows a few
+with the same softness in foliage. With ReSTIR on, a lit wall shows a few
 bright specks that the run without it does not have. That is why ReSTIR
 defaults off for this denoiser.
 
@@ -364,16 +367,16 @@ first version left black speckles on sunlit ground:
   anything else. It is on the list in
   [remaining-work.md](remaining-work.md).
 - **Not run everywhere yet.** Seen on AMD and NVIDIA with Vulkan and on Apple
-  with Metal. The RTX 4090 and the BC-250 have not been tried; DX12 has no
-  Solari at all in wgpu 30, so there is nothing there for any denoiser to
-  filter.
+  with Metal, and on the RTX 4090 with Vulkan on 2026-12-09
+  ([solari-denoising.md](solari-denoising.md), "Per machine"). The BC-250 has
+  not been tried. DX12 has no Solari at all in wgpu 30, so there is nothing
+  there for any denoiser to filter.
 
 ## Where it is written down
 
 The three denoisers are compared in
 [solari-denoising.md](solari-denoising.md), which also holds the ReSTIR
-measurements and the per-machine table; its table is where all three stand side
-by side. `docs/support_matrix.md` carries a row for DLSS Ray Reconstruction as
+measurements and the per-machine table. `docs/support_matrix.md` carries a row for DLSS Ray Reconstruction as
 a Solari denoiser and none yet for SVGF. The demo's controls and environment
 variables are in [bistro.md](bistro.md).
 

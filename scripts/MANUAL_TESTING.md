@@ -14,7 +14,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run_bistro.ps1 -NoBuild
 ```
 
 AO, upscaler, quality and frame generation can be changed live in the
-settings panel. `docs/bistro.md` lists every `BISTRO_*` variable.
+menu bar. `docs/bistro.md` lists every `BISTRO_*` variable.
 
 ## Notes
 
@@ -22,7 +22,7 @@ settings panel. `docs/bistro.md` lists every `BISTRO_*` variable.
   external one is docked, on some machines) cannot be picked; the console
   prints the adapter that was selected.
 - Intel Vulkan fullscreen renders, but Windows `PrintWindow`/desktop capture
-  returns a black image for that swapchain. Use the in-app FPS counter rather
+  returns a black image for that swapchain. Use the performance overlay rather
   than a screenshot for that one.
 - Intel DX12 driver `31.x`: FSR 3.1 / FSR 3.1.6 work, XeSS is unavailable.
 - Intel DX12 driver `32.x`: XeSS and FSR 3.1 both work (2026-12-05). If the
@@ -30,7 +30,7 @@ settings panel. `docs/bistro.md` lists every `BISTRO_*` variable.
   to turn FSR and DLSS off there.
 - XeSS on Vulkan has the same driver floor as DX12 (Intel `32.x`). It needs
   `FrameGenPlugin` before `DefaultPlugins` and the `wgpu-hal` patch; when it
-  is off, the settings panel's reason (and, at debug log level, the line
+  is off, the menu bar's reason (and, at debug log level, the line
   `XeSS on Vulkan: ...`) says which extension or feature the device lacks. The
   validation matrix runs `*-vulkan-xess` cells on all three vendors.
 - The console prints the selected renderer adapter and FSR availability. If
@@ -41,16 +41,16 @@ settings panel. `docs/bistro.md` lists every `BISTRO_*` variable.
 cargo build -p bistro_demo --release --features full
 ```
 
-## Upscaler status in the settings panel
+## Upscaler status in the menu bar
 
 Upscalers never stand in for each other. If the selected one cannot run, the
-panel says `<name> unavailable - rendering native + TAA.` followed by the
+line under the Anti-aliasing row says `<name>: not available.` followed by the
 reason from the vendor runtime or the compatibility gate. If it started and
-then failed, it says `<name> failed - rendering native.` with the error.
-Unavailable upscaler and AO buttons are greyed out.
+then failed, it says `<name>: failed.` with the error.
+A row lists only the upscalers and AO techniques that can run here.
 
-AO settings only show the sliders of the selected AO technique. Lighting
-sliders sit in a collapsible "Lighting" section.
+AO settings only show the sliders of the selected AO technique. The lighting
+rows are in the Graphics menu.
 
 ## Scripted benchmarks
 

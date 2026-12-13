@@ -385,10 +385,91 @@ sector instead of floor and ceil, and visibility divides by
 whole one, so flat open surfaces are no longer darkened by every occluder
 in the radius.
 
+A band whose rounded end is not past its start marks nothing (12 December
+2026). Before, the start was held to sector 31 and the end to 32, so a band
+of no width at the top of the range marked the last sector: a flat surface's
+own samples on one side of every slice, a thirty-second of the light off
+every open surface (0.973 of it left on an open wall in
+`cargo test -p bevy_render_targets --test ao`; 0.992 now).
+
 A broken SSAO shader does not fail loudly: the AO texture stays at zero and
 the picture reads as "occludes everything". After a change here, look for
 `failed to create shader module` in the log. A change to a `.wesl` file alone
 may not make cargo rebuild `bevy_pbr`: check that the binary carries it.
+
+## `bevy_pbr` 0.20.1: brushed metal without the texture feature
+
+`src/render/pbr_fragment.wesl` (CHALLENGES.md, P22). The tangent and the
+bitangent of a material's anisotropy were set only in a build with
+`pbr_anisotropy_texture`; the lighting that divides by them runs in every
+build. The block is under `VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY`
+now, with only the texture's lookup under `PBR_ANISOTROPY_TEXTURE_SUPPORTED`.
+It also sat inside `!LOAD_PREPASS_NORMALS`, so a view with a normal prepass
+had no direction either: a second block after it sets the direction from
+the mesh's normal and tangent in that case.
+
+## `bevy_pbr` 0.20.1: fog that is lit
+
+`src/volumetric_fog/volumetric_fog.wesl` (CHALLENGES.md, P21). The light
+that reaches a point in a fog volume was dimmed by the fog in one bounding
+radius of the volume, whatever the point and the light. It is dimmed by the
+fog between the point and where a ray towards the light leaves the volume's
+box (`fog_towards`), for the sun and for lamps.
+
+## `bevy_pbr` 0.20.1: morph targets on DX12
+
+`src/render/mesh.wesl` and `src/prepass/prepass.wesl` (CHALLENGES.md, P18).
+`morph_vertex` and `morph_prev_vertex` found a vertex's number within its
+mesh from `vertex.index`, a copy of `@builtin(vertex_index)` made inside
+`decompress_vertex`. naga's HLSL adds the draw's base vertex to that builtin
+only where the entry point reads it; in a struct handed on to a function it
+is `SV_VertexID`, without it. On DX12 a morphed mesh that does not begin its
+vertex slab read another mesh's morph targets, or none, and stood still in
+the picture, the prepass and the shadow map.
+
+- Both functions take the index as an argument, and the entry points pass
+  `vertex_no_morph.index`, next to the `instance_index` they already pass
+  for the same reason (naga issue 2416).
+
+`cargo test -p bevy_upscalers --test app a_morph` with `WGPU_BACKEND=dx12`
+fails without it and passes with it.
+
+## `bevy_pbr` 0.20.1: the sky's light from the camera that asks for it
+
+`src/atmosphere/environment.rs` (CHALLENGES.md, W26). A camera with
+`AtmosphereEnvironmentMapLight` gets a cubemap of the sky, drawn each frame
+from the atmosphere's lookup textures, and is lit by it. Upstream,
+`prepare_probe_textures` takes those lookup textures from "the first view
+entity" with an atmosphere, once, and keeps them for as long as the probe
+lives; and `atmosphere_environment` draws every probe again from every
+atmosphere view, with that view's uniforms.
+
+With one atmosphere camera that is the same thing. With two it depends on
+which the query returns first. The demo has two: the player's camera and the
+street probe's capture camera, which is switched off outside the Bistro. Its
+lookup textures are never written. When the demo started in the Classroom or
+in Sponza the player's sky light took them: a black cubemap, no sky light at
+all, a room lit by one shaft of sun. After a scene change the new camera came
+first in the query and the light was there.
+
+- A probe that is on an atmosphere view takes that view's own lookup
+  textures, and waits a frame for them if they are not made yet.
+- Such a probe is drawn from its own view only.
+- A probe that is not on a view borrows the first view's, as upstream.
+- The lookup textures are borrowed again whenever the view's are no longer
+  the ones the probe holds. Upstream's "once" is wrong for a window. A view's
+  lookup textures come from the texture cache, which frees a texture nobody
+  asked for in three frames. A window is not drawn for a few frames while it
+  opens (and whenever it is minimised or hidden), so its camera comes back
+  with new lookup textures, and the probe went on reading the old ones, which
+  nothing writes: a black cubemap again. A camera that renders to an image
+  never misses a frame, which is why offscreen mode did not show it.
+
+The Classroom from a direct start, exposure fixed: mean picture level 39
+before (of 255), 125 after, and 124 after a scene change, where it was 139
+with the second camera's uniforms in it. The Bistro is unchanged (65.7): its
+capture camera does draw. In a window, auto exposure on: 90 before the last
+point, 117.8 after, which is offscreen's 117.8.
 
 ## `bevy_pbr` and `bevy_post_process` 0.20.1: textures that outlived their component
 
@@ -423,6 +504,32 @@ placeholder without it.
 
 `Bloom`'s sync target adds `BloomTexture` and `BloomBindGroups`: the mip chain
 (a few MiB at 4K) stayed after bloom was switched off.
+
+## `bevy_post_process` 0.20.1: depth of field under an upscaler
+
+`src/dof/dof.wesl`, `src/dof/mod.rs` (CHALLENGES.md, P19). The pass runs on
+the upscaled picture and read the depth at its own pixel, where a view with
+a `MainPassResolutionOverride` keeps its depth in the top-left corner of the
+texture. `DepthOfFieldUniform` has `depth_share` in the place of two of its
+padding words: the main pass's size as a share of the view's picture, set
+by `scale_depth_of_field_to_main_pass` (render world, `PrepareViews`), 1
+without an override. `calculate_circle_of_confusion` reads the depth at
+`origin + (fragment - origin) * depth_share`.
+
+`cargo test -p bevy_upscalers --test app out_of_focus` is 31.5 dB without it
+and 38.3 dB with it; the bar is 35.
+
+## `bevy_post_process` 0.20.1: motion blur under an upscaler
+
+`src/motion_blur/motion_blur.wesl`, `src/motion_blur/mod.rs` (CHALLENGES.md,
+P20). As depth of field above: `MotionBlurUniform` has `prepass_share`, set
+by `scale_motion_blur_to_main_pass`, and the shader reads the motion vectors
+and the depth at the picture's point times that share. Upstream's WebGL2
+padding is gone: the new field makes the struct sixteen bytes.
+
+`cargo test -p bevy_upscalers --test app what_moves_is_blurred`: the edges of
+a moving panel are 2 columns wide upscaled without it and 8 with it; 6 at
+full resolution.
 
 ## `bevy_post_process` 0.20.1: auto exposure that stays off
 

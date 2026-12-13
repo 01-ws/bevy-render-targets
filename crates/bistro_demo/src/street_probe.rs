@@ -84,7 +84,7 @@ struct CubemapFilter;
 
 /// How sharp the street's reflections are: the side of a face of the cubemap
 /// against the height of the player's view, in percent. 100 (the default,
-/// `BISTRO_REFLECTION_RES`, and the panel's slider) gives a face as many
+/// `BISTRO_REFLECTION_RES`, and the menu's slider) gives a face as many
 /// pixels across as the view is high, to the nearest power of two (which the
 /// cubemap filter needs): 2048 at 2160 lines, 1024 at 1080. It was a fixed 256
 /// before 2026-12-07, which drew the street in glass as blocks.
@@ -123,7 +123,7 @@ const VIEWPOINT: Vec3 = Vec3::new(-9.0, 3.0, -3.0);
 const WARM_UP: f32 = 3.0;
 /// The sky light's strength at which the cubemap is used as it was taken.
 /// The sky light is turned down to this because nothing shades it; the
-/// cubemap has the houses in it, which do. The panel's slider moves both.
+/// cubemap has the houses in it, which do. The menu's slider moves both.
 const SKY_LIGHT: f32 = 0.35;
 /// What the cubemap counts for when the lamps are fully on.
 const LAMP_LIT: f32 = 0.35;
@@ -255,6 +255,13 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    /// Start over, as at the start of the demo: the scene changed, and what
+    /// the cubemap shows is gone. The street gets its reflections back once
+    /// the first two cubemaps of the new scene are in.
+    pub(crate) fn restart(&mut self) {
+        *self = Self::default();
+    }
+
     /// No cubemap is being taken or filtered, and the first two are in (the
     /// second has the first one's light in it): what the street reflects
     /// stays as it is until the light changes.
@@ -306,7 +313,7 @@ pub(crate) fn enabled() -> bool {
 
 impl Plugin for StreetProbePlugin {
     fn build(&self, app: &mut App) {
-        // The panel's slider reads it whether or not the street has a cubemap.
+        // The menu's slider reads it whether or not the street has a cubemap.
         app.init_resource::<ReflectionResolution>();
         if !enabled() {
             return;
@@ -598,6 +605,14 @@ fn capture(
     else {
         return;
     };
+    // The cubemap is of the Bistro's street, from a point on its square: the
+    // other scenes are lit by their own sky.
+    if !crate::scenes::current().is_bistro() {
+        if camera.is_active {
+            camera.is_active = false;
+        }
+        return;
+    }
     // Solari lights the scene by tracing rays and has no use for the cubemap.
     if features.lighting == LightingTechnique::Solari && state.queued == 0 {
         state.face = None;
@@ -690,7 +705,13 @@ fn capture(
 
 /// Keeps a cover between the capture camera and each light's disc.
 fn cover_discs(
-    lights: Query<&GlobalTransform, With<DirectionalLight>>,
+    lights: Query<
+        &GlobalTransform,
+        (
+            With<DirectionalLight>,
+            Without<bevy_render_weather::RainCover>,
+        ),
+    >,
     mut covers: Query<&mut Transform, With<DiscCover>>,
 ) {
     for (light, mut cover) in lights.iter().zip(&mut covers) {
@@ -709,6 +730,7 @@ fn light_probes(
     mut commands: Commands,
     debug: Option<Res<crate::display::DebugView>>,
     state: Res<Capture>,
+    weather_sky: Res<crate::WeatherSky>,
     images: Res<CaptureImages>,
     views: Query<&EnvironmentMapLight, MainView>,
     cameras: Query<(Entity, Option<&EnvironmentMapLight>), (With<CaptureCamera>, With<Camera3d>)>,
@@ -740,7 +762,9 @@ fn light_probes(
         commands.entity(camera).insert(sky.clone());
     }
     // The cubemap is the light times the exposure it was taken with.
-    let sky = views.single().map_or(SKY_LIGHT, |sky| sky.intensity);
+    // Less what the weather has put into it (`WeatherSky`): that is in the
+    // cubemap already, which was taken under the same sky.
+    let sky = views.single().map_or(SKY_LIGHT, |sky| sky.intensity) / weather_sky.0;
     let exposure = Exposure { ev100: state.ev100 }.exposure();
     // Between two cubemaps the street gets brighter or darker with the sun.
     let since = match (state.now, state.light) {
@@ -774,7 +798,8 @@ fn light_probes(
     // The probes get the light once the first cubemap is whole: half a
     // cubemap would be a street lit from three sides.
     let whole = state.taken > 1 || (state.taken == 1 && state.filter == 0);
-    let shown = debug.is_none_or(|debug| debug.street_reflections);
+    let shown =
+        debug.is_none_or(|debug| debug.street_reflections) && crate::scenes::current().is_bistro();
     let Some(filtered) = filtered.filter(|_| whole && shown) else {
         if !shown {
             for (probe, light) in &probes {

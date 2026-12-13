@@ -60,6 +60,24 @@ pub struct Upscaling {
     pub reset: bool,
 }
 
+/// What the picture's colour is multiplied by between the upscale and the screen.
+///
+/// An upscaler is given scene colour from before tonemapping. Where something changes the
+/// exposure after it (Bevy's auto exposure does: it runs after the upscale), the colour the
+/// upscaler has is that far from the picture that is shown, and an upscaler judges what to keep
+/// of the frames before by it. Put this on the camera beside [`Upscaling`] and keep it at what
+/// is applied after the upscale: for auto exposure, two to the power of the stops it adds; 1
+/// where nothing does.
+///
+/// Without it an upscaler finds the exposure itself, which all of them can.
+///
+/// With it, XeSS is given it (`exposureScale`) and does not look for its own. The other
+/// techniques still find theirs: they leave nothing behind what moves either way, where XeSS,
+/// given colour brighter than it is shown, does (`docs/xess.md`, "Exposure").
+#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
+#[reflect(Component, Clone, PartialEq)]
+pub struct UpscalingExposure(pub f32);
+
 impl Default for Upscaling {
     fn default() -> Self {
         Self {
@@ -134,6 +152,8 @@ pub(crate) struct ExtractedUpscaling {
     /// DLSS Ray Reconstruction instead of Super Resolution; the MetalFX denoised scaler instead
     /// of the temporal one.
     pub ray_reconstruction: bool,
+    /// [`UpscalingExposure`], where the camera has one.
+    pub exposure: Option<f32>,
 }
 
 /// The upscaler of a view.
@@ -177,6 +197,8 @@ struct Built {
     depth_infinite: bool,
     /// DLSS Ray Reconstruction instead of Super Resolution.
     ray_reconstruction: bool,
+    /// The exposure is given ([`UpscalingExposure`]), so the upscaler is not to find its own.
+    exposure_given: bool,
 }
 
 impl Built {
@@ -185,7 +207,8 @@ impl Built {
             self.technique as u32,
             self.quality as u32
                 | (self.depth_infinite as u32) << 16
-                | (self.ray_reconstruction as u32) << 17,
+                | (self.ray_reconstruction as u32) << 17
+                | (self.exposure_given as u32) << 18,
         );
         (self.output, kind)
     }
@@ -337,8 +360,13 @@ impl Upscaler {
             ActiveTechnique::Xess => {
                 let device = builder.device.clone();
                 Building::Done(Some(
-                    crate::xess::XessUpscaler::new(&device, built.quality, built.output.to_array())
-                        .map(|upscaler| Self::Xess(Box::new(upscaler))),
+                    crate::xess::XessUpscaler::new(
+                        &device,
+                        built.quality,
+                        built.output.to_array(),
+                        built.exposure_given,
+                    )
+                    .map(|upscaler| Self::Xess(Box::new(upscaler))),
                 ))
             }
             // On this thread: three small pipelines.
@@ -496,6 +524,7 @@ pub(crate) fn prepare_upscalers(
             // finite (far is a culling distance).
             depth_infinite: true,
             ray_reconstruction: upscaling.ray_reconstruction,
+            exposure_given: upscaling.exposure.is_some(),
         };
         let current = upscaler.as_deref().map(|upscaler| upscaler.built);
         let step = (current != Some(wanted)).then(|| state.build(current, wanted, &builder));
@@ -756,6 +785,7 @@ pub(crate) fn upscale(
                 output: (**write.destination_texture).clone(),
                 jitter,
                 reset,
+                exposure: upscaling.exposure.unwrap_or(1.0),
             };
             ctx.add_command_buffer(xess.prepare(ctx.render_device().wgpu_device(), &inputs));
             if xess.records() {
@@ -944,6 +974,7 @@ mod tests {
             output: UVec2::new(1920, 1080),
             depth_infinite: true,
             ray_reconstruction: false,
+            exposure_given: false,
         };
         let other = |change: fn(&mut Built)| {
             let mut other = built;

@@ -1,8 +1,8 @@
 # Capture the primary display with GDI.
 #
 # PrintWindow(PW_RENDERFULLCONTENT) can return a black image for a fullscreen
-# Vulkan swapchain on some Intel drivers. This captures what the desktop is
-# actually showing instead.
+# Vulkan swapchain on some Intel drivers. This captures what the desktop
+# shows instead.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\capture_screen.ps1 -Out captures\screen.png

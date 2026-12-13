@@ -1,11 +1,13 @@
 # Capture plans
 
-A capture plan runs many states of the Bistro demo in **one launch**:
+A capture plan runs many states of the demo in **one launch**:
 camera x upscaler x quality x AO technique x lighting x denoiser. The demo
 changes each setting live, the way the keyboard and the menus do, lets
 temporal history settle, measures frame times, saves a screenshot and writes
-one JSON line per capture, then exits. Relaunch only to change the GPU or the
-graphics API.
+one JSON line per capture. Then it exits. Relaunch only to change the GPU or
+the graphics API. A plan runs on the scene the demo opens on: the Proving
+Ground, unless `--scene <id>` or `BISTRO_SCENE=<id>` names another
+([packs.md](packs.md)).
 
 `cargo xtask fidelity` then compares two runs (two GPUs, two APIs, two
 builds) screenshot by screenshot.
@@ -54,7 +56,7 @@ Changes settings; what it leaves out stays as it is. Every key is optional:
 
 | Key | Values | Same path as |
 | --- | --- | --- |
-| `camera` | `0` to `6`: Bookshop, Courtyard, Le Paris Club, Terrace, Archway, Bar, Dining room (5 and 6 are inside and missing with `BISTRO_NO_INTERIOR`: the step fails) | The Static camera row: the camera jumps there, a `CameraCut` resets TAA and upscaler history, free movement stops |
+| `camera` | `0` to `6`: the shown scene's static cameras, by number. In the Bistro: Bookshop, Courtyard, Le Paris Club, Terrace, Archway, Bar, Dining room (5 and 6 are inside and missing with `BISTRO_NO_INTERIOR`: the step fails) | The Static camera row: the camera jumps there, a `CameraCut` resets TAA and upscaler history, free movement stops |
 | `ao` | `cortao`, `vbao` (`gtao`), `cacao`, `hbao`, `off` | `O` / the Ambient occlusion row (`BISTRO_AO` names) |
 | `upscaler` | `off`, `fsr1`, `fsr31` (`fsr`), `fsr4`, `xess`, `dlss`, `metalfx` | `U` / the Anti-aliasing row (`BISTRO_UPSCALER` names) |
 | `quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | `Y` / the Upscaler quality row (`BISTRO_QUALITY` names) |
@@ -81,8 +83,8 @@ changes). Let TAA,
 upscalers and denoisers converge after a change or a camera cut.
 
 With `until_stable = true` it also waits for the picture to stop changing,
-instead of guessing seconds: every 0.25 s the frame is read back from the GPU
-(as a screenshot, not saved) and averaged into 32 x 18 blocks of luma; when
+instead of guessing seconds. Every 0.25 s the frame is read back from the GPU
+(as a screenshot, not saved) and averaged into 32 x 18 blocks of luma. When
 the mean change of the blocks from one sample to the next stays under
 `stable_threshold` (default 0.05 8-bit levels) four times in a row, a
 second, the picture is still. Noise that the temporal techniques leave
@@ -106,7 +108,7 @@ The example plans settle `until_stable` after every camera change.
 capture = { name = "cam2-fsr31-quality", frames = 240 }
 ```
 
-Measures `frames` frames (the frame times, as the bench does), then saves a
+Measures `frames` frames (the frame times, as the bench does). Then it saves a
 screenshot of the demo's own frame (read back from the GPU, the same code
 as F12 and the bench screenshot) to `<screenshots>/<name>.png` and appends a
 line. `name` is a file name (letters, digits, `-`, `_`, `.`), unique in the
@@ -147,7 +149,7 @@ reference in a matrix of its own rather than crossing `off` with qualities
 ## What runs, and what is recorded
 
 A setting the machine cannot run (DLSS on AMD, FSR 4 without its runtime) is **set anyway** and recorded as not running,
-as when the demo starts with it from a `BISTRO_*` variable: the menus show
+as when the demo starts with it from a `BISTRO_*` variable. The menus show
 the same. The line then says what ran instead and why. `strict = true`
 stops the plan instead.
 
@@ -214,7 +216,7 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
   ("error: BISTRO_PLAN step 1: the scene was not ready to render after
   120 s, still pending: pipelines (2140 ready, 12 compiling)").
 
-A plan never hangs once it is over: if the app has not quit 10 s after the
+A plan never hangs once it is over. If the app has not quit 10 s after the
 plan asked it to (seen on macOS after a failed fullscreen request), the
 process exits with the plan's code. Before 2026-12-10 the demo's `main`
 dropped the app's exit code, and a failed plan could exit 0.
@@ -245,13 +247,13 @@ benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
      `bevy_post_process` patch, `AutoExposureReadings`), not the exposure:
      where the exposure has got to when sampling stops depends on the frame
      rate, the target does not. Readings are averaged over the newest second
-     (at least 8 readings); when the mean of the window's newer half is
-     within `metering.stable_threshold` stops (default 0.005) of the older
-     half's, and the street's reflection cubemap is the one for this
-     exposure (metering puts the camera back to its starting exposure, and
-     the street probe takes a new cubemap for that after a rest of up to
-     2 s; readings before it is in do not count), the window's mean is
-     taken. After `metering.max_seconds` (default 20) the newest window is
+     (at least 8 readings). The window's mean is taken when two things hold.
+     The mean of the window's newer half is within
+     `metering.stable_threshold` stops (default 0.005) of the older half's.
+     And the street's reflection cubemap is the one for this exposure
+     (metering puts the camera back to its starting exposure, and the street
+     probe takes a new cubemap for that after a rest of up to 2 s; readings
+     before it is in do not count). After `metering.max_seconds` (default 20) the newest window is
      taken as it is. Auto exposure adds that many stops, so the camera's
      `Exposure::ev100` is lowered by it. Noise (TAA jitter, CORTAO's
      rotation, a mean that sits on a step of the compensation curve's
@@ -344,8 +346,8 @@ the window really had) next to `output_requested`, and `output_mismatch`
   tried (NVIDIA, AMD, Intel; Vulkan and Direct3D 12; Metal): run at the
   monitor's native size.
 - **It does not**: the plan stops (exit 3) and says the monitor's size,
-  unless it opts in with `exclusive = true`: then exclusive fullscreen on the
-  primary monitor in a video
+  unless it opts in with `exclusive = true`. Then the window is exclusive
+  fullscreen on the primary monitor in a video
   mode of exactly that size (Bevy 0.20.1's
   `WindowMode::Fullscreen(MonitorSelection::Primary,
   VideoModeSelection::Specific(..))`), at the monitor's current refresh
@@ -368,7 +370,7 @@ the window really had) next to `output_requested`, and `output_mismatch`
 - `fullscreen = false`: a window of that many pixels (the demo's scale
   factor is overridden to 1). Only below the desktop's work area: a window
   cannot be as large as the screen less its taskbars and panels (2560x1440
-  on a desktop with a 69-pixel panel gives 2560x1371), so a windowed plan at
+  on a desktop with a 69-pixel panel gives 2560x1371). So a windowed plan at
   the native size waits 10 s and stops. Use fullscreen for the native size.
 
 After asking, the plan waits up to 10 s for the window to have the size and

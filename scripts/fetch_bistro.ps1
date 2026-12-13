@@ -1,12 +1,12 @@
-# Rebuilds assets\bistro and assets\environment_maps from their upstream
-# sources. The prepared assets are in the repository (Git LFS), so nobody has
+# Rebuilds the Bistro pack (packs\bistro) and assets\environment_maps from their upstream
+# sources. The prepared pack is published as a folder of its own, so nobody has
 # to run this to build or play; it is how they were made, and how to make
 # them again after a change to scripts\prepare_bistro.js or
 # crates\bistro_texprep. It clones two repositories (one with Git LFS), needs
 # git, Git LFS, node and cargo, and the texture step takes several minutes.
 #
 # What it changes against upstream is written down in
-# assets\bistro\ATTRIBUTION.md, a committed file: CC BY 4.0 asks for changes
+# packs\bistro\ATTRIBUTION.md, a committed file: CC BY 4.0 asks for changes
 # to be indicated, so keep that file in step with this script.
 
 param(
@@ -34,7 +34,7 @@ if (-not (Test-Path $bevyRepo)) {
 }
 
 $src = Join-Path $gltfRepo "Bistro"
-$dst = Join-Path $Root "assets\bistro"
+$dst = Join-Path $Root "packs\bistro"
 $envDst = Join-Path $Root "assets\environment_maps"
 New-Item -ItemType Directory -Force -Path $dst, $envDst | Out-Null
 
@@ -43,7 +43,8 @@ Copy-Item (Join-Path $src "BistroExterior.bin") $dst -Force
 Copy-Item (Join-Path $src "BistroInterior_Wine.gltf") $dst -Force
 Copy-Item (Join-Path $src "BistroInterior_Wine.bin") $dst -Force
 Copy-Item (Join-Path $src "LICENSE.txt") $dst -Force
-Copy-Item (Join-Path $src "README.md") $dst -Force
+# The pack has a README of its own: upstream's is kept beside it.
+Copy-Item (Join-Path $src "README.md") (Join-Path $dst "README.upstream.md") -Force
 
 robocopy (Join-Path $src "Textures") (Join-Path $dst "Textures") /E /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -gt 7) { throw "robocopy failed with exit code $LASTEXITCODE" }
@@ -68,4 +69,7 @@ try {
     Pop-Location
 }
 
-Write-Output "Bistro assets ready: $dst"
+# The pack's own small files: its manifest, its title picture and its credits.
+Copy-Item (Join-Path $Root "scripts\packs\bistro\*") $dst -Force
+
+Write-Output "Bistro pack ready: $dst"

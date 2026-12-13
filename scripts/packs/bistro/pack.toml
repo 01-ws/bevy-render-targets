@@ -1,0 +1,69 @@
+# The Bistro: a pack for bevy-render-targets.
+# The manifest's fields are in the engine's docs/packs.md.
+format = 1
+id = "bistro"
+name = "Bistro"
+version = "1.0.6"
+summary = "A Paris street corner and the dining room behind its windows: 3.7 million triangles, street lamps, glass, foliage, a day and a night."
+card = "card.jpg"
+license = "CC-BY-4.0"
+
+
+# The engine fits the two scene files together, repairs their materials, gives
+# the street and the dining room their light probes, and brings the seven
+# cameras the tour and the benchmark are measured on.
+profile = "bistro"
+
+[page]
+tagline = "A Paris street corner, by day and by night"
+about = """
+Amazon Lumberyard's Bistro: a street corner and the dining room behind its \
+windows, 3.7 million triangles. The render targets were first built and measured in it, \
+and the benchmark tour flies through it: up the main street, across \
+the plaza and back."""
+demonstrates = [
+    "A whole day in one street: sun, dusk, street lamps and a moon",
+    "Glass, awnings, foliage and wet cobbles side by side",
+    "Reflections taken from the street itself",
+    "Weather: rain, fog, cloud and lightning",
+    "A flight through it all: the benchmark tour",
+]
+tests = [
+    "The benchmark tour: one flight, the same every run, for a number to compare",
+    "Foliage, wires and lamps in motion and at night",
+    "Many street lamps with shadows",
+    "3.7 million triangles and the textures that go with them",
+]
+features = ["Day and night cycle", "Atmosphere and clouds", "Weather", "Reflection probes", "Transmission through glass", "Alpha cut-out foliage", "Camera tour"]
+
+# Measured on an RTX 4090, Vulkan, 1600x900, offscreen, at night with the
+# lamps on (2,795 by day).
+[needs]
+gpu_memory_mib = 2861
+
+[view]
+fov_degrees = 60.0
+far = 1000.0
+exposure_ev100 = 13.5
+free_camera = true
+
+[sun]
+azimuth_deg = -43.6
+elevation_deg = 55.0
+# Graded warm: late-afternoon stone and awnings, at any hour.
+color = [1.0, 0.87, 0.78]
+
+[[file]]
+path = "BistroExterior.gltf"
+lamps = true
+
+[[file]]
+path = "BistroInterior_Wine.gltf"
+# Under a roof: rain does not wet it.
+indoors = true
+lamps = true
+
+# The upstream fill-light rig (Apache-2.0, LICENSE-APACHE-2.0.txt); loaded
+# only when the engine is asked for it (--fake-gi).
+[[file]]
+path = "BistroExteriorFakeGI.gltf"

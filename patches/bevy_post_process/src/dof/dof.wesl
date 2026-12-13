@@ -58,10 +58,11 @@ struct DepthOfFieldParams {
 
     /// Padding.
     pad_a: u32,
-    /// Padding.
-    pad_b: u32,
-    /// Padding.
-    pad_c: u32,
+
+    /// bevy-render-targets patch (CHALLENGES P19): how large the picture the
+    /// world was drawn as is, as a share of the picture this pass blurs. 1,
+    /// but for a view with a `MainPassResolutionOverride`.
+    depth_share: vec2<f32>,
 }
 
 /// The first bokeh pass outputs to two render targets. We declare them here.
@@ -120,7 +121,15 @@ fn calculate_circle_of_confusion(in_frag_coord: vec4<f32>) -> f32 {
     let max_coc_diameter = dof_params.max_circle_of_confusion_diameter;
 
     // Sample the depth.
-    let frag_coord = vec2<i32>(floor(in_frag_coord.xy));
+    //
+    // bevy-render-targets patch (CHALLENGES P19): under an upscaler
+    // (`MainPassResolutionOverride`) the world and its depth are drawn into
+    // the top-left corner of the view's textures, and this pass runs on the
+    // upscaled picture. The fragment's own coordinate is a pixel of that
+    // picture, not of the depth: read where the depth of this point is.
+    let origin = view.viewport.xy;
+    let depth_coord = origin + (in_frag_coord.xy - origin) * dof_params.depth_share;
+    let frag_coord = vec2<i32>(floor(depth_coord));
     let raw_depth = textureLoad(depth_texture, frag_coord, 0);
     let depth = min(-depth_ndc_to_view_z(raw_depth), dof_params.max_depth);
 

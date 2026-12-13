@@ -102,6 +102,7 @@ fn feed_readiness(
     probe: Option<Res<street_probe::Capture>>,
     capabilities: Option<Res<RendererCapabilities>>,
     cameras: Query<&RenderFeatures, MainView>,
+    selected: Res<crate::scenes::SelectedScene>,
     mut readiness: ResMut<RenderReadiness>,
 ) {
     if readiness.finished() {
@@ -109,24 +110,30 @@ fn feed_readiness(
     }
     readiness.set(SCENE, scene.ready(), scene.detail());
     if readiness.condition(REFLECTIONS).is_some() {
-        // Solari traces its reflections and has no use for the cubemap.
-        let solari = cameras.iter().any(|features| {
-            features.lighting == LightingTechnique::Solari
-                && capabilities
-                    .as_ref()
-                    .is_some_and(|c| c.supports_lighting(LightingTechnique::Solari))
-        });
-        let (met, detail) = match probe {
-            _ if solari => (true, "traced by Solari".to_string()),
-            Some(probe) => (probe.settled(), probe.progress()),
-            None => (true, String::new()),
+        // The street probe serves only the Bistro; the other scenes bring
+        // their own reflections (atmosphere, IBL), so the condition is met.
+        let (met, detail) = if !selected.0.is_bistro() {
+            (true, "scene's own reflections".to_string())
+        } else {
+            // Solari traces its reflections and has no use for the cubemap.
+            let solari = cameras.iter().any(|features| {
+                features.lighting == LightingTechnique::Solari
+                    && capabilities
+                        .as_ref()
+                        .is_some_and(|c| c.supports_lighting(LightingTechnique::Solari))
+            });
+            match probe {
+                _ if solari => (true, "traced by Solari".to_string()),
+                Some(probe) => (probe.settled(), probe.progress()),
+                None => (true, String::new()),
+            }
         };
         readiness.set(REFLECTIONS, met, detail);
     }
 }
 
 #[derive(Component)]
-struct LoadingOverlay;
+pub(crate) struct LoadingOverlay;
 
 #[derive(Component)]
 struct LoadingHeadline;
@@ -137,7 +144,16 @@ struct LoadingStatus;
 #[derive(Component)]
 struct LoadingBar;
 
+/// The big scene name on the overlay, updated on every scene change.
+#[derive(Component)]
+struct SceneName;
+
 fn spawn_overlay(mut commands: Commands) {
+    respawn_overlay(&mut commands);
+}
+
+/// Spawn (or re-spawn) the overlay; used again when the scene changes.
+pub(crate) fn respawn_overlay(commands: &mut Commands) {
     commands.spawn((
         LoadingOverlay,
         Node {
@@ -162,7 +178,8 @@ fn spawn_overlay(mut commands: Commands) {
                 TextColor(MUTED),
             ),
             (
-                Text::new("Bistro"),
+                SceneName,
+                Text::new(""),
                 TextFont::from_font_size(44.0),
                 TextColor(Color::WHITE),
             ),
@@ -254,10 +271,19 @@ fn progress(readiness: &RenderReadiness) -> f32 {
 fn show(
     time: Res<Time<Real>>,
     readiness: Res<RenderReadiness>,
+    selected: Res<crate::scenes::SelectedScene>,
     mut screen: ResMut<LoadingScreen>,
     mut overlays: Query<(Entity, &mut BackgroundColor, &Children), With<LoadingOverlay>>,
     mut headlines: Query<(&mut Text, &mut TextColor), With<LoadingHeadline>>,
     mut statuses: Query<&mut Text, (With<LoadingStatus>, Without<LoadingHeadline>)>,
+    mut scene_names: Query<
+        &mut Text,
+        (
+            With<SceneName>,
+            Without<LoadingStatus>,
+            Without<LoadingHeadline>,
+        ),
+    >,
     mut bars: Query<&mut Node, With<LoadingBar>>,
     mut visibility: Query<&mut Visibility>,
     mut commands: Commands,
@@ -276,6 +302,12 @@ fn show(
                 let status = status_text(&readiness);
                 if text.0 != status {
                     text.0 = status;
+                }
+            }
+            for mut text in &mut scene_names {
+                let name = selected.0.label();
+                if text.0 != name {
+                    text.0 = name.to_string();
                 }
             }
             for mut bar in &mut bars {
@@ -368,6 +400,7 @@ mod tests {
             ))
             .insert_resource(readiness)
             .insert_resource(LoadingScreen::Showing)
+            .init_resource::<crate::scenes::SelectedScene>()
             .add_systems(Startup, spawn_overlay)
             .add_systems(Last, show);
         app

@@ -1,14 +1,15 @@
 //! The live development control surface: one long-running demo that a
-//! developer or an agent drives (settings, state, settle, screenshots,
+//! developer or a script drives (settings, state, settle, screenshots,
 //! measurements) without relaunching it for each test. `docs/dev-api.md`
 //! has the methods; `scripts/dev-api.py` is a client.
 //!
 //! `BISTRO_DEV_API=<port>` (or `1` for 15702, Bevy's own) serves the Bevy
 //! Remote Protocol (`bevy_remote`: JSON-RPC 2.0 over HTTP) on 127.0.0.1 only;
 //! off by default, and only in a build with the `dev-api` feature. Its
-//! methods, `bistro.set`, `bistro.state`, `bistro.settle`,
-//! `bistro.screenshot`, `bistro.measure` and `bistro.quit`, are answered here;
-//! Bevy's own (`world.query`, ...) as Bevy answers them.
+//! methods, `bistro.set`, `bistro.state`, `bistro.settle`, `bistro.scene`,
+//! `bistro.scenes`, `bistro.layer`, `bistro.effects`, `bistro.camera`,
+//! `bistro.sun`, `bistro.screenshot`, `bistro.measure` and `bistro.quit`, are
+//! answered here; Bevy's own (`world.query`, ...) as Bevy answers them.
 //!
 //! A BRP method is a system that answers in the frame it is asked, and a
 //! settle, a screenshot or a measurement takes many frames. So the requests
@@ -23,8 +24,7 @@
 //! priced whole by the GPU memory gate (`GpuMemoryGate::price`, as the
 //! menu's Apply) and written in `apply.rs`'s order. Unlike the menu, a `set`
 //! is made at once: nothing is staged, and a window change needs no
-//! confirmation. Like a plan, the dev API neither reads nor writes the
-//! settings file (`persist::automation`).
+//! confirmation.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -56,7 +56,8 @@ use crate::capture_plan::{
     self, Defaults, SET_KEYS, Set, Settle, ao_name, lighting_name, quality_name, upscaler_name,
 };
 use crate::loading::LoadingScreen;
-use crate::settings::{CAMERA_NAMES, MenuRows, RowChoice, SettingsRoot, ShownCamera};
+use crate::scenes::{SceneChangeRequest, SceneId, SelectedScene};
+use crate::settings::{MenuRows, RowChoice, SettingsRoot, ShownCamera};
 use crate::street_probe::{self, ReflectionResolution};
 use crate::{DisplayState, MainView, PerfKnobs, camera_presets, is_fullscreen};
 
@@ -66,8 +67,38 @@ pub(crate) const ENV: &str = "BISTRO_DEV_API";
 pub(crate) const DEFAULT_PORT: u16 = 15702;
 /// The methods answered here.
 const METHOD_PREFIX: &str = "bistro.";
-const METHODS: &str =
-    "bistro.set, bistro.state, bistro.settle, bistro.screenshot, bistro.measure, bistro.quit";
+const METHODS: &str = "bistro.set, bistro.state, bistro.settle, bistro.screenshot, bistro.measure, \
+     bistro.scene, bistro.scenes, bistro.layer, bistro.effects, bistro.camera, bistro.sun, bistro.quit";
+
+/// A camera's effects, in the words of a manifest's `[effects]`.
+fn effects_json(effects: &bevy_render_targets::CameraEffects) -> Value {
+    let color = |color: Color| {
+        let linear = color.to_linear();
+        json!([
+            round3(linear.red),
+            round3(linear.green),
+            round3(linear.blue)
+        ])
+    };
+    json!({
+        "focus": effects.depth_of_field.map(|focus| json!({
+            "distance": focus.distance, "f_stops": focus.f_stops, "bokeh": focus.bokeh,
+        })),
+        "shutter": effects.motion_blur.map(|shutter| json!({
+            "angle": shutter.angle, "samples": shutter.samples,
+        })),
+        "air": effects.air.map(|air| json!({
+            "density": air.density, "color": color(air.color), "reach": air.reach,
+            "shafts": air.shafts,
+        })),
+        "vignette": effects.vignette,
+        "chromatic_aberration": effects.chromatic_aberration,
+        "grade": {
+            "temperature": effects.grade.temperature, "tint": effects.grade.tint,
+            "saturation": effects.grade.saturation,
+        },
+    })
+}
 
 /// Frame times kept for `bistro.state`.
 const FRAME_HISTORY: usize = 1000;
@@ -182,15 +213,82 @@ struct Incoming {
     reply: Reply,
 }
 
+/// What comes before a picture of a scene that moves, so that two runs have
+/// the same moment in it: the scene's animation is put at `clip_seconds`,
+/// and `frames` frames go by, each `step_ms` long whatever the machine
+/// took over it, before the picture is taken. Everything that moved in
+/// those frames moved the same way in both runs, so what an upscaler has
+/// gathered over them can be compared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Replay {
+    pub clip_seconds: f32,
+    pub frames: u32,
+    pub step_ms: f32,
+}
+
 /// A request, read and checked.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Request {
     Set(DevSet),
-    State { frames: usize },
+    State {
+        frames: usize,
+    },
     Settle(Settle),
-    Screenshot { path: PathBuf },
-    Measure { frames: u32 },
+    /// `replay`: of a scene that moves, a picture of a known moment.
+    Screenshot {
+        path: PathBuf,
+        replay: Option<Replay>,
+    },
+    Measure {
+        frames: u32,
+    },
+    /// Change the scene; `wait` answers once it is ready to render.
+    Scene {
+        scene: SceneId,
+        wait: bool,
+    },
+    /// The scenes and their static cameras.
+    Scenes,
+    /// The shown scene's layers: read them, or switch one.
+    Layer(Option<(String, bool)>),
+    /// The scene's effects as they are, or these in their place.
+    Effects(Option<bevy_render_packs::Effects>),
+    /// The view's pose: read it, or put it somewhere.
+    Camera(Option<CameraAsk>),
+    /// The sun: read it, or place it (degrees).
+    Sun(Option<(f32, f32)>),
     Quit,
+}
+
+/// Where a `bistro.camera` puts the view.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CameraAsk {
+    place: CameraPlace,
+    /// The vertical field of view, in degrees.
+    fov_degrees: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CameraPlace {
+    /// A static camera of the shown scene, by index or by name.
+    Preset(PresetAsk),
+    /// A position looking at a point.
+    LookAt { position: Vec3, look_at: Vec3 },
+    /// A position with a heading: yaw 0 looks along -Z and turns towards +X
+    /// (the overlay's YAW), pitch is up from the horizon.
+    Heading {
+        position: Vec3,
+        yaw_deg: f32,
+        pitch_deg: f32,
+    },
+    /// Only the field of view changes.
+    Stay,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PresetAsk {
+    Index(usize),
+    Name(String),
 }
 
 /// What a `bistro.set` changes.
@@ -204,6 +302,14 @@ pub(crate) struct DevSet {
     reflection_percent: Option<f32>,
     /// The menu bar (`H`).
     menu_bar: Option<bool>,
+    /// The main menu: open or closed.
+    main_menu: Option<bool>,
+    /// The pack chosen in the main menu, by its id.
+    main_menu_demo: Option<SceneId>,
+    /// The main menu's screen: `demos`, `all` or `system`.
+    main_menu_view: Option<String>,
+    /// The main menu's panel of what the chosen demo shows.
+    main_menu_details: Option<bool>,
     /// The request's own params, for the answer.
     asked: Value,
 }
@@ -255,10 +361,43 @@ pub(crate) fn parse_request(method: &str, params: Option<&Value>) -> Result<Requ
             Ok(Request::Settle(settle))
         }
         Some("screenshot") => {
-            unknown(&["path"])?;
+            unknown(&["path", "clip_seconds", "frames", "step_ms"])?;
+            let replay = match named.get("clip_seconds") {
+                None if named.contains_key("frames") || named.contains_key("step_ms") => {
+                    return Err(ApiError::params(
+                        "screenshot: `frames` and `step_ms` go with `clip_seconds`",
+                    ));
+                }
+                None => None,
+                Some(seconds) => {
+                    let clip_seconds = seconds
+                        .as_f64()
+                        .filter(|seconds| (0.0..=3600.0).contains(seconds))
+                        .ok_or_else(|| {
+                            ApiError::params(
+                                "clip_seconds: seconds into the scene's animation, 0 to 3600",
+                            )
+                        })? as f32;
+                    let step_ms = match named.get("step_ms") {
+                        None => REPLAY_STEP_MS,
+                        Some(step) => step
+                            .as_f64()
+                            .filter(|step| (1.0..=100.0).contains(step))
+                            .ok_or_else(|| {
+                                ApiError::params("step_ms: a frame's length, 1 to 100")
+                            })? as f32,
+                    };
+                    Some(Replay {
+                        clip_seconds,
+                        frames: count("frames", REPLAY_FRAMES, REPLAY_MAX_FRAMES)? as u32,
+                        step_ms,
+                    })
+                }
+            };
             match named.get("path").and_then(Value::as_str) {
                 Some(path) if !path.trim().is_empty() => Ok(Request::Screenshot {
                     path: PathBuf::from(path),
+                    replay,
                 }),
                 _ => Err(ApiError::params(
                     "screenshot: `path`, the PNG file to write",
@@ -271,6 +410,166 @@ pub(crate) fn parse_request(method: &str, params: Option<&Value>) -> Result<Requ
             Ok(Request::Measure {
                 frames: frames as u32,
             })
+        }
+        Some("scene") => {
+            unknown(&["scene", "wait"])?;
+            let scene = named
+                .get("scene")
+                .and_then(Value::as_str)
+                .and_then(SceneId::from_name)
+                .ok_or_else(|| {
+                    let known: Vec<&str> = crate::scenes::all()
+                        .into_iter()
+                        .map(SceneId::name)
+                        .collect();
+                    ApiError::params(format!(
+                        "scene: a pack's id (installed: {})",
+                        known.join(", ")
+                    ))
+                })?;
+            let wait = match named.get("wait") {
+                None => true,
+                Some(Value::Bool(wait)) => *wait,
+                Some(_) => return Err(ApiError::params("wait: true or false")),
+            };
+            Ok(Request::Scene { scene, wait })
+        }
+        Some("scenes") => {
+            unknown(&[])?;
+            Ok(Request::Scenes)
+        }
+        Some("effects") => {
+            if named.is_empty() {
+                return Ok(Request::Effects(None));
+            }
+            // As a manifest's `[effects]`: the same words, the same checks.
+            serde_json::from_value::<bevy_render_packs::Effects>(Value::Object(named.clone()))
+                .map(|effects| Request::Effects(Some(effects)))
+                .map_err(|error| ApiError::params(format!("effects: {error}")))
+        }
+        Some("layer") => {
+            unknown(&["layer", "on"])?;
+            match (named.get("layer"), named.get("on")) {
+                (None, None) => Ok(Request::Layer(None)),
+                (Some(Value::String(layer)), Some(Value::Bool(on))) => {
+                    Ok(Request::Layer(Some((layer.clone(), *on))))
+                }
+                _ => Err(ApiError::params(
+                    "layer: `layer` (its id) and `on` (true or false), or nothing to list them",
+                )),
+            }
+        }
+        Some("camera") => {
+            const KEYS: [&str; 6] = [
+                "camera",
+                "position",
+                "look_at",
+                "yaw_deg",
+                "pitch_deg",
+                "fov_degrees",
+            ];
+            unknown(&KEYS)?;
+            if named.is_empty() {
+                return Ok(Request::Camera(None));
+            }
+            let vec3 = |key: &str| -> Result<Option<Vec3>, ApiError> {
+                let Some(value) = named.get(key) else {
+                    return Ok(None);
+                };
+                let parts: Option<Vec<f32>> = value.as_array().map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| part.as_f64().map(|n| n as f32))
+                        .filter(|n| n.is_finite())
+                        .collect()
+                });
+                match parts {
+                    Some(parts) if parts.len() == 3 => {
+                        Ok(Some(Vec3::new(parts[0], parts[1], parts[2])))
+                    }
+                    _ => Err(ApiError::params(format!("{key}: three numbers, [x, y, z]"))),
+                }
+            };
+            let number = |key: &str| -> Result<Option<f32>, ApiError> {
+                match named.get(key) {
+                    None => Ok(None),
+                    Some(value) => value
+                        .as_f64()
+                        .map(|n| n as f32)
+                        .filter(|n| n.is_finite())
+                        .map(Some)
+                        .ok_or_else(|| ApiError::params(format!("{key}: a number"))),
+                }
+            };
+            let fov_degrees = number("fov_degrees")?;
+            if fov_degrees.is_some_and(|fov| !(5.0..=150.0).contains(&fov)) {
+                return Err(ApiError::params("fov_degrees: from 5 to 150"));
+            }
+            let (position, look_at) = (vec3("position")?, vec3("look_at")?);
+            let (yaw, pitch) = (number("yaw_deg")?, number("pitch_deg")?);
+            let place = match (named.get("camera"), position) {
+                (Some(_), Some(_)) => {
+                    return Err(ApiError::params(
+                        "camera: a static camera, or a position, not both",
+                    ));
+                }
+                (Some(Value::String(name)), None) => {
+                    CameraPlace::Preset(PresetAsk::Name(name.clone()))
+                }
+                (Some(value), None) => match value.as_u64() {
+                    Some(index) => CameraPlace::Preset(PresetAsk::Index(index as usize)),
+                    None => {
+                        return Err(ApiError::params(
+                            "camera: a static camera's index or name (bistro.scenes lists them)",
+                        ));
+                    }
+                },
+                (None, Some(position)) => match (look_at, yaw, pitch) {
+                    (Some(look_at), None, None) if look_at.distance(position) > 1e-4 => {
+                        CameraPlace::LookAt { position, look_at }
+                    }
+                    (None, yaw, pitch) if yaw.is_some() || pitch.is_some() => {
+                        CameraPlace::Heading {
+                            position,
+                            yaw_deg: yaw.unwrap_or(0.0),
+                            pitch_deg: pitch.unwrap_or(0.0).clamp(-89.9, 89.9),
+                        }
+                    }
+                    _ => {
+                        return Err(ApiError::params(
+                            "camera: with `position`, give `look_at` (another point) or `yaw_deg` and `pitch_deg`",
+                        ));
+                    }
+                },
+                (None, None) if fov_degrees.is_some() => CameraPlace::Stay,
+                (None, None) => {
+                    return Err(ApiError::params(
+                        "camera: `camera` (index or name), or `position` with `look_at` or `yaw_deg`/`pitch_deg`",
+                    ));
+                }
+            };
+            Ok(Request::Camera(Some(CameraAsk { place, fov_degrees })))
+        }
+        Some("sun") => {
+            unknown(&["azimuth_deg", "elevation_deg"])?;
+            if named.is_empty() {
+                return Ok(Request::Sun(None));
+            }
+            let number = |key: &str| {
+                named
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .map(|n| n as f32)
+                    .filter(|n| n.is_finite())
+            };
+            match (number("azimuth_deg"), number("elevation_deg")) {
+                (Some(azimuth), Some(elevation)) if (-90.0..=90.0).contains(&elevation) => {
+                    Ok(Request::Sun(Some((azimuth, elevation))))
+                }
+                _ => Err(ApiError::params(
+                    "sun: `azimuth_deg` and `elevation_deg` (-90 to 90, above the horizon is positive)",
+                )),
+            }
         }
         Some("quit") => {
             unknown(&[])?;
@@ -292,11 +591,18 @@ fn settle_defaults() -> Defaults {
 }
 
 /// The keys `bistro.set` takes besides a plan's and the menu rows'.
-const OWN_KEYS: [&str; 2] = ["reflection_resolution", "menu_bar"];
+const OWN_KEYS: [&str; 6] = [
+    "reflection_resolution",
+    "menu_bar",
+    "main_menu",
+    "main_menu_demo",
+    "main_menu_view",
+    "main_menu_details",
+];
 
 /// Reads a `bistro.set`: a plan's keys and values (`docs/capture-plan.md`),
-/// the menu's rows (`settings::parse_row`), the reflection resolution and the
-/// menu bar.
+/// the menu's rows (`settings::parse_row`), the reflection resolution, the
+/// menu bar and the main menu's keys.
 fn parse_set(params: Option<&Map<String, Value>>) -> Result<DevSet, ApiError> {
     let Some(params) = params.filter(|params| !params.is_empty()) else {
         return Err(ApiError::params("set: changes nothing (give key = value)"));
@@ -330,6 +636,27 @@ fn parse_set(params: Option<&Map<String, Value>>) -> Result<DevSet, ApiError> {
                     ))
                 })?;
             set.reflection_percent = Some(percent);
+        } else if key == "main_menu_demo" {
+            set.main_menu_demo = Some(SceneId::from_name(&text).ok_or_else(|| {
+                ApiError::params(format!("main_menu_demo: no pack `{text}` is known"))
+            })?);
+        } else if key == "main_menu_view" {
+            if !["demos", "all", "system"].contains(&text.as_str()) {
+                return Err(ApiError::params(format!(
+                    "unknown main_menu_view `{text}` (known: demos, all, system)"
+                )));
+            }
+            set.main_menu_view = Some(text);
+        } else if key == "main_menu_details" {
+            set.main_menu_details = Some(flag(&text).ok_or_else(|| {
+                ApiError::params(format!(
+                    "unknown main_menu_details `{text}` (known: on, off)"
+                ))
+            })?);
+        } else if key == "main_menu" {
+            set.main_menu = Some(flag(&text).ok_or_else(|| {
+                ApiError::params(format!("unknown main_menu `{text}` (known: on, off)"))
+            })?);
         } else if key == "menu_bar" {
             set.menu_bar = Some(flag(&text).ok_or_else(|| {
                 ApiError::params(format!("unknown menu_bar `{text}` (known: on, off)"))
@@ -437,12 +764,34 @@ enum Work {
         saved: Arc<AtomicBool>,
         luma: LumaSlot,
         until: Instant,
+        /// The exposure as it was before a replayed picture, to be put
+        /// back once the picture is in.
+        exposure: HeldExposure,
+    },
+    /// The frames before a replayed picture; `clock` is what time went by
+    /// before, to be put back. The exposure is held for them
+    /// ([`hold_exposure`]).
+    Replay {
+        path: PathBuf,
+        exposure: HeldExposure,
+        /// Where the animation is put, in the first of the fixed frames:
+        /// the frame the request came in had a length of its own.
+        seek: Option<f32>,
+        frames_left: u32,
+        clock: bevy::time::TimeUpdateStrategy,
     },
     Measure {
         wanted: u32,
         frames: Vec<f32>,
         /// The first frame's time is the one before measuring started.
         started: bool,
+    },
+    /// The scene is being changed; answered when it is ready to render (or,
+    /// without `wait`, once the change is made).
+    Scene {
+        scene: SceneId,
+        wait: bool,
+        asked: Instant,
     },
 }
 
@@ -483,6 +832,114 @@ struct Look<'w, 's> {
     reflection: Option<Res<'w, ReflectionResolution>>,
     menu_bar: Query<'w, 's, &'static Visibility, With<SettingsRoot>>,
     frame: Option<Res<'w, FrameCount>>,
+    selected_scene: Res<'w, SelectedScene>,
+    main_menu: Option<Res<'w, crate::main_menu::MainMenu>>,
+    light: Light<'w, 's>,
+    view: Query<'w, 's, (&'static Transform, &'static Projection), MainView>,
+    camera_mode: Option<Res<'w, crate::CameraMode>>,
+    #[cfg(feature = "upscaling")]
+    upscaler_exposure:
+        Query<'w, 's, &'static bevy_render_targets::bevy_upscalers::UpscalingExposure, MainView>,
+}
+
+/// What lights the picture and what exposes it: the `lighting` of a report.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+struct Light<'w, 's> {
+    suns: Query<'w, 's, &'static DirectionalLight, With<crate::SunLight>>,
+    atmospheres: Query<'w, 's, (), With<bevy::light::Atmosphere>>,
+    ambient: Query<
+        'w,
+        's,
+        (
+            Option<&'static bevy::light::AtmosphereEnvironmentMapLight>,
+            Option<&'static EnvironmentMapLight>,
+            Has<bevy::post_process::auto_exposure::AutoExposure>,
+        ),
+        MainView,
+    >,
+    readings: Option<Res<'w, bevy::post_process::auto_exposure::AutoExposureReadings>>,
+    weather: Option<Res<'w, bevy_render_weather::Weather>>,
+    cover: Query<'w, 's, &'static DirectionalLight, With<bevy_render_weather::RainCover>>,
+    shelter: Query<'w, 's, &'static bevy_render_weather::Shelter, MainView>,
+}
+
+impl Light<'_, '_> {
+    /// The sun, the sky's part in the light, and what auto exposure measured
+    /// and did about it, for the camera `camera`.
+    fn report(&self, camera: Option<Entity>) -> Value {
+        let mut report = Map::new();
+        if let Ok(sun) = self.suns.single() {
+            let color = sun.color.to_linear();
+            report.insert(
+                "sun".into(),
+                json!({
+                    "illuminance_lux": round3(sun.illuminance),
+                    "color": [round3(color.red), round3(color.green), round3(color.blue)],
+                    "shadows": sun.shadow_maps_enabled,
+                }),
+            );
+        }
+        report.insert("atmospheres".into(), self.atmospheres.iter().count().into());
+        if let Ok((sky, map, auto_exposure)) = self.ambient.single() {
+            report.insert(
+                "sky_light_intensity".into(),
+                sky.map(|sky| round3(sky.intensity)).into(),
+            );
+            report.insert(
+                "environment_map_intensity".into(),
+                map.map(|map| round3(map.intensity)).into(),
+            );
+            let reading = camera
+                .filter(|_| auto_exposure)
+                .and_then(|camera| self.readings.as_deref()?.reading(camera));
+            report.insert(
+                "auto_exposure".into(),
+                match reading {
+                    // Stops added to the camera's exposure: where it is, where
+                    // it is heading, and the brightness it measured.
+                    Some(reading) => json!({
+                        "on": true,
+                        "stops": round3(reading.stops),
+                        "target_stops": round3(reading.target_stops),
+                        "measured_log2": round3(reading.mean_log_luminance),
+                    }),
+                    None => json!({ "on": auto_exposure }),
+                },
+            );
+        }
+        // The weather as it is this frame, in its own numbers: what a
+        // picture of rain or of a flash is checked against.
+        if let Some(weather) = self.weather.as_deref() {
+            let now = weather.conditions();
+            report.insert(
+                "weather".into(),
+                json!({
+                    "kind": weather.kind().map(|kind| kind.name()),
+                    "settled": weather.settled(),
+                    "cloud_cover": round3(now.cloud_cover),
+                    "rain": round3(now.rain),
+                    "visibility_m": if now.visibility.is_finite() {
+                        json!(round3(now.visibility))
+                    } else {
+                        Value::Null
+                    },
+                    "wind_m_s": round3(now.wind),
+                    "lightning_per_minute": round3(now.lightning),
+                    "wetness": round3(weather.wetness()),
+                    // 0 to 1; a stroke is over in a tenth of a second, so
+                    // the count is what says there was one.
+                    "flash": round3(weather.flash()),
+                    "flashes": weather.flashes(),
+                    // The light that carries the flash and keeps rain out
+                    // from under roofs: there while it rains.
+                    "cover_light_lux": self.cover.single().ok().map(|light| round3(light.illuminance)),
+                    "shelter": self.shelter.single().ok().map(|shelter| round3(shelter.sheltered())),
+                }),
+            );
+        }
+        Value::Object(report)
+    }
 }
 
 impl Look<'_, '_> {
@@ -507,6 +964,15 @@ impl Look<'_, '_> {
         }
         let ready =
             self.readiness.ready() && self.loading.as_ref().is_none_or(|screen| screen.gone());
+        // A layer that is loaded when first switched on is not the scene's
+        // readiness to wait for, but the picture is not whole without it.
+        let layers = crate::scenes::layers_loading();
+        if ready && layers > 0 {
+            return Some(format!(
+                "a layer of the scene is still loading ({layers} file{}); bistro.settle waits for it",
+                if layers == 1 { "" } else { "s" }
+            ));
+        }
         (!ready).then(|| {
             format!(
                 "the scene is not ready to render yet (waiting for {}); bistro.settle waits for it",
@@ -549,10 +1015,40 @@ impl Look<'_, '_> {
         };
         let shown = self.shown_camera.0;
         report.insert("camera".into(), shown.into());
+        report.insert("scene".into(), self.selected_scene.0.label().into());
         report.insert(
             "camera_name".into(),
-            CAMERA_NAMES.get(shown).copied().unwrap_or("").into(),
+            crate::scenes::camera_name(shown).into(),
         );
+        // Where the view is and through what lens: `camera_name` is the
+        // static camera last gone to, and the view may have left it or have
+        // another field of view, which changes what a scene draws.
+        if let Ok((transform, projection)) = self.view.single() {
+            let forward = transform.forward().as_vec3();
+            let mut view = Map::new();
+            view.insert("position".into(), vec3_json(transform.translation));
+            view.insert(
+                "yaw_deg".into(),
+                round3(forward.x.atan2(-forward.z).to_degrees().rem_euclid(360.0)).into(),
+            );
+            view.insert(
+                "pitch_deg".into(),
+                round3(forward.y.clamp(-1.0, 1.0).asin().to_degrees()).into(),
+            );
+            if let Projection::Perspective(perspective) = projection {
+                view.insert(
+                    "fov_degrees".into(),
+                    round3(perspective.fov.to_degrees()).into(),
+                );
+            }
+            if let Some(mode) = self.camera_mode.as_deref() {
+                view.insert(
+                    "mode".into(),
+                    format!("{mode:?}").to_ascii_lowercase().into(),
+                );
+            }
+            report.insert("view".into(), Value::Object(view));
+        }
         if let Some((entity, features, ..)) = camera {
             report.insert("settings".into(), self.settings(features, rows));
             if let Some(held) = self
@@ -566,6 +1062,16 @@ impl Look<'_, '_> {
         if let Some(ev100) = camera.and_then(|(.., exposure)| exposure).map(|e| e.ev100) {
             report.insert("exposure_ev100".into(), round3(ev100).into());
         }
+        // What the upscaler is told the picture is multiplied by before it is
+        // shown (auto exposure's part of it).
+        #[cfg(feature = "upscaling")]
+        if let Ok(exposure) = self.upscaler_exposure.single() {
+            report.insert("upscaler_exposure".into(), round3(exposure.0).into());
+        }
+        report.insert(
+            "lighting".into(),
+            self.light.report(camera.map(|(entity, ..)| entity)),
+        );
         if let Ok(window) = self.windows.single() {
             let mode = if is_fullscreen(window) {
                 "fullscreen"
@@ -637,6 +1143,18 @@ impl Look<'_, '_> {
             .next()
             .is_none_or(|visibility| *visibility != Visibility::Hidden);
         put("menu_bar", if menu_bar { "on" } else { "off" }.into());
+        if let Some(main_menu) = self.main_menu.as_deref() {
+            put(
+                "main_menu",
+                if main_menu.is_open() { "on" } else { "off" }.into(),
+            );
+            put("main_menu_demo", main_menu.chosen().name().into());
+            put("main_menu_view", main_menu.view_name().into());
+            put(
+                "main_menu_details",
+                if main_menu.details() { "on" } else { "off" }.into(),
+            );
+        }
         for (key, value) in rows {
             put(key, value.into());
         }
@@ -745,7 +1263,46 @@ impl Access<'_> {
             .look
             .get(world)
             .map_err(|error| ApiError::cannot(format!("the demo is not set up yet: {error}")))?;
-        Ok(look.report(label, frames, cpu_phases, rows))
+        let mut report = look.report(label, frames, cpu_phases, rows);
+        // What is in the world: a scene or a layer that left entities behind
+        // shows here before it shows in the frame time.
+        if let Value::Object(report) = &mut report {
+            let meshes = world.query::<&Mesh3d>().iter(world).count();
+            let lights = world.query::<&PointLight>().iter(world).count();
+            report.insert("meshes".into(), meshes.into());
+            report.insert("point_lights".into(), lights.into());
+            // The scatter, with the detail it is drawn at: two measurements
+            // of a scene with scatter compare only at the same detail.
+            let stats = world
+                .get_resource::<bevy_render_scatter::ScatterStats>()
+                .copied();
+            let detail = world
+                .get_resource::<bevy_render_scatter::ScatterDetail>()
+                .copied();
+            if let (Some(stats), Some(detail)) = (stats, detail)
+                && stats.copies > 0
+            {
+                report.insert(
+                    "scatter".into(),
+                    json!({
+                        "detail": bevy_render_scatter::DetailPreset::of(&detail)
+                            .map_or("custom", |preset| preset.label())
+                            .to_ascii_lowercase(),
+                        "triangles_per_pixel": detail.triangles_per_pixel,
+                        "copies": stats.copies,
+                        "drawn": stats.drawn,
+                        "entities": stats.entities,
+                        "triangles": stats.triangles,
+                        // Under 1: the rule came to more than the detail's
+                        // most triangles or entities and was scaled to fit.
+                        "scale": stats.scale,
+                        "left_out": stats.beyond,
+                        "waiting": stats.waiting,
+                    }),
+                );
+            }
+        }
+        Ok(report)
     }
 
     fn not_ready(&mut self, world: &World) -> Option<String> {
@@ -807,7 +1364,7 @@ fn start(
             settle,
             wait: None,
         },
-        Request::Screenshot { path } => {
+        Request::Screenshot { path, replay } => {
             let path = std::path::absolute(&path).unwrap_or(path);
             if let Some(folder) = path.parent()
                 && let Err(error) = std::fs::create_dir_all(folder)
@@ -822,16 +1379,41 @@ fn start(
             }
             // Written anew: the file is how the screenshot is known to be in.
             let _ = std::fs::remove_file(&path);
-            let Ok(mut act) = access.act.get_mut(world) else {
-                return answer_now(reply, Err(ApiError::cannot("there is no window")));
-            };
-            let (saved, luma) = take_screenshot(&mut act.commands, path.clone());
-            access.act.apply(world);
-            Work::Screenshot {
-                path,
-                saved,
-                luma,
-                until: now + SCREENSHOT_WAIT,
+            if let Some(replay) = replay {
+                if seek_scene_animations(world, replay.clip_seconds) == 0 {
+                    return answer_now(
+                        reply,
+                        Err(ApiError::cannot(
+                            "clip_seconds: nothing in the shown scene is playing an animation",
+                        )),
+                    );
+                }
+                let step = Duration::from_secs_f32(replay.step_ms / 1000.0);
+                let clock = std::mem::replace(
+                    &mut *world.resource_mut::<bevy::time::TimeUpdateStrategy>(),
+                    bevy::time::TimeUpdateStrategy::ManualDuration(step),
+                );
+                let exposure = hold_exposure(world);
+                Work::Replay {
+                    path,
+                    exposure,
+                    seek: Some(replay.clip_seconds),
+                    frames_left: replay.frames,
+                    clock,
+                }
+            } else {
+                let Ok(mut act) = access.act.get_mut(world) else {
+                    return answer_now(reply, Err(ApiError::cannot("there is no window")));
+                };
+                let (saved, luma) = take_screenshot(&mut act.commands, path.clone());
+                access.act.apply(world);
+                Work::Screenshot {
+                    path,
+                    saved,
+                    luma,
+                    until: now + SCREENSHOT_WAIT,
+                    exposure: HeldExposure::default(),
+                }
             }
         }
         Request::Measure { frames } => {
@@ -842,12 +1424,172 @@ fn start(
                 started: false,
             }
         }
+        Request::Scene { scene, wait } => {
+            world.resource_mut::<SceneChangeRequest>().0 = Some(scene);
+            info!("dev API: switching to {}", scene.label());
+            Work::Scene {
+                scene,
+                wait,
+                asked: now,
+            }
+        }
+        Request::Scenes => return answer_now(reply, Ok(scenes_json(world))),
+        Request::Effects(ask) => {
+            if let Some(effects) = ask {
+                world.insert_resource(crate::scenes::SceneEffects(
+                    bevy_render_targets::dress::camera_effects(&effects),
+                ));
+            }
+            let now = world
+                .get_resource::<crate::scenes::SceneEffects>()
+                .cloned()
+                .unwrap_or_default();
+            return answer_now(reply, Ok(effects_json(&now.0)));
+        }
+        Request::Layer(ask) => {
+            if let Some((id, on)) = ask {
+                let Some(index) = crate::scenes::layer_index(&id) else {
+                    let known: Vec<&str> = crate::scenes::layers()
+                        .iter()
+                        .map(|layer| layer.id)
+                        .collect();
+                    return answer_now(
+                        reply,
+                        Err(ApiError::cannot(format!(
+                            "the shown scene has no layer `{id}` (it has: {})",
+                            if known.is_empty() {
+                                "none".to_string()
+                            } else {
+                                known.join(", ")
+                            }
+                        ))),
+                    );
+                };
+                crate::scenes::set_layer(index, Some(on));
+            }
+            return answer_now(reply, Ok(layers_json()));
+        }
+        Request::Camera(ask) => {
+            let result = match ask {
+                None => camera_json(world),
+                Some(ask) => place_camera(world, &ask).and_then(|()| camera_json(world)),
+            };
+            return answer_now(reply, result);
+        }
+        Request::Sun(ask) => {
+            if let Some((azimuth, elevation)) = ask {
+                place_sun(world, azimuth, elevation);
+            }
+            return answer_now(reply, Ok(sun_json(world, ask)));
+        }
     };
     Some(Job {
         method,
         reply,
         work,
     })
+}
+
+/// A replayed picture's frames, where the request names none: a second of
+/// them, which is more than any upscaler here looks back over.
+const REPLAY_FRAMES: u64 = 60;
+const REPLAY_MAX_FRAMES: u64 = 3600;
+/// And how long each is: a sixtieth of a second.
+const REPLAY_STEP_MS: f32 = 1000.0 / 60.0;
+
+/// What a replayed picture changed of the exposure, to be put back.
+#[derive(Default)]
+struct HeldExposure {
+    auto_exposure: Option<bool>,
+    /// The camera's exposure and the hold on it, as they were.
+    camera: Option<(f32, Option<f32>)>,
+}
+
+/// Holds the picture at the exposure it is shown at, for a replayed picture.
+///
+/// Auto exposure goes off, and what it was heading for goes into the
+/// camera's exposure: the same picture a player has once it has settled,
+/// and the same in every run. Left running it is still on its way from
+/// wherever the last view left it (the test machines' first pairs were a stop
+/// apart); simply off, the picture is as many stops away from the one that
+/// is shown as auto exposure adds, which is another picture to an upscaler
+/// (1.2 stops brighter on the Proving Ground's carts, where XeSS then leaves
+/// an outline it does not leave in play).
+fn hold_exposure(world: &mut World) -> HeldExposure {
+    let Some(mut knobs) = world.get_resource_mut::<PerfKnobs>() else {
+        return HeldExposure::default();
+    };
+    let was_on = std::mem::replace(&mut knobs.auto_exposure, false);
+    let mut held = HeldExposure {
+        auto_exposure: Some(was_on),
+        camera: None,
+    };
+    let mut cameras = world.query_filtered::<(Entity, &Exposure), MainView>();
+    let Ok((camera, exposure)) = cameras.single(world) else {
+        return held;
+    };
+    let ev100 = exposure.ev100;
+    let stops = world
+        .get_resource::<bevy::post_process::auto_exposure::AutoExposureReadings>()
+        .filter(|_| was_on)
+        .and_then(|readings| readings.reading(camera))
+        .map(|reading| reading.target_stops)
+        .filter(|stops| stops.is_finite());
+    if let Some(stops) = stops {
+        // Auto exposure adds `stops` to the picture: the same picture with a
+        // camera exposure that many stops lower.
+        let shown = ev100 - stops;
+        let before = world
+            .get_resource_mut::<crate::ExposureHold>()
+            .map(|mut hold| hold.0.replace(shown));
+        if let Some(before) = before
+            && let Some(mut exposure) = world.get_mut::<Exposure>(camera)
+        {
+            exposure.ev100 = shown;
+            held.camera = Some((ev100, before));
+        }
+    }
+    held
+}
+
+/// Lets go of what [`hold_exposure`] held.
+fn release_exposure(world: &mut World, held: HeldExposure) {
+    if let Some((ev100, hold)) = held.camera {
+        if let Some(mut held) = world.get_resource_mut::<crate::ExposureHold>() {
+            held.0 = hold;
+        }
+        let mut cameras = world.query_filtered::<&mut Exposure, MainView>();
+        if let Ok(mut exposure) = cameras.single_mut(world) {
+            exposure.ev100 = ev100;
+        }
+    }
+    if let (Some(was), Some(mut knobs)) =
+        (held.auto_exposure, world.get_resource_mut::<PerfKnobs>())
+    {
+        knobs.auto_exposure = was;
+    }
+}
+
+/// Puts every animation that is playing at `seconds` into its clip, and
+/// every geometry cache at `seconds` into itself. How many players that
+/// was.
+fn seek_scene_animations(world: &mut World, seconds: f32) -> usize {
+    let mut players = world.query::<&mut AnimationPlayer>();
+    let mut sought = 0;
+    for mut player in players.iter_mut(world) {
+        let mut any = false;
+        for (_, playing) in player.playing_animations_mut() {
+            playing.seek_to(seconds);
+            any = true;
+        }
+        sought += usize::from(any);
+    }
+    let mut caches = world.query::<&mut bevy_render_geometry_cache::GeometryCachePlayer>();
+    for mut cache in caches.iter_mut(world) {
+        cache.time = seconds;
+        sought += 1;
+    }
+    sought
 }
 
 /// One frame of `job`: the job, until it is answered.
@@ -919,16 +1661,104 @@ fn step(world: &mut World, access: &mut Access, mut job: Job, delta_ms: f32) -> 
                 }))
             }
         }
+        Work::Scene { scene, wait, asked } => 'scene: {
+            // A pack that is not here is downloaded first; that failing is the
+            // answer. Without `wait`, that it has begun is.
+            match scene.state() {
+                crate::scenes::PackState::Failed(why) => {
+                    break 'scene Err(ApiError::cannot(format!(
+                        "{} could not be installed: {why}",
+                        scene.label()
+                    )));
+                }
+                crate::scenes::PackState::Installing { .. } if !*wait => {
+                    break 'scene Ok(json!({
+                        "scene": scene.name(),
+                        "label": scene.label(),
+                        "ready": false,
+                        "pack": pack_state_json(*scene),
+                    }));
+                }
+                _ => {}
+            }
+            // The change is made in `Update` of the frame it was asked in.
+            let pending = world.resource::<SceneChangeRequest>().0.is_some()
+                || world.resource::<SelectedScene>().0 != *scene;
+            if pending {
+                return Some(job);
+            }
+            let (timed_out, not_ready) = match access.look.get(world) {
+                Ok(look) => (look.timed_out(), look.not_ready()),
+                Err(error) => (false, Some(error.to_string())),
+            };
+            if timed_out {
+                Err(ApiError::cannot(not_ready.unwrap_or_default()))
+            } else if *wait && not_ready.is_some() {
+                return Some(job);
+            } else {
+                let seconds = round3((now - *asked).as_secs_f32());
+                let cameras: Vec<Value> = scene
+                    .cameras()
+                    .iter()
+                    .map(|camera| camera.name.into())
+                    .collect();
+                Ok(json!({
+                    "scene": scene.name(),
+                    "label": scene.label(),
+                    "ready": not_ready.is_none(),
+                    "seconds": seconds,
+                    "cameras": cameras,
+                }))
+            }
+        }
+        Work::Replay {
+            path,
+            exposure,
+            seek,
+            frames_left,
+            clock,
+        } => {
+            if let Some(seconds) = seek.take() {
+                seek_scene_animations(world, seconds);
+                return Some(job);
+            }
+            *frames_left = frames_left.saturating_sub(1);
+            if *frames_left > 0 {
+                return Some(job);
+            }
+            // The picture is of this frame, the last of the fixed ones; time
+            // goes as it did from the next.
+            let path = std::mem::take(path);
+            let exposure = std::mem::take(exposure);
+            *world.resource_mut::<bevy::time::TimeUpdateStrategy>() = std::mem::take(clock);
+            let Ok(mut act) = access.act.get_mut(world) else {
+                release_exposure(world, exposure);
+                (job.reply)(Err(ApiError::cannot("there is no window")));
+                return None;
+            };
+            let (saved, luma) = take_screenshot(&mut act.commands, path.clone());
+            access.act.apply(world);
+            job.work = Work::Screenshot {
+                path,
+                saved,
+                luma,
+                until: now + SCREENSHOT_WAIT,
+                exposure,
+            };
+            return Some(job);
+        }
         Work::Screenshot {
             path,
             saved,
             luma,
             until,
+            exposure,
         } => {
             let written = saved.load(Ordering::Acquire) && path.is_file();
             if !written && now < *until {
                 return Some(job);
             }
+            release_exposure(world, std::mem::take(exposure));
             if written {
                 let grid = luma.lock().unwrap().take().unwrap_or_default();
                 let size = access.look.get(world).ok().and_then(|look| {
@@ -978,6 +1808,252 @@ fn step(world: &mut World, access: &mut Access, mut job: Job, delta_ms: f32) -> 
     None
 }
 
+/// The shown scene's layers and whether each is on.
+fn layers_json() -> Value {
+    let layers: Vec<Value> = crate::scenes::layers()
+        .iter()
+        .map(|layer| {
+            let mut entry = json!({
+                "id": layer.id,
+                "name": layer.name,
+                "on": layer.on,
+                "offered": layer.offered(),
+            });
+            // The dev API switches it on all the same: that is how it is
+            // tested where the menus do not offer it.
+            if !layer.offered() {
+                entry["not_offered"] = layer.not_offered().into();
+            }
+            entry
+        })
+        .collect();
+    json!({ "layers": layers })
+}
+
+/// A pack's state: `ready`, or how far it is from it.
+fn pack_state_json(scene: SceneId) -> Value {
+    use crate::scenes::PackState;
+    let state = scene.state();
+    match &state {
+        PackState::Ready => json!({ "state": state.name() }),
+        PackState::Available { bytes } => json!({ "state": state.name(), "download_bytes": bytes }),
+        PackState::Installing { fraction, stage } => json!({
+            "state": state.name(),
+            "progress": round3(*fraction),
+            "stage": stage,
+        }),
+        PackState::Failed(why) => json!({ "state": state.name(), "error": why }),
+    }
+}
+
+fn vec3_json(v: Vec3) -> Value {
+    json!([round3(v.x), round3(v.y), round3(v.z)])
+}
+
+/// The scenes, and each one's static cameras.
+fn scenes_json(world: &World) -> Value {
+    let shown = world.resource::<SelectedScene>().0;
+    let scenes: Vec<Value> = crate::scenes::all()
+        .iter()
+        .map(|scene| {
+            let cameras: Vec<Value> = scene
+                .cameras()
+                .iter()
+                .enumerate()
+                .map(|(index, camera)| {
+                    json!({
+                        "index": index,
+                        "name": camera.name,
+                        "position": vec3_json(camera.transform.translation),
+                        "forward": vec3_json(camera.transform.forward().as_vec3()),
+                    })
+                })
+                .collect();
+            json!({
+                "scene": scene.name(),
+                "label": scene.label(),
+                "origin": scene.origin(),
+                "state": pack_state_json(*scene),
+                "fit": scene.fit().name(),
+                "textures": scene
+                    .reduced_to()
+                    .map_or("as published".to_string(), |size| format!("reduced to {size}")),
+                "shown": *scene == shown,
+                "cameras": cameras,
+            })
+        })
+        .collect();
+    json!({ "shown": shown.name(), "scenes": scenes })
+}
+
+/// The view's pose, as `bistro.camera` takes it.
+fn camera_json(world: &mut World) -> Result<Value, ApiError> {
+    let shown = world.resource::<ShownCamera>().0;
+    let mode = *world.resource::<crate::CameraMode>();
+    let scene = world.resource::<SelectedScene>().0;
+    let mut views = world.query_filtered::<(&Transform, &Projection), MainView>();
+    let Ok((transform, projection)) = views.single(world) else {
+        return Err(ApiError::cannot("there is no view yet"));
+    };
+    let forward = transform.forward().as_vec3();
+    let on_preset = scene
+        .cameras()
+        .get(shown)
+        .filter(|camera| camera.transform.translation.distance(transform.translation) < 1e-3)
+        .map(|camera| camera.name);
+    let (fov, near, far) = match projection {
+        Projection::Perspective(perspective) => (
+            Some(round3(perspective.fov.to_degrees())),
+            Some(perspective.near),
+            Some(perspective.far),
+        ),
+        _ => (None, None, None),
+    };
+    Ok(json!({
+        "scene": scene.name(),
+        "position": vec3_json(transform.translation),
+        "forward": vec3_json(forward),
+        "yaw_deg": round3(forward.x.atan2(-forward.z).to_degrees().rem_euclid(360.0)),
+        "pitch_deg": round3(forward.y.clamp(-1.0, 1.0).asin().to_degrees()),
+        "fov_degrees": fov,
+        "near": near,
+        "far": far,
+        "mode": format!("{mode:?}").to_ascii_lowercase(),
+        "camera": on_preset.map(|_| shown),
+        "camera_name": on_preset,
+    }))
+}
+
+/// Puts the view where `ask` says, as a static camera does: the view jumps,
+/// temporal history is cut, and free movement stops.
+fn place_camera(world: &mut World, ask: &CameraAsk) -> Result<(), ApiError> {
+    let scene = world.resource::<SelectedScene>().0;
+    let cameras = scene.cameras();
+    let (wanted, preset) = match &ask.place {
+        CameraPlace::Preset(preset) => {
+            let index = match preset {
+                PresetAsk::Index(index) => Some(*index).filter(|index| *index < cameras.len()),
+                PresetAsk::Name(name) => cameras
+                    .iter()
+                    .position(|camera| camera.name.eq_ignore_ascii_case(name)),
+            };
+            let Some(index) = index else {
+                let names: Vec<&str> = cameras.iter().map(|camera| camera.name).collect();
+                return Err(ApiError::cannot(format!(
+                    "{} has no such camera; it has {}",
+                    scene.label(),
+                    names.join(", ")
+                )));
+            };
+            (Some(cameras[index].transform), Some(index))
+        }
+        CameraPlace::LookAt { position, look_at } => {
+            // Straight up or down has no heading: take the world's Z as up.
+            let direction = (*look_at - *position).normalize();
+            let up = if direction.y.abs() > 0.999 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
+            (
+                Some(Transform::from_translation(*position).looking_at(*look_at, up)),
+                None,
+            )
+        }
+        CameraPlace::Heading {
+            position,
+            yaw_deg,
+            pitch_deg,
+        } => {
+            let (yaw, pitch) = (yaw_deg.to_radians(), pitch_deg.to_radians());
+            let direction = Vec3::new(
+                pitch.cos() * yaw.sin(),
+                pitch.sin(),
+                -pitch.cos() * yaw.cos(),
+            );
+            (
+                Some(Transform::from_translation(*position).looking_to(direction, Vec3::Y)),
+                None,
+            )
+        }
+        CameraPlace::Stay => (None, None),
+    };
+    let mut views = world.query_filtered::<(
+        Entity,
+        &mut Transform,
+        &mut Projection,
+        &mut bevy::camera_controller::free_camera::FreeCameraState,
+    ), MainView>();
+    let Ok((entity, mut transform, mut projection, mut free_camera)) = views.single_mut(world)
+    else {
+        return Err(ApiError::cannot("there is no view yet"));
+    };
+    if let Some(wanted) = wanted {
+        *transform = wanted;
+        free_camera.enabled = false;
+        free_camera.velocity = Vec3::ZERO;
+    }
+    if let (Some(fov), Projection::Perspective(perspective)) =
+        (ask.fov_degrees, projection.as_mut())
+    {
+        perspective.fov = fov.to_radians();
+    }
+    // A jump: the upscaler or TAA must not blend the old view in.
+    world
+        .entity_mut(entity)
+        .insert(bevy_render_targets::CameraCut);
+    if wanted.is_some() {
+        *world.resource_mut::<crate::CameraMode>() = crate::CameraMode::Static;
+    }
+    if let Some(index) = preset {
+        world.resource_mut::<ShownCamera>().0 = index;
+    }
+    Ok(())
+}
+
+/// Places the sun by hand, as the menu's two sliders do: the clock stops.
+fn place_sun(world: &mut World, azimuth: f32, elevation: f32) {
+    {
+        let mut lighting = world.resource_mut::<crate::settings::LightingState>();
+        lighting.azimuth_deg = azimuth;
+        lighting.elevation_deg = elevation;
+    }
+    world.resource_mut::<crate::DayNight>().enabled = false;
+    let mut suns = world.query_filtered::<&mut Transform, With<crate::SunLight>>();
+    for mut transform in suns.iter_mut(world) {
+        *transform = crate::settings::sun_transform(azimuth, elevation);
+    }
+    let mut moons = world.query_filtered::<&mut Transform, With<crate::MoonLight>>();
+    for mut transform in moons.iter_mut(world) {
+        *transform = crate::settings::sun_transform(azimuth + 180.0, -elevation);
+    }
+}
+
+/// Where the sun is, in the menu's degrees, and whether the clock moves it.
+/// `placed` is where this request just put it: the light's transform is the
+/// new one, but what it has moved to is known to the world a frame later.
+fn sun_json(world: &mut World, placed: Option<(f32, f32)>) -> Value {
+    let day_night = *world.resource::<crate::DayNight>();
+    let mut suns =
+        world.query_filtered::<(&GlobalTransform, &DirectionalLight), With<crate::SunLight>>();
+    let Ok((transform, light)) = suns.single(world) else {
+        return json!({ "sun": Value::Null });
+    };
+    // A directional light shines along its forward axis: the sun is behind.
+    let towards = transform.back().as_vec3();
+    let (azimuth, elevation) = placed.unwrap_or((
+        towards.x.atan2(towards.z).to_degrees(),
+        towards.y.clamp(-1.0, 1.0).asin().to_degrees(),
+    ));
+    json!({
+        "azimuth_deg": round3(azimuth.rem_euclid(360.0)),
+        "elevation_deg": round3(elevation),
+        "illuminance_lux": round3(light.illuminance),
+        "clock": day_night.enabled && day_night.running,
+        "time_hours": round3(day_night.time_hours),
+    })
+}
+
 /// Carries out a `bistro.set` at once: the heavy settings priced whole by
 /// the GPU memory gate and written in the order Apply writes them, then the
 /// light ones. The answer, without the state: `applied` false, with
@@ -991,7 +2067,9 @@ fn apply_set(
         && index >= camera_presets().len()
     {
         return Err(ApiError::cannot(format!(
-            "camera {index} is not in this scene (5 and 6 are inside the bistro, which BISTRO_NO_INTERIOR leaves out)"
+            "camera {index} is not in this scene ({} has {})",
+            crate::scenes::current().label(),
+            camera_presets().len()
         )));
     }
     let no_camera = || ApiError::cannot("there is no camera yet");
@@ -1088,6 +2166,26 @@ fn apply_set(
         }
     }
     access.act.apply(world);
+    if let Some(on) = set.main_menu
+        && let Some(mut main_menu) = world.get_resource_mut::<crate::main_menu::MainMenu>()
+    {
+        main_menu.set_open(on);
+    }
+    if let Some(scene) = set.main_menu_demo
+        && let Some(mut main_menu) = world.get_resource_mut::<crate::main_menu::MainMenu>()
+    {
+        main_menu.choose(scene);
+    }
+    if let Some(view) = set.main_menu_view.as_deref()
+        && let Some(mut main_menu) = world.get_resource_mut::<crate::main_menu::MainMenu>()
+    {
+        main_menu.set_view(view);
+    }
+    if let Some(open) = set.main_menu_details
+        && let Some(mut main_menu) = world.get_resource_mut::<crate::main_menu::MainMenu>()
+    {
+        main_menu.set_details(open);
+    }
 
     for reason in &unavailable {
         warn!("dev API: {reason}; set anyway, the state says what runs");
@@ -1344,8 +2442,53 @@ mod tests {
         assert_eq!(
             parse_request("bistro.screenshot", Some(&json!({ "path": "out/a.png" }))),
             Ok(Request::Screenshot {
-                path: PathBuf::from("out/a.png")
+                path: PathBuf::from("out/a.png"),
+                replay: None,
             })
+        );
+        // Of a scene that moves: a known moment, a second of fixed frames on.
+        assert_eq!(
+            parse_request(
+                "bistro.screenshot",
+                Some(&json!({ "path": "out/a.png", "clip_seconds": 2.5 }))
+            ),
+            Ok(Request::Screenshot {
+                path: PathBuf::from("out/a.png"),
+                replay: Some(Replay {
+                    clip_seconds: 2.5,
+                    frames: 60,
+                    step_ms: 1000.0 / 60.0,
+                }),
+            })
+        );
+        assert_eq!(
+            parse_request(
+                "bistro.screenshot",
+                Some(&json!({ "path": "a.png", "clip_seconds": 0, "frames": 120, "step_ms": 8 }))
+            ),
+            Ok(Request::Screenshot {
+                path: PathBuf::from("a.png"),
+                replay: Some(Replay {
+                    clip_seconds: 0.0,
+                    frames: 120,
+                    step_ms: 8.0,
+                }),
+            })
+        );
+        // The frames are of a replay, and a frame is not a second long.
+        assert!(
+            parse_request(
+                "bistro.screenshot",
+                Some(&json!({ "path": "a.png", "frames": 5 }))
+            )
+            .is_err()
+        );
+        assert!(
+            parse_request(
+                "bistro.screenshot",
+                Some(&json!({ "path": "a.png", "clip_seconds": 1, "step_ms": 1000 }))
+            )
+            .is_err()
         );
         assert!(parse_request("bistro.screenshot", None).is_err());
         assert_eq!(parse_request("bistro.quit", None), Ok(Request::Quit));
@@ -1418,6 +2561,8 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<DiagnosticsStore>()
             .init_resource::<FramePhases>()
+            .init_resource::<crate::scenes::SceneEffects>()
+            .init_resource::<crate::scenes::SceneEffectsAuthored>()
             .insert_resource(if ready {
                 RenderReadiness::already_ready()
             } else {
@@ -1429,6 +2574,8 @@ mod tests {
             .init_resource::<UpscalerReasons>()
             .init_resource::<crate::CameraMode>()
             .init_resource::<ShownCamera>()
+            .init_resource::<crate::scenes::SelectedScene>()
+            .init_resource::<crate::scenes::SceneChangeRequest>()
             .insert_resource(PerfKnobs {
                 sun_shadows: true,
                 practical_lights: true,
@@ -1440,6 +2587,8 @@ mod tests {
             .init_resource::<crate::display::DebugView>()
             .init_resource::<DisplayState>()
             .init_resource::<crate::clouds::Clouds>()
+            .init_resource::<bevy_render_weather::Weather>()
+            .init_resource::<bevy_render_scatter::ScatterDetail>()
             .init_resource::<ReflectionResolution>()
             .init_resource::<crate::apply::Staged>();
         add_driver(&mut app);

@@ -2,7 +2,7 @@
 
 `bevy-render-targets` is the rendering-target layer for Bevy: one integration
 surface for ambient occlusion, temporal upscaling, frame generation and
-ray-traced lighting, so a project depends on one crate instead of assembling
+ray-traced lighting. A project depends on one crate instead of assembling
 each technique and each vendor SDK itself. The aim is the layer a Bevy project
 can reach for when it wants these features to behave the same way across
 Vulkan, DirectX 12 and Metal.
@@ -17,8 +17,8 @@ Vulkan, DirectX 12 and Metal.
 - **Vendor SDKs are opt-in.** Cargo features decide what is compiled in. SDKs
   and runtime DLLs stay out of the repository. A feature that needs a vendor
   runtime may provision it when it is built (pinned versions, every file
-  hash-checked, cached outside the repository), so turning the feature on is
-  the developer's decision to fetch it.
+  hash-checked, cached outside the repository). Turning the feature on is
+  then the developer's decision to download it.
 - **One selection model.** Compiled in, able to run, and offered to the player
   are three separate layers: Cargo features, `RendererCapabilities` and
   `RenderTargetPolicy`.
@@ -34,7 +34,9 @@ Vulkan, DirectX 12 and Metal.
 | Upscaling and frame generation | FSR 1, FSR 3.1, FSR 4, DLSS, XeSS, MetalFX, TAA |
 | Lighting | Bevy's raster path, Solari |
 | Denoising | SVGF, DLSS Ray Reconstruction, MetalFX denoiser |
-| Validation | the Bistro scene, its launcher and its benchmark |
+| Scenes (since 11 December) | Scene packs downloaded from their publishers, layers, scatter, geometry caches, baked animation |
+| Environment (since 11 December) | Weather, water |
+| Validation | The demo and the five demos in its main menu (Proving Ground, Classroom, Bistro, Sponza, Jungle Ruins), its launcher, its benchmark and its dev API |
 
 AO, upscaling and lighting are selected per camera through `RenderFeatures`.
 The application can withhold any target at run time through
@@ -68,5 +70,17 @@ benchmark and fidelity suite.
 - The public surface is deliberately small: two plugins, one camera component,
   one policy resource, and the capability and reason resources a settings menu
   reads.
+- What a scene needs around the targets is in crates of its own that depend
+  on Bevy alone, not on the facade and not on each other: `bevy_render_packs`,
+  `bevy_render_weather`, `bevy_render_water`, `bevy_render_scatter`,
+  `bevy_render_geometry_cache`. A game takes any one of them without the rest.
+- Bevy's own first. A feature Bevy has is used as Bevy has it (its animation
+  player, its instancing and GPU culling, its fog volumes); this workspace
+  patches what is broken and writes only what does not exist.
+- Nothing is cut for a GPU by hand. What a small GPU draws less of is decided
+  by a rule in a library crate, with one named setting that every measurement
+  reports ([scatter.md](scatter.md)).
 - The demo exists to validate the targets, not as a game. Its controls and
-  known limits are in [docs/bistro.md](bistro.md).
+  known limits are in [docs/bistro.md](bistro.md). Its demos are packs
+  ([packs.md](packs.md)), and it is driven without a person through its dev
+  API ([dev-api.md](dev-api.md)).

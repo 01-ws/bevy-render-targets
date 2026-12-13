@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 
 const root = path.resolve(__dirname, "..");
-const assetDir = path.join(root, "assets", "bistro");
+const assetDir = path.join(root, "packs", "bistro");
 const names = ["BistroExterior", "BistroInterior_Wine"];
 
 const attribution =

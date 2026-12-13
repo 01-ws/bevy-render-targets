@@ -19,7 +19,7 @@ use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 
-use crate::{DayNight, camera_presets};
+use crate::{DayNight, bistro_camera_presets};
 
 pub struct TourPlugin;
 
@@ -92,7 +92,7 @@ struct Leg {
 
 impl Tour {
     pub(crate) fn new() -> Self {
-        let presets = camera_presets();
+        let presets = bistro_camera_presets();
         // Each capture point (an index into `camera_presets`) and the
         // street-level waypoints (x, z) to the next one: Bookshop, up the main
         // street (it bends below the plaza) and across the plaza to the
@@ -475,7 +475,7 @@ mod tests {
             t += step;
         }
         // Each capture point is reached exactly, facing its view.
-        let presets = camera_presets();
+        let presets = bistro_camera_presets();
         let mut start = 0.0;
         for (stop, leg) in tour.stops.iter().zip(&tour.legs) {
             assert!(

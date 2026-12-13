@@ -12,4 +12,4 @@ dx12 = "Adds FSR 4 when its runtime DLLs are next to the game."
 [[modes]]
 label = "Benchmark"
 args = ["--benchmark"]
-hint = "Flies the camera tour once and shows the frame rate."
+hint = "Measures the frame rate in the Proving Ground and shows the result."

@@ -3,6 +3,11 @@ members = [
     "crates/bevy_cortao",
     "crates/bevy_upscalers",
     "crates/bevy_render_targets",
+    "crates/bevy_render_packs",
+    "crates/bevy_render_weather",
+    "crates/bevy_render_water",
+    "crates/bevy_render_geometry_cache",
+    "crates/bevy_render_scatter",
     "crates/bistro_demo",
     "crates/bistro_texprep",
     "crates/bevy_render_launcher",
@@ -10,11 +15,18 @@ members = [
 ]
 resolver = "2"
 
+# Debug information is what fills a target folder: with all of it, every test
+# binary and every link of the demo carried 1.6 GB of symbols, and the folder
+# stood at 221 GB (12 December 2026). Nobody steps through this workspace in a
+# debugger; a backtrace wants file names and line numbers, which is what is
+# kept, and for the workspace's own crates only.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 lto = "thin"

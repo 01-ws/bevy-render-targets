@@ -76,7 +76,7 @@ foreach ($key in $vars.Keys) {
 }
 
 try {
-    $process = Start-Process -FilePath $Exe -WorkingDirectory $Root `
+    $process = Start-Process -FilePath $Exe -ArgumentList '--scene', 'bistro' -WorkingDirectory $Root `
         -RedirectStandardOutput $Log -RedirectStandardError $ErrLog -PassThru
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         Stop-Process -Id $process.Id -Force

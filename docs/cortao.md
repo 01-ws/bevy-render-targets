@@ -5,8 +5,8 @@ occlusion technique implemented by the `bevy_cortao` crate. This
 document covers the algorithm, its Bevy integration, its settings and its
 measured quality. For the project as a whole, see the [README](../README.md).
 
-A cross-platform, GPU-agnostic implementation of
-**[CORTAO](https://github.com/theagentd/CORTAO)** for **Bevy 0.20**, written in
+`bevy_cortao` implements
+**[CORTAO](https://github.com/theagentd/CORTAO)** for **Bevy 0.20** in
 portable WGSL.
 
 CORTAO is a physically based screen-space ambient occlusion technique. Instead
@@ -15,9 +15,9 @@ of circular occluders and ray-traces a fixed set of golden-angle rays against
 them. The result is occlusion plus bent normals.
 
 `bevy_cortao` ports the reference implementation's three compute passes to WGSL
-so they run through Bevy's wgpu renderer on Vulkan, DirectX 12, Metal, and
-WebGPU. No HLSL `Gather` on integer textures, Shader Model 6.7, or 16-bit
-arithmetic is required.
+so they run through Bevy's wgpu renderer on Vulkan, DirectX 12 and Metal.
+WebGPU is not validated. No HLSL `Gather` on integer textures, Shader Model
+6.7, or 16-bit arithmetic is required.
 
 ## Quick start
 
@@ -54,7 +54,7 @@ also enforces `Msaa::Off` for CORTAO cameras, because the algorithm samples
 single-sample depth and normal buffers.
 
 When using `CortaoPlugin` on its own, do not also add Bevy's
-`ScreenSpaceAmbientOcclusion` to the same camera; remove it or disable it to
+`ScreenSpaceAmbientOcclusion` to the same camera. Remove it or disable it to
 avoid applying two AO techniques. `bevy_render_targets` adds it deliberately, as
 the bridge into Bevy's PBR ambient path.
 
@@ -62,9 +62,9 @@ the bridge into Bevy's PBR ambient path.
 
 This is a **standalone crate**. It depends on the published `bevy = "0.20.1"`
 crate; it does not fork or vendor Bevy, and it does not replace Bevy's
-renderer. (The workspace around it applies three local patches to
-`wgpu-hal`, `bevy_render` and `bevy_render_macros` for the demo's DX12 and
-frame-generation paths; see `patches/README.md`. The crate does not need
+renderer. (The workspace around it applies local patches to five crates:
+`wgpu-hal`, `bevy_render`, `bevy_render_macros`, `bevy_pbr` and
+`bevy_post_process`; see `patches/README.md`. The crate does not need
 them.)
 
 The plugin adds compute pipelines and render systems to Bevy's existing
@@ -126,10 +126,10 @@ Cortao {
 | `backface_boost` | Extra slope compensation for back-facing occluders, `0..=1`. |
 | `filter_depth_sensitivity` | Depth sensitivity of the spatial prefilter. |
 | `filter_normal_sensitivity` | Normal sensitivity of the spatial prefilter. |
-| `random_seed` | Per-pixel rotation seed. Leave at `0` when no temporal filter is used. Under a temporal filter, change it once per rendered frame (from `FrameCount`, not from a clock): a seed that holds for two frames leaves the screen-fixed noise in place while the jitter moves the scene, and the occlusion shakes. |
+| `random_seed` | Per-pixel rotation seed. Leave at `0` when no temporal filter is used. Under a temporal filter, change it once per rendered frame (from `FrameCount`, not from a clock). A seed that holds for two frames leaves the screen-fixed noise in place while the jitter moves the scene, and the occlusion shakes. |
 | `display` | `Composite` (multiply scene color), `VisualizeOcclusion`, `VisualizeBentNormal`, or `SceneOnly` (A/B comparison). |
 | `strength` | Strength of the occlusion, applied to the buffer itself: `0.0` is none, `1.0` is as computed (physically correct). |
-| `half_resolution` | Trace one pixel in four and let the filter rebuild the full-resolution buffer. About 40% of the GPU time and the same average brightness under TAA, but the rebuild leaves 2x2 blotches a temporal filter cannot remove, worst under an upscaler (which already traces below output resolution). `false` is the reference and the demo's default. |
+| `half_resolution` | Trace one pixel in four and let the filter rebuild the full-resolution buffer. It takes about 40% of the GPU time and gives the same average brightness under TAA. But the rebuild leaves 2x2 blotches a temporal filter cannot remove, worst under an upscaler (which already traces below output resolution). `false` is the reference and the demo's default. |
 | `enabled` | Keeps the settings on the camera while a higher-level selector temporarily disables CORTAO. |
 
 ## Using the raw output
@@ -165,7 +165,8 @@ and `bevy_camera`.
 ## Platform notes
 
 * **Native (Vulkan / DX12 / Metal):** supported.
-* **WebGPU:** supported when Bevy's `webgpu` feature is enabled.
+* **WebGPU:** written to run when Bevy's `webgpu` feature is enabled; not
+  validated (see [support_matrix.md](support_matrix.md)).
 * **WebGL2:** not supported. The technique requires compute shaders.
 * **MSAA:** must be off. The plugin enforces this for CORTAO cameras.
 * **Orthographic cameras:** supported; depth linearization and unprojection use
@@ -193,7 +194,7 @@ and `bevy_camera`.
 The Bistro demo can trace the ambient occlusion against the scene's triangles
 (`BISTRO_AO_REFERENCE=1`, see [bistro.md](bistro.md)): cosine-weighted rays as
 long as CORTAO's radius, with cut-out foliage tested against its alpha. The
-picture lit with that occlusion is the reference; the numbers are each
+picture lit with that occlusion is the reference. The numbers are each
 technique's picture brightness relative to it, in regions of two views
 (1600x900, 0.75 m radius, 2026-12-06). 1.000 is the reference, below it is too
 dark.
@@ -215,8 +216,8 @@ dark.
 
 - On solid geometry CORTAO at the reference slope compensation of 4 is within
   1 to 2% of the traced result, closer than either other technique.
-- On hedges it is 7 to 12% too dark: slope compensation enlarges an occluder
-  whose normal is turned away from the viewer, which is right for a continuous
+- On hedges it is 7 to 12% too dark. Slope compensation enlarges an occluder
+  whose normal is turned away from the viewer. That is right for a continuous
   surface seen at an angle and wrong for leaf cards, whose normals are
   unrelated to how much of them a pixel sees.
 - `max_slope_compensation: 2.0` halves that excess for 1% on solid geometry
@@ -225,7 +226,7 @@ dark.
 - What is left on hedges at 2 (2 to 9% depending on the hedge) was looked
   into on 2026-12-06 and stays. Telling leaf cards from surfaces by the
   depth around each sample (compensation off where the depth is not flat)
-  brings the hedges to within 1% and makes walls, doorways, trees and kerbs
+  brings the hedges to within 1%. It also makes walls, doorways, trees and kerbs
   2 to 4% lighter, because window grilles, mouldings and branches are not
   flat either and need the compensation. Over 18 regions the sum of the
   differences was 0.39 before and 0.38 to 0.41 with the variants tried, for
@@ -260,7 +261,7 @@ HBAO is right on walls and kerbs and too light in foliage. It took 0.46 ms at
 half resolution and 0.88 ms at full, next to 0.68 ms for CACAO (half
 resolution) and 0.38 ms for CORTAO (half resolution) in the same view. It runs
 on the Iris Xe, the RTX 3050 Ti and the A18 Pro too (the benchmark was run with
-it on each); its GPU time was measured on the RX 6850M XT only.
+it on each). Its GPU time was measured on the RX 6850M XT only.
 
 ## Licence
 

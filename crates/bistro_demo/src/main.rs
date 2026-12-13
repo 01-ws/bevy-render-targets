@@ -1,10 +1,11 @@
-//! Bistro exterior demo for bevy-render-targets: its ambient-occlusion
-//! techniques (CORTAO among them), upscalers, Solari lighting and presentation.
+//! The demo for bevy-render-targets: its ambient-occlusion techniques (CORTAO
+//! among them), upscalers, Solari lighting and presentation. It opens on the
+//! main menu (`main_menu.rs`) and shows the demo picked there.
 //!
 //! Run with the full bundle:
 //! `cargo run -p bistro_demo --release`
 //!
-//! The scene assets are not committed. See `scripts/prepare_bistro.js` and
+//! The Bistro's assets are not committed. See `scripts/prepare_bistro.js` and
 //! `docs/bistro.md`.
 
 use std::{collections::VecDeque, f32::consts::PI};
@@ -50,8 +51,10 @@ mod clouds;
 mod dev_api;
 mod display;
 mod loading;
+mod main_menu;
+mod offscreen;
 mod pause;
-mod persist;
+mod scenes;
 mod settings;
 #[allow(dead_code)]
 mod solari_reference;
@@ -60,7 +63,12 @@ mod tour;
 
 /// The player's camera. The street's reflection probe has a camera of its
 /// own (`street_probe`), which is not what any setting or control is about.
-pub(crate) type MainView = (With<Camera3d>, Without<street_probe::CaptureCamera>);
+pub(crate) type MainView = (
+    With<Camera3d>,
+    Without<street_probe::CaptureCamera>,
+    // Nor is the camera under a sheet of water that draws its mirror picture.
+    Without<bevy_render_water::MirrorCamera>,
+);
 use cli::{Cli, configure_environment};
 use settings::{LightingState, SettingsPlugin, SettingsRoot, sun_transform};
 
@@ -75,16 +83,98 @@ fn main() -> AppExit {
         std::process::exit(2);
     }
 
-    // The settings file and the safe mode (`persist.rs`): read before the
-    // window is made, which takes its mode and present mode from it.
-    let persistence = persist::Persistence::begin(cli.benchmark());
-    let fullscreen = persistence.start.fullscreen().unwrap_or(cli.fullscreen());
-    let mut presentation = display::Presentation::from_env();
-    if let Some(vsync) = persistence.start.vsync() {
-        presentation.vsync = vsync;
-    }
+    // Nothing is kept from one run to the next: every run starts from the
+    // defaults and what the command line and the environment say.
+    let fullscreen = cli.fullscreen();
+    let presentation = display::Presentation::from_env();
 
+    // The packs: what is bundled in `assets/packs` and installed in `packs`,
+    // next to each other under the asset root (`configure_environment`).
+    let root = bevy::asset::io::file::FileAssetReader::get_base_path();
+    let installed = bevy_render_packs::installed_dir(&root);
+    let _ = std::fs::create_dir_all(&installed);
+    // `--install <file.pak>`: a pack as one file, unpacked into the installed
+    // packs with every file held against its checksum, and nothing else.
+    if let Some(file) = cli.install().filter(|name| {
+        std::path::Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == bevy_render_packs::pak::EXTENSION)
+    }) {
+        match bevy_render_packs::pak::unpack(std::path::Path::new(file), &installed, &mut |_| {}) {
+            Ok(target) => {
+                println!("{file} is installed in {}", target.display());
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // A pak that lies in the folder of installed packs is a pack from now on.
+    for (pak, result) in bevy_render_packs::pak::unpack_dropped(&installed, &mut |_| {}) {
+        if let Err(error) = result {
+            eprintln!("warning: {}: {error}", pak.display());
+        }
+    }
+    for problem in scenes::discover(&root) {
+        eprintln!("warning: {problem}");
+    }
+    if scenes::all().is_empty() {
+        eprintln!(
+            "error: no pack found under {} (assets/packs/<id>/pack.toml, or packs/<id>/pack.toml)",
+            root.display()
+        );
+        // Git Bash spells C:\Users as /c/Users, which Windows reads as a
+        // folder named `c` on the current drive: the packs are there, the
+        // path is not.
+        if cfg!(windows) && root.to_string_lossy().starts_with('/') {
+            eprintln!(
+                "       that path is spelled the Git Bash way: give it as C:/..., not /c/... (BEVY_ASSET_ROOT)"
+            );
+        }
+        std::process::exit(2);
+    }
+    // `--install <pack>`: download and prepare it, and nothing else.
+    if let Some(name) = cli.install() {
+        let Some(scene) = scenes::SceneId::from_name(name) else {
+            eprintln!("error: --install: no pack `{name}` is known");
+            std::process::exit(2);
+        };
+        match scenes::install_now(scene, cli.low_end()) {
+            Ok(()) => {
+                println!("{} is installed", scene.label());
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("error: {}: {error}", scene.label());
+                std::process::exit(1);
+            }
+        }
+    }
+    // A person who starts the demo and names no scene gets the main menu
+    // (`main_menu.rs`), with no scene behind it. Not a benchmark, a capture
+    // plan, an offscreen run or the dev API, which each want a scene.
+    let menu_at_start = !cli.scene_given()
+        && !cli.benchmark()
+        && offscreen::pace().is_none()
+        && std::env::var_os(dev_api::ENV).is_none()
+        && std::env::var_os("BISTRO_PLAN").is_none();
+    // A pack named to open on is downloaded first if it is not here: its
+    // first run.
+    let opening = if menu_at_start {
+        scenes::menu()
+    } else {
+        cli.scene()
+    };
+    if let Err(error) = scenes::install_now(opening, cli.low_end()) {
+        eprintln!("error: {}: {error}", opening.label());
+        std::process::exit(1);
+    }
+    scenes::set_current(opening);
     let mut app = App::new();
+    // `packs://`, where installed packs are read from: before the asset plugin.
+    app.add_plugins(bevy_render_packs::PacksPlugin);
     app.add_plugins(RenderExtrasPrePlugin);
 
     #[allow(unused_mut)]
@@ -112,7 +202,7 @@ fn main() -> AppExit {
         })
         .set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Bistro".into(),
+                title: "bevy-render-targets - Demo".into(),
                 resolution: bevy::window::WindowResolution::new(cli.width(), cli.height())
                     .with_scale_factor_override(1.0),
                 mode: if fullscreen {
@@ -148,6 +238,15 @@ fn main() -> AppExit {
         });
     }
 
+    // Offscreen: no window plugin's event loop, so no window and no swap
+    // chain; the app is stepped by a plain loop instead (`offscreen.rs`).
+    let offscreen = offscreen::pace();
+    if offscreen.is_some() {
+        default_plugins = default_plugins.disable::<bevy::winit::WinitPlugin>();
+    }
+    if let Some(period) = offscreen {
+        app.add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(period));
+    }
     app.add_plugins(default_plugins)
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins(FreeCameraPlugin)
@@ -157,10 +256,14 @@ fn main() -> AppExit {
             elevation_deg: cli.sun_elevation(),
         })
         .add_plugins(display::DisplayPlugin)
-        .insert_resource(persistence)
-        .add_plugins((apply::ApplyPlugin, persist::PersistPlugin))
+        .add_plugins(apply::ApplyPlugin)
         .add_plugins(SettingsPlugin)
         .add_plugins(pause::PausePlugin)
+        .add_plugins(offscreen::OffscreenPlugin)
+        // The main menu: up when a person starts the demo.
+        .add_plugins(main_menu::MainMenuPlugin {
+            open_at_start: menu_at_start,
+        })
         .add_plugins(bench::BenchPlugin {
             player: cli.benchmark(),
         })
@@ -172,7 +275,26 @@ fn main() -> AppExit {
         .add_plugins(dev_api::DevApiPlugin)
         // The loading screen, and the render readiness it waits for (`loading.rs`).
         .add_plugins(loading::LoadingPlugin)
-        .add_plugins(clouds::CloudsPlugin);
+        .add_plugins(clouds::CloudsPlugin)
+        .insert_resource(scenes::SelectedScene(opening))
+        .insert_resource(scenes::SceneChangeRequest::default())
+        .init_resource::<scenes::LayerFiles>()
+        .init_resource::<scenes::SceneEffects>()
+        .init_resource::<scenes::SceneEffectsAuthored>()
+        .add_systems(Update, scenes::follow_scene_effects)
+        .add_systems(
+            Update,
+            (
+                (scenes::poll_installs, scenes::scene_swap).chain(),
+                scenes::follow_gpu_budget,
+                // On the scene's own layers: before a change of scene, which
+                // brings new ones.
+                scenes::apply_layers.before(scenes::scene_swap),
+                scenes::follow_layer_loads.after(scenes::apply_layers),
+                scenes::orbit_camera.after(controls),
+                scenes::follow_camera_fov.after(controls),
+            ),
+        );
     // `BISTRO_AO_REFERENCE=1`: the ambient occlusion is ray-traced, to measure
     // the screen-space techniques against (see `ao_reference.rs`).
     #[cfg(feature = "solari")]
@@ -227,15 +349,40 @@ fn main() -> AppExit {
         )
         .add_observer(drop_interior_shell)
         .add_observer(fix_scene_materials)
+        .add_observer(scenes::keep_indoors_dry)
+        .add_observer(scenes::play_scene_animations)
         .add_observer(scale_fake_gi)
         .add_observer(queue_scene_lights)
         .add_systems(Last, add_pending_scene_lights)
         .add_systems(Update, stage_lamps.after(day_night_cycle))
-        .add_systems(Update, shade_sun.after(day_night_cycle))
+        .add_plugins(bevy_render_weather::WeatherPlugin {
+            rain_layer: RAIN_LAYER,
+        })
+        .add_plugins(bevy_render_water::WaterPlugin)
+        .add_plugins(bevy_render_geometry_cache::GeometryCachePlugin)
+        .add_plugins(bevy_render_scatter::ScatterPlugin)
+        .add_systems(
+            Update,
+            scenes::play_sequences.before(bevy_render_geometry_cache::GeometryCacheSystems),
+        )
+        .add_systems(
+            Update,
+            (scenes::rise_water, scenes::rain_on_water)
+                .after(bevy_render_weather::WeatherSystems)
+                .before(bevy_render_water::WaterSystems),
+        )
+        .init_resource::<WeatherSky>()
+        .add_systems(
+            Update,
+            (shade_sun, weather_sky_reset, weather_sky_light)
+                .chain()
+                .after(day_night_cycle)
+                .after(bevy_render_weather::WeatherSystems),
+        )
         .add_systems(Update, stage_translucency)
         .add_plugins((AutoExposurePlugin, street_probe::StreetProbePlugin))
-        .add_systems(Startup, spawn_interior_probe)
         .add_systems(Update, (stage_auto_exposure, stage_interior_probe))
+        .add_systems(Update, hand_exposure_to_upscaler.after(stage_auto_exposure))
         .add_systems(
             Update,
             apply_perf
@@ -245,9 +392,6 @@ fn main() -> AppExit {
 
     // The plan's exit code (3 for a step that failed) is the process's:
     // `AppExit` is a `Termination`.
-    // A clean exit ends the session in the last frame, where `persist.rs`
-    // sees the exit: after `App::run` the app is empty (Bevy swaps in
-    // `App::empty()`), so nothing can be done here.
     app.run()
 }
 
@@ -322,6 +466,13 @@ pub(crate) struct SceneDetail {
     /// The lamps' point lights reach their full range, or half of it.
     /// `BISTRO_LIGHT_RANGE_SCALE` sets the share.
     pub lamp_range_full: bool,
+    /// The lamps that can cast shadows do (the Classroom's six pendants). A
+    /// point light's shadow is six views drawn every frame. Off on an
+    /// integrated GPU, and on DirectX 12, where wgpu's cost for each view is
+    /// several times Vulkan's: the Classroom at night, RTX 4090, 8 ms a frame
+    /// on Vulkan and 39 ms on DirectX 12 with them, 6 ms and 20 ms without
+    /// (CHALLENGES.md). `BISTRO_LAMP_SHADOWS=0|1` sets it.
+    pub lamp_shadows: bool,
     /// The clouds' ray steps: 28 view and 4 light steps, or 16 and 3.
     /// `BISTRO_CLOUD_STEPS` sets the view steps.
     pub clouds_high: bool,
@@ -337,6 +488,8 @@ impl SceneDetail {
                 _ => ContactShadowLights::Off,
             },
             lamp_range_full: profile == ScaleProfile::Full,
+            lamp_shadows: env_parse::<u32>("BISTRO_LAMP_SHADOWS")
+                .map_or(profile == ScaleProfile::Full, |on| on != 0),
             clouds_high: profile == ScaleProfile::Full,
         }
     }
@@ -395,6 +548,25 @@ impl SceneDetail {
     }
 }
 
+/// How much of a scene's scatter is drawn to begin with: Medium, and Low on
+/// a GPU that shares its memory with the system. `BISTRO_SCATTER=low|medium|
+/// high|ultra` overrides; the Scene menu changes it as the demo runs. A
+/// measurement names it (`scatter.detail`), so two can be compared.
+fn scatter_detail(profile: ScaleProfile) -> bevy_render_scatter::ScatterDetail {
+    use bevy_render_scatter::DetailPreset;
+    let asked = std::env::var("BISTRO_SCATTER").ok().and_then(|name| {
+        DetailPreset::ALL
+            .into_iter()
+            .find(|preset| preset.label().eq_ignore_ascii_case(name.trim()))
+    });
+    asked
+        .unwrap_or(match profile {
+            ScaleProfile::Igpu => DetailPreset::Low,
+            ScaleProfile::Full => DetailPreset::Medium,
+        })
+        .detail()
+}
+
 /// Whether the camera draws its meshes directly instead of with Bevy's
 /// indirect, GPU-culled draws. `BISTRO_DIRECT_DRAWING=0|1` overrides.
 ///
@@ -425,7 +597,7 @@ pub(crate) struct PerfKnobs {
     /// for why. Each light is worked out a second time for their far side.
     pub translucency: bool,
     /// The exposure follows what the camera sees (`BISTRO_AUTO_EXPOSURE=0`
-    /// starts without). Not a cost; it is here because the panel switches it.
+    /// starts without). Not a cost; it is here because a menu row switches it.
     pub auto_exposure: bool,
 }
 
@@ -480,7 +652,56 @@ const AUTO_EXPOSURE_AT_ZERO: f32 = -1.8;
 /// The measured range, in stops around the exposure the camera is set to.
 const AUTO_EXPOSURE_RANGE: std::ops::RangeInclusive<f32> = -10.0..=6.0;
 
-/// Puts Bevy's auto exposure on the camera, or takes it off, with the panel's
+/// Tells the upscaler what exposure the picture is shown at.
+///
+/// Bevy's auto exposure runs after the upscale, so the colour an upscaler is
+/// given is as many stops from the picture as auto exposure adds: 1.2 too
+/// bright on the Proving Ground's carts, 3.5 too dark in its dark box. An
+/// upscaler that is told (`UpscalingExposure`; XeSS takes it) judges the
+/// frames before by the picture that is shown. What auto exposure adds is
+/// read back from the GPU a frame or two late (the workspace's patch to
+/// `bevy_post_process`); with auto exposure off it is nothing.
+#[cfg(feature = "upscaling")]
+fn hand_exposure_to_upscaler(
+    mut commands: Commands,
+    readings: Option<Res<bevy::post_process::auto_exposure::AutoExposureReadings>>,
+    mut cameras: Query<
+        (
+            Entity,
+            Has<AutoExposure>,
+            Option<&mut bevy_render_targets::bevy_upscalers::UpscalingExposure>,
+        ),
+        (
+            crate::MainView,
+            With<bevy_render_targets::bevy_upscalers::Upscaling>,
+        ),
+    >,
+) {
+    for (camera, auto, given) in &mut cameras {
+        let stops = readings
+            .as_deref()
+            .filter(|_| auto)
+            .and_then(|readings| readings.get(camera))
+            .unwrap_or(0.0);
+        let scale = 2f32.powf(stops);
+        match given {
+            // Not every frame for a hair's difference.
+            Some(mut given) if (given.0 - scale).abs() > scale * 0.005 => given.0 = scale,
+            Some(_) => {}
+            None => {
+                commands.entity(camera).insert(
+                    bevy_render_targets::bevy_upscalers::UpscalingExposure(scale),
+                );
+            }
+        }
+    }
+}
+
+/// No upscalers in this build: nobody to tell.
+#[cfg(not(feature = "upscaling"))]
+fn hand_exposure_to_upscaler() {}
+
+/// Puts Bevy's auto exposure on the camera, or takes it off, with the menu's
 /// row (`BISTRO_AUTO_EXPOSURE=0` starts without).
 fn stage_auto_exposure(
     mut commands: Commands,
@@ -570,7 +791,7 @@ const INTERIOR_NIGHT: f32 = 6.0;
 /// one turned to each front and ending inside that front's wall, and one
 /// behind the door, ending just inside it. The street side of the walls and
 /// of the door keeps the sky.
-fn spawn_interior_probe(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+fn spawn_interior_probe(commands: &mut Commands, images: &mut Assets<Image>) {
     if std::env::var_os("BISTRO_NO_INTERIOR").is_some()
         || env_parse::<u32>("BISTRO_INTERIOR_PROBE") == Some(0)
     {
@@ -598,12 +819,13 @@ fn spawn_interior_probe(mut commands: Commands, mut images: ResMut<Assets<Image>
         let size = Vec3::new(x1 - x0, TOP - BOTTOM, z1 - z0);
         commands.spawn((
             InteriorProbe,
+            scenes::SceneRoot,
             LightProbe {
                 falloff: Vec3::new(EDGE / size.x, 0.02, EDGE / size.z),
             },
             EnvironmentMapLight {
                 intensity: INTERIOR_DAY,
-                ..EnvironmentMapLight::solid_color(&mut images, Color::srgb(1.0, 0.92, 0.8))
+                ..EnvironmentMapLight::solid_color(images, Color::srgb(1.0, 0.92, 0.8))
             },
             Transform {
                 translation: Vec3::new(x * cos - z * sin, (BOTTOM + TOP) * 0.5, x * sin + z * cos),
@@ -620,19 +842,84 @@ fn spawn_interior_probe(mut commands: Commands, mut images: ResMut<Assets<Image>
 /// is 1 and the sun keeps its colour.
 fn shade_sun(
     shade: Res<clouds::CloudShade>,
+    weather: Res<bevy_render_weather::Weather>,
     mut suns: Query<&mut DirectionalLight, With<SunLight>>,
 ) {
     let Ok(mut sun) = suns.single_mut() else {
         return;
     };
-    let color = SUN_COLOR.to_linear();
+    let color = scenes::sun_color().to_linear();
+    // Under the weather's cloud the sky's light is white, not blue
+    // (`Weather::cloud_tint`).
+    let tint = weather.cloud_tint();
     let shaded = Color::linear_rgb(
-        color.red * shade.0,
-        color.green * shade.0,
-        color.blue * shade.0,
+        color.red * shade.0 * tint.x,
+        color.green * shade.0 * tint.y,
+        color.blue * shade.0 * tint.z,
     );
     if sun.color != shaded {
         sun.color = shaded;
+    }
+}
+
+/// The render layer the rain is drawn on: the player's view has it, the
+/// street probe's capture camera does not.
+pub(crate) const RAIN_LAYER: usize = 7;
+
+/// How much a stroke of lightning adds to the sky's light, as a multiple of
+/// what a storm's sky gives. A little: enough that what the stroke does not
+/// reach is not black beside it. At 3.5 the whole picture went white at once
+/// (eight times its level on the A18 Pro), which is a flashbulb and not a
+/// bolt.
+const LIGHTNING_FILL: f32 = 0.4;
+
+/// What the weather has multiplied the sky light's strength by.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WeatherSky(pub f32);
+
+impl Default for WeatherSky {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+/// Under a closed sky the sun is all but gone and the sky is not. The sun is
+/// dimmed through its colour (`shade_sun`), and Bevy's atmosphere takes its
+/// light from that colour, so the sky light dims with it; this gives the sky
+/// light back what the weather says the sky still gives. In sixteenths of a
+/// stop, so that a change of weather does not rewrite the light every frame.
+///
+/// The light that is changed is the one the atmosphere generates
+/// (`EnvironmentMapLight`): `AtmosphereEnvironmentMapLight`'s strength is
+/// read once, when it is inserted.
+fn weather_sky_light(
+    weather: Res<bevy_render_weather::Weather>,
+    mut applied: ResMut<WeatherSky>,
+    mut views: Query<&mut EnvironmentMapLight, MainView>,
+) {
+    let wanted = weather.sky_through() / weather.sun_through();
+    let wanted = ((wanted.log2() * 16.0).round() / 16.0).exp2();
+    // Lightning lights the cloud, and the cloud lights everything under it:
+    // without that a flash is a hard patch of light from above and black
+    // beside it. The stroke itself is the weather's own light.
+    let wanted = wanted * (1.0 + LIGHTNING_FILL * weather.flash());
+    if (wanted - applied.0).abs() < 1e-4 || views.is_empty() {
+        return;
+    }
+    for mut sky in &mut views {
+        sky.intensity *= wanted / applied.0;
+    }
+    applied.0 = wanted;
+}
+
+/// A new camera's sky light is as its scene made it: nothing of the weather
+/// is in it yet.
+fn weather_sky_reset(
+    mut applied: ResMut<WeatherSky>,
+    added: Query<(), (Added<EnvironmentMapLight>, MainView)>,
+) {
+    if !added.is_empty() {
+        applied.0 = 1.0;
     }
 }
 
@@ -655,7 +942,7 @@ fn stage_interior_probe(
     }
 }
 
-/// Switches translucency with the panel's row. It is off by default and not
+/// Switches translucency with the menu's row. It is off by default and not
 /// part of the benchmark or of the reference scene: with it on, the leaves'
 /// brightness depends on the light behind them and does not hold steady
 /// across the AO techniques and lighting conditions, so it cannot be tuned
@@ -699,9 +986,18 @@ fn stage_translucency(
 pub(crate) struct PracticalLight {
     base_range: f32,
     base_intensity: f32,
+    /// A lamp whose light is worth a shadow: it casts one while
+    /// [`SceneDetail::lamp_shadows`] is on.
+    casts_shadows: bool,
     /// When it comes on at dusk, 0..1: lamps switch on one by one.
     order: f32,
 }
+
+/// The scene root whose lamp a [`PracticalLight`] stands at. A scene file
+/// that is instanced again (its asset was dropped and loaded anew, as after a
+/// scene change and back) gets its lamps again, and the first set goes.
+#[derive(Component)]
+pub(crate) struct LampOf(Entity);
 
 /// How far the lamps are on, 0..1. They follow the sun's height, on a
 /// hand-placed sky as under the clock: the lamp glass and signs (`glow`) come
@@ -799,7 +1095,7 @@ fn lamp_order(position: Vec3) -> f32 {
     hash.fract().abs()
 }
 
-/// Applies the scene's detail and the panel's knobs when either changes, so
+/// Applies the scene's detail and the menu's knobs when either changes, so
 /// the menus can switch them without a restart.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply_perf(
@@ -845,6 +1141,11 @@ fn apply_perf(
         light.range = practical.base_range * scale;
         if light.contact_shadows_enabled != lamp_contact {
             light.contact_shadows_enabled = lamp_contact;
+        }
+        // Solari traces the lamps' shadows as it does the sun's.
+        let shadow_maps = practical.casts_shadows && detail.lamp_shadows && !solari;
+        if light.shadow_maps_enabled != shadow_maps {
+            light.shadow_maps_enabled = shadow_maps;
         }
     }
     info!("Scene detail {:?}, {knobs:?}", *detail);
@@ -896,19 +1197,32 @@ fn gpu_only_textures(settings: &mut bevy::gltf::GltfLoaderSettings) {
     settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
 }
 
+/// A glTF file's first scene with [`gpu_only_textures`], which the loading
+/// screen does not wait for: a layer's, loaded behind the scene that is up.
+pub(crate) fn load_scene_behind(
+    asset_server: &AssetServer,
+    path: &str,
+) -> Handle<bevy::world_serialization::WorldAsset> {
+    asset_server
+        .load_builder()
+        .with_settings(gpu_only_textures)
+        .load(format!("{path}#Scene0"))
+}
+
 /// Loads a glTF file's first scene with [`gpu_only_textures`], and has the
 /// readiness wait for the file and everything in it. The file itself is what
 /// is tracked: its `#Scene0` lists the meshes but not the textures.
-fn load_scene(
+pub(crate) fn load_scene(
     asset_server: &AssetServer,
     readiness: &mut RenderReadiness,
-    path: &'static str,
+    path: impl Into<String>,
 ) -> Handle<bevy::world_serialization::WorldAsset> {
+    let path: String = path.into();
     let file: Handle<bevy::gltf::Gltf> = asset_server
         .load_builder()
         .with_settings(gpu_only_textures)
-        .load(path);
-    readiness.track_asset(path, file.untyped());
+        .load(path.clone());
+    readiness.track_asset(path.clone(), file.untyped());
     asset_server
         .load_builder()
         .with_settings(gpu_only_textures)
@@ -936,44 +1250,98 @@ fn setup(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mut scattering_mediums: ResMut<Assets<ScatteringMedium>>,
-    lighting: Res<LightingState>,
+    mut lighting: ResMut<LightingState>,
+    mut day_night: ResMut<DayNight>,
     cli: Res<Cli>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     mut readiness: ResMut<RenderReadiness>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let profile = ScaleProfile::detect(adapter.as_deref());
     info!("Scene profile: {profile:?} (BISTRO_PROFILE=full|igpu overrides)");
-    let detail = SceneDetail::for_profile(profile);
+    let mut detail = SceneDetail::for_profile(profile);
+    // Lamp shadows start off on DirectX 12 (`SceneDetail::lamp_shadows`).
+    let dx12 = adapter
+        .as_deref()
+        .is_some_and(|info| format!("{:?}", info.backend) == "Dx12");
+    if dx12 && env_parse::<u32>("BISTRO_LAMP_SHADOWS").is_none() {
+        detail.lamp_shadows = false;
+    }
     commands.insert_resource(profile);
+    commands.insert_resource(scatter_detail(profile));
     commands.insert_resource(detail);
     commands.insert_resource(PerfKnobs::from_env());
     commands.insert_resource(bevy::light::DirectionalLightShadowMap {
         size: detail.shadow_map_size(),
     });
 
-    let use_atmosphere = std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none();
-    if use_atmosphere {
-        let medium = scattering_mediums.add(ScatteringMedium::earth(256, 256));
-        commands.spawn(Atmosphere::earth(medium));
+    // Each scene spawns its geometry and hands back its camera/sun pose; the
+    // one shared pipeline (below) spawns the camera, sun and IBL for all.
+    // The same path a scene change takes (`scenes::scene_swap`).
+    let scene = scenes::current();
+    let definition = scenes::spawn_scene(
+        &mut scenes::SceneBuild {
+            commands: &mut commands,
+            asset_server: &asset_server,
+            images: &mut images,
+            readiness: &mut readiness,
+            cli: &cli,
+        },
+        scene,
+    );
+    lighting.azimuth_deg = definition.sun_azimuth_deg;
+    lighting.elevation_deg = definition.sun_elevation_deg;
+    day_night.day_ev = definition.exposure_ev100;
+    // Offscreen: the view is drawn into an image of the window's size.
+    if offscreen::pace().is_some() {
+        offscreen::make_target(&mut images, cli.width(), cli.height());
     }
 
-    commands.spawn(WorldAssetRoot(load_scene(
+    spawn_demo_pipeline(
+        &mut commands,
         &asset_server,
+        &mut scattering_mediums,
         &mut readiness,
-        "bistro/BistroExterior.gltf",
-    )));
+        &cli,
+        adapter.as_deref(),
+        &detail,
+        &definition,
+    );
+}
+
+/// The Bistro: the street, the dining room behind its windows, the room's
+/// light probes, and (opt in) the upstream "fake GI" lights.
+pub(crate) fn spawn_bistro(
+    build: &mut scenes::SceneBuild,
+    pack: &bevy_render_packs::Pack,
+) -> scenes::SceneDefinition {
+    let cli = build.cli;
+    build.commands.spawn((
+        WorldAssetRoot(load_scene(
+            build.asset_server,
+            build.readiness,
+            pack.asset("BistroExterior.gltf"),
+        )),
+        scenes::SceneRoot,
+        scenes::BistroRoot,
+        scenes::SceneLamps,
+    ));
     // The interior is visible through the cafe/shop windows and carries its
     // own practical lights. The original Bistro demo loads both scenes.
     if std::env::var_os("BISTRO_NO_INTERIOR").is_none() {
-        commands.spawn((
+        build.commands.spawn((
             WorldAssetRoot(load_scene(
-                &asset_server,
-                &mut readiness,
-                "bistro/BistroInterior_Wine.gltf",
+                build.asset_server,
+                build.readiness,
+                pack.asset("BistroInterior_Wine.gltf"),
             )),
             InteriorScene,
             interior_fit(),
+            scenes::SceneRoot,
+            scenes::BistroRoot,
+            scenes::SceneLamps,
         ));
+        spawn_interior_probe(build.commands, build.images);
     }
 
     // The upstream "fake GI" file is not bounce light: its seven spot lights
@@ -982,21 +1350,22 @@ fn setup(
     // conversion they read as a strong light from below and blow out nearby
     // props. They are opt-in for comparison with the upstream demo.
     if cli.fake_gi() {
-        commands.spawn((
+        build.commands.spawn((
             WorldAssetRoot(load_scene(
-                &asset_server,
-                &mut readiness,
-                "bistro/BistroExteriorFakeGI.gltf",
+                build.asset_server,
+                build.readiness,
+                pack.asset("BistroExteriorFakeGI.gltf"),
             )),
             FakeGiRoot,
+            scenes::SceneRoot,
+            scenes::BistroRoot,
         ));
     }
 
-    // `BISTRO_CAMERA=n` selects one of the captured static cameras.
-    let presets = camera_presets();
-    let mut start_transform = presets[cli.camera().unwrap_or(0).min(presets.len() - 1)];
-    // `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` place the camera
-    // exactly, for scripted captures of one spot.
+    // The Bistro's camera pose: a captured preset, the CLI's choice, or an
+    // explicit `BISTRO_CAMERA_POS`/`BISTRO_CAMERA_LOOK_AT`.
+    let presets = bistro_camera_presets();
+    let mut camera = presets[cli.camera().unwrap_or(0).min(presets.len() - 1)];
     let vec3 = |name: &str| -> Option<Vec3> {
         let value = std::env::var(name).ok()?;
         let parts: Vec<f32> = value
@@ -1008,11 +1377,41 @@ fn setup(
     if let (Some(position), Some(target)) =
         (vec3("BISTRO_CAMERA_POS"), vec3("BISTRO_CAMERA_LOOK_AT"))
     {
-        start_transform = Transform::from_translation(position).looking_at(target, Vec3::Y);
+        camera = Transform::from_translation(position).looking_at(target, Vec3::Y);
     }
+    scenes::SceneDefinition {
+        camera,
+        fov_degrees: 60.0,
+        far: 1000.0,
+        sun_azimuth_deg: cli.sun_azimuth(),
+        sun_elevation_deg: cli.sun_elevation(),
+        exposure_ev100: cli.exposure(),
+    }
+}
 
+/// The demo's one shared render pipeline: the camera (with its render
+/// features, AO, upscaler, lighting, TAA, transmission), the atmosphere, the
+/// IBL and the sun with its cascades. Every scene gets this; a
+/// [`scenes::SceneDefinition`] supplies only the camera pose, the sun
+/// direction and the exposure.
+pub(crate) fn spawn_demo_pipeline(
+    commands: &mut Commands,
+    asset_server: &AssetServer,
+    scattering_mediums: &mut Assets<ScatteringMedium>,
+    mut readiness: &mut RenderReadiness,
+    cli: &Cli,
+    adapter: Option<&bevy::render::renderer::RenderAdapterInfo>,
+    detail: &SceneDetail,
+    definition: &scenes::SceneDefinition,
+) {
+    let use_atmosphere = std::env::var_os("BISTRO_NO_ATMOSPHERE").is_none();
     let no_ibl = std::env::var_os("BISTRO_NO_IBL").is_some();
     let ibl_intensity = cli.ibl();
+
+    if use_atmosphere {
+        let medium = scattering_mediums.add(ScatteringMedium::earth(256, 256));
+        commands.spawn(Atmosphere::earth(medium));
+    }
 
     let camera = commands
         .spawn((
@@ -1020,15 +1419,18 @@ fn setup(
             Hdr,
             Msaa::Off,
             Exposure {
-                ev100: cli.exposure(),
+                ev100: definition.exposure_ev100,
             },
-            start_transform,
-            // The scene, and the cloud dome (sky only, see `clouds`).
-            RenderLayers::from_layers(&[0, clouds::CLOUD_LAYER]),
+            definition.camera,
+            // The scene, the cloud dome (sky only, see `clouds`) and the rain.
+            RenderLayers::from_layers(&[0, clouds::CLOUD_LAYER, RAIN_LAYER]),
+            bevy_render_weather::WeatherCamera,
+            bevy_render_scatter::ScatterViewer,
+            bevy_render_water::WaterViewer,
             Projection::Perspective(PerspectiveProjection {
-                fov: PI / 3.0,
+                fov: definition.fov_degrees.to_radians(),
                 near: 0.1,
-                far: 1000.0,
+                far: definition.far,
                 ..default()
             }),
             FreeCamera {
@@ -1046,7 +1448,7 @@ fn setup(
                 quality: ScreenSpaceTransmissionQuality::Low,
             },
             RenderFeatures {
-                // GTAO is the cleaner default for this scene; press O for CORTAO.
+                // CORTAO unless `BISTRO_AO` names another (`Cli::ao`); O steps on.
                 ao: cli.ao(),
                 upscaler: cli.upscaler(),
                 upscaler_quality: cli.quality(),
@@ -1063,7 +1465,7 @@ fn setup(
                 // CACAO traces every pixel here, as CORTAO does: at half
                 // resolution its rebuild leaves blotches in dark nooks that
                 // the temporal filter cannot average away.
-                // `BISTRO_CACAO_HALF=1`, or the panel's "AO resolution" row,
+                // `BISTRO_CACAO_HALF=1`, or the menu's "AO resolution" row,
                 // turns half resolution on.
                 cacao_half_resolution: env_parse::<u32>("BISTRO_CACAO_HALF")
                     .is_some_and(|on| on != 0),
@@ -1090,7 +1492,7 @@ fn setup(
                 // leaves 2x2 blotches that a temporal filter cannot average
                 // away, and under an upscaler it traces a third of the output
                 // resolution: the occlusion reads as noise. `BISTRO_CORTAO_HALF=1`,
-                // or the panel's "AO resolution" row, turns it on.
+                // or the menu's "AO resolution" row, turns it on.
                 half_resolution: env_parse::<u32>("BISTRO_CORTAO_HALF").is_some_and(|on| on != 0),
                 // `BISTRO_CORTAO_VIEW=ao` or `bent` shows CORTAO's buffer
                 // instead of the picture.
@@ -1103,6 +1505,17 @@ fn setup(
             },
         ))
         .id();
+
+    // Offscreen, the view's picture goes to the image, and the menus with it.
+    if let Some(image) = offscreen::target() {
+        commands.entity(camera).insert((
+            bevy::camera::RenderTarget::from(image),
+            bevy::ui::IsDefaultUiCamera,
+            // The lamps' shadow detail follows this view: there is no window
+            // for Bevy to find the view by.
+            bevy::camera::ShadowLodOrigin,
+        ));
+    }
 
     match std::env::var("BISTRO_SHADOW_FILTER").as_deref() {
         Ok("hw2x2") | Ok("hardware") => {
@@ -1129,7 +1542,7 @@ fn setup(
     }
 
     let occlusion_culling = env_parse::<u32>("BISTRO_OCCLUSION_CULLING").unwrap_or(0) != 0;
-    if direct_drawing(adapter.as_deref()) && !occlusion_culling {
+    if direct_drawing(adapter) && !occlusion_culling {
         info!("Drawing meshes directly (BISTRO_DIRECT_DRAWING=0|1 overrides)");
         commands
             .entity(camera)
@@ -1207,7 +1620,7 @@ fn setup(
                     contact_shadows_enabled: detail.sun_contact_shadows(),
                     ..default()
                 },
-                sun_transform(lighting.azimuth_deg, lighting.elevation_deg),
+                sun_transform(definition.sun_azimuth_deg, definition.sun_elevation_deg),
                 SunDisk::EARTH,
                 detail.cascades(),
             ))
@@ -1227,7 +1640,10 @@ fn setup(
                 shadow_maps_enabled: false,
                 ..default()
             },
-            sun_transform(lighting.azimuth_deg + 180.0, -lighting.elevation_deg),
+            sun_transform(
+                definition.sun_azimuth_deg + 180.0,
+                -definition.sun_elevation_deg,
+            ),
             SunDisk {
                 angular_size: 0.007,
                 intensity: 0.35,
@@ -1300,7 +1716,7 @@ struct FrameGraph {
 }
 
 /// "API Vulkan   GPU AMD Radeon RX 6850M XT": the graphics API and the GPU the
-/// demo renders on, for the stats panel.
+/// demo renders on, for the performance overlay.
 fn renderer_line(adapter: Option<&bevy::render::renderer::RenderAdapterInfo>) -> String {
     let Some(info) = adapter else {
         return "No renderer".to_string();
@@ -1419,7 +1835,17 @@ fn spawn_stats(
     });
 }
 
+/// The shown scene's static cameras (`scenes::SceneId::cameras`).
 pub(crate) fn camera_presets() -> Vec<Transform> {
+    scenes::current()
+        .cameras()
+        .into_iter()
+        .map(|camera| camera.transform)
+        .collect()
+}
+
+/// The Bistro's static cameras, which its tour and benchmark are measured on.
+pub(crate) fn bistro_camera_presets() -> Vec<Transform> {
     // Captured placements 2-6. Keep their yaw; the height and tilt match the
     // old "Street" reference preset.
     let mut presets = vec![
@@ -1469,7 +1895,7 @@ pub(crate) enum CameraMode {
     Fly,
 }
 
-/// The sky's clock. Off, the sun stays where the panel's sliders put it and
+/// The sky's clock. Off, the sun stays where the menu's sliders put it and
 /// the exposure is the slider's. On, the sun follows `time_hours` along its
 /// daily arc, and the exposure and the lamps follow the sun's height.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -1493,7 +1919,7 @@ pub(crate) struct DayNight {
     pub request: Option<SkyRequest>,
 }
 
-/// Asked of the sky by the panel or a key.
+/// Asked of the sky by the Scene menu or a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SkyRequest {
     /// Start the running clock, or go back to the sliders.
@@ -1508,9 +1934,6 @@ const PEAK_ELEVATION: f32 = 75.0;
 pub(crate) const NIGHT_EV: f32 = 6.0;
 /// How long a day/night swap takes.
 const SWAP_SECONDS: f32 = 4.0;
-/// The sun's light, as on a static sky. The atmosphere reddens and dims it
-/// near the horizon by itself.
-pub(crate) const SUN_COLOR: Color = Color::srgb(1.0, 0.87, 0.78);
 /// The share of the daylight on the street that is not straight from the
 /// sun: what is left of it when a cloud takes the sun away altogether.
 pub(crate) const SKY_SHARE: f32 = 0.35;
@@ -1861,7 +2284,7 @@ pub(crate) fn controls(
         } else if keys.just_pressed(KeyCode::Digit3) {
             preset = Some(2);
         }
-        if let Some(index) = preset {
+        if let Some(index) = preset.filter(|index| *index < presets.len()) {
             *cameras = presets[index];
             // A jump: the upscaler or TAA must not blend the old view in.
             commands.entity(camera).insert(CameraCut);
@@ -2004,7 +2427,7 @@ fn update_stats(
 
 /// "POS x,y,z  LOOK x,y,z" and "YAW  PITCH  SUN az el": the look-at point is
 /// 5 m ahead. Yaw is the presets' (0 looks along -Z, 90 along +X); the sun's
-/// angles are those of the panel's sliders.
+/// angles are those of the menu's sliders.
 fn place_line(view: &GlobalTransform, sun: Option<&GlobalTransform>) -> String {
     let position = view.translation();
     let forward = view.forward().as_vec3();
@@ -2236,7 +2659,15 @@ fn drop_interior_shell(
 /// What the nodes of the bistro's building are called in both scene files.
 const INTERIOR_SHELL: &str = "Exterior_Paris_Building_01";
 
-fn queue_scene_lights(scene_ready: On<WorldInstanceReady>, mut commands: Commands) {
+fn queue_scene_lights(
+    scene_ready: On<WorldInstanceReady>,
+    lamps: Query<(), With<scenes::SceneLamps>>,
+    mut commands: Commands,
+) {
+    // Only a scene file that has lamps is searched for them.
+    if !lamps.contains(scene_ready.entity) {
+        return;
+    }
     commands
         .entity(scene_ready.entity)
         .insert(SceneLightsPending { frames: 3 });
@@ -2258,16 +2689,26 @@ fn lamp_light_for_material(name: &str) -> Option<(f32, f32, Color, f32)> {
         Some((10_000.0, 6.0, Color::srgb(1.0, 0.75, 0.48), 1.0))
     } else if name.contains("lightbulb") || name.contains("lantern") {
         Some((8_000.0, 5.0, Color::srgb(1.0, 0.7, 0.42), 1.0))
+    } else if name.contains(CLASSROOM_PENDANT) {
+        // The Classroom's six pendants (the file spells it "ceilling").
+        Some((14_000.0, 9.0, Color::srgb(1.0, 0.86, 0.68), 1.0))
+    } else if name.contains("blackboardlight") {
+        // The strip over the blackboard: one light for its whole length.
+        Some((3_000.0, 4.0, Color::srgb(1.0, 0.95, 0.85), 3.0))
     } else {
         None
     }
 }
+
+/// The material of the Classroom's pendant lamps' shades.
+const CLASSROOM_PENDANT: &str = "ceillinglamp_light";
 
 fn add_pending_scene_lights(
     mut commands: Commands,
     mut roots: Query<(Entity, &mut SceneLightsPending)>,
     children: Query<&Children>,
     lamps: Query<(&GlobalTransform, Option<&Aabb>, Option<&GltfMaterialName>)>,
+    placed_lamps: Query<(Entity, &LampOf)>,
     detail: Option<Res<SceneDetail>>,
     knobs: Option<Res<PerfKnobs>>,
 ) {
@@ -2291,6 +2732,12 @@ fn add_pending_scene_lights(
             continue;
         }
 
+        // Instanced a second time: the lamps of the first are replaced.
+        for (lamp, of) in &placed_lamps {
+            if of.0 == root {
+                commands.entity(lamp).despawn();
+            }
+        }
         let mut placed: Vec<(Vec3, f32)> = Vec::new();
         let mut added = 0;
 
@@ -2323,6 +2770,9 @@ fn add_pending_scene_lights(
                 PracticalLight {
                     base_range: range,
                     base_intensity: intensity,
+                    // Six lamps over thirty desks: at night the room is
+                    // their light and the desks' shadows.
+                    casts_shadows: label.contains(CLASSROOM_PENDANT),
                     order: lamp_order(position),
                 },
                 PointLight {
@@ -2330,10 +2780,12 @@ fn add_pending_scene_lights(
                     intensity,
                     range: range * range_scale,
                     contact_shadows_enabled: detail.lamp_contact_shadows(),
+                    shadow_maps_enabled: detail.lamp_shadows && label.contains(CLASSROOM_PENDANT),
                     ..default()
                 },
                 Transform::from_translation(position),
                 shown,
+                LampOf(root),
             ));
             added += 1;
         }
@@ -2401,6 +2853,10 @@ fn lamp_emissive(name: &str) -> Option<(f32, f32, f32)> {
         Some((2.5, 2.5, 2.5))
     } else if name.contains("shopsign") && name.contains("emissive") {
         Some((4.0, 3.0, 2.0))
+    } else if name.contains(CLASSROOM_PENDANT) {
+        Some((10.0, 8.6, 6.6))
+    } else if name.contains("blackboardlight") {
+        Some((6.0, 5.8, 5.2))
     } else {
         None
     }
@@ -2575,8 +3031,33 @@ fn fix_scene_materials(
     cli: Res<Cli>,
     mut lamp_materials: ResMut<LampMaterials>,
     mut translucent: ResMut<TranslucentMaterials>,
+    bistro: Query<(), With<scenes::BistroRoot>>,
+    suns: Query<(), With<DirectionalLight>>,
+    light_ranges: Query<&scenes::SceneLightRange>,
+    mut point_lights: Query<&mut PointLight>,
     mut commands: Commands,
 ) {
+    if !bistro.contains(scene_ready.entity) {
+        // The file's point lights reach as far as its pack says.
+        if let Ok(range) = light_ranges.get(scene_ready.entity) {
+            for entity in children.iter_descendants(scene_ready.entity) {
+                if let Ok(mut light) = point_lights.get_mut(entity) {
+                    light.range = range.0;
+                }
+            }
+        }
+        fix_other_scene_materials(
+            scene_ready.entity,
+            &children,
+            &materials,
+            &mut assets,
+            &cameras,
+            &suns,
+            &mut lamp_materials,
+            &mut commands,
+        );
+        return;
+    }
     for entity in children.iter_descendants(scene_ready.entity) {
         if let Ok((handle, name)) = materials.get(entity)
             && let Some(mut material) = assets.get_mut(handle)
@@ -2724,6 +3205,54 @@ fn fix_scene_materials(
     }
 }
 
+/// What every scene file but the Bistro's gets once it is instanced. Their
+/// materials are used as their files give them (the Bistro's normal-map flip,
+/// finishes and glass are that asset's own repairs); only what Bevy needs is
+/// set: a cut-out card (leaves, petals, cloth) is seen and lit from both
+/// sides, and the file's own cameras and directional lights do not survive.
+fn fix_other_scene_materials(
+    root: Entity,
+    children: &Query<&Children>,
+    materials: &Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
+    assets: &mut Assets<StandardMaterial>,
+    cameras: &Query<Entity, With<Camera>>,
+    suns: &Query<(), With<DirectionalLight>>,
+    lamp_materials: &mut LampMaterials,
+    commands: &mut Commands,
+) {
+    for entity in children.iter_descendants(root) {
+        if let Ok((handle, name)) = materials.get(entity) {
+            if let Some(material) = assets.get(handle)
+                && matches!(material.alpha_mode, AlphaMode::Mask(_))
+                && (!material.double_sided || material.cull_mode.is_some())
+                && let Some(mut material) = assets.get_mut(handle)
+            {
+                material.double_sided = true;
+                material.cull_mode = None;
+            }
+            // A lamp's shade glows with the lamps (`stage_lamps`): off by
+            // day, on as the sun goes.
+            if let Some(name) = name.map(|name| name.0.to_ascii_lowercase())
+                && let Some((r, g, b)) = lamp_emissive(&name)
+                && lamp_materials.seen.insert(handle.id())
+                && let Some(mut material) = assets.get_mut(handle)
+            {
+                material.emissive = LinearRgba::rgb(r, g, b);
+                lamp_materials.materials.push((
+                    handle.0.clone(),
+                    material.emissive,
+                    lamp_radiance(&name),
+                ));
+            }
+        }
+        // The view and the sun are the shared pipeline's: the file's own
+        // camera and directional light would be a second of each.
+        if cameras.get(entity).is_ok() || suns.contains(entity) {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
 /// The observers of a scene that is ready do not depend on each other's
 /// order. Bevy runs the observers of one event in the order of a hash of
 /// their entities, and any resource or entity added at start-up can change
@@ -2772,7 +3301,7 @@ mod scene_observer_tests {
             world.add_observer(fix_scene_materials);
             world.add_observer(drop_interior_shell);
         }
-        let root = world.spawn(InteriorScene).id();
+        let root = world.spawn((InteriorScene, scenes::BistroRoot)).id();
         let shell = world.spawn((Name::new(INTERIOR_SHELL), ChildOf(root))).id();
         world.spawn((MeshMaterial3d(glass.clone()), ChildOf(shell)));
         world.spawn((MeshMaterial3d(leaf), ChildOf(shell)));
