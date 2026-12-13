@@ -1,9 +1,9 @@
 # Packs that are not hosted yet
 
-Three sets of large files are not in this repository and are not hosted
-anywhere yet: the Bistro, Jungle Ruins, and Sponza's flood. This folder holds
-the small files of the two packs (manifest, title picture, credits). The
-large files are made by scripts from their publishers' downloads.
+Two packs are not in this repository and are not hosted anywhere yet: the
+Bistro and Jungle Ruins. This folder holds their small files (manifest, title
+picture, credits). The large files are made by scripts from their publishers'
+downloads.
 
 The demo looks for an installed pack in `packs/<id>/`, which Git ignores
 ([docs/packs.md](../../docs/packs.md)). A pack that is not there is not
@@ -13,7 +13,6 @@ listed. The Proving Ground, the Classroom and Sponza need none of this.
 | --- | --- | --- | --- |
 | Bistro | `packs/bistro/` | `bistro/` | `scripts/fetch_bistro.ps1` |
 | Jungle Ruins | `packs/jungle-ruins/` | `jungle-ruins/` | `scripts/jungle-ruins/` |
-| Sponza's flood | `packs/sponza/flood/flood.geocache` | none | `scripts/convert_geometry_cache.py` |
 
 The manifests here are the ones to edit. A copy in `packs/<id>/` is an
 installed copy.
@@ -52,13 +51,6 @@ command. They were run by hand, in this order:
 Put the results and the small files from `scripts/packs/jungle-ruins` into
 `packs/jungle-ruins/`. The result is about 1 GB. No single command runs the
 six steps, and they have not been run again from a clean download.
-
-## Sponza's flood
-
-The source is Intel's flood, a 5.5 GB Alembic cache.
-[docs/geometry-cache.md](../../docs/geometry-cache.md) has the command and
-the settings of the cut the pack plays (592 MB). The Sponza pack lists the
-Flood layer as not installed while the file is missing.
 
 ## One file for a host
 

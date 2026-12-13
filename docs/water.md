@@ -44,13 +44,12 @@ Water that is not a level sheet (a simulated flood played from a
 [geometry cache](geometry-cache.md), a fall) has a material of its own,
 `white_water(tint, foam_from, foam_to)`: Bevy's `StandardMaterial` again,
 clear and glossy with `tint` in it, and white foam where the water is full
-of air. Sponza's Flood layer is drawn with it.
+of air.
 
-Where that is, is the whole of it. Until 12 December foam was where the
-water was fast (the speed is in the alpha of the mesh's vertex colour,
-where the geometry cache puts it). In a burst nearly all of the water is
-fast: 70 to 96% of the flood's vertices, in every frame, were over the
-speed at which it turned white, and all of it white and matt is milk. Now:
+Where that is, is the whole of it. Foam is not simply where the water is
+fast (the speed is in the alpha of the mesh's vertex colour, where a
+geometry cache puts it): in a burst nearly all of the water is fast, and all
+of it white and matt reads as milk. So:
 
 | What | How |
 | --- | --- |
@@ -58,9 +57,6 @@ speed at which it turned white, and all of it white and matt is milk. Now:
 | White water, not a white surface | Fast water is churned through with air even where it is smooth. About four parts in ten of it are foam, in patches the size of a hand with clear water between them (three sizes of noise, falling slowly). |
 | Foam that is bubbles | Its normal is tilted by a two-centimetre grain and its white varies with it, where a pixel is smaller than the grain; it lets a little light through. |
 | Clear water that glitters | Small ripples tilt the clear surface, more the faster it goes, so the sun's highlights break up. |
-
-It costs nothing that shows: Sponza with the flood playing runs at 300
-frames a second on an RTX 4090 at 1600x900, as before.
 
 What it is not: there is no spray in the air, only a surface. Clear water
 in the sun shows the floor behind it and not the water behind it (Bevy's
@@ -113,10 +109,7 @@ rise_from = 0.35           # it comes up from this far under its height
 rise_seconds = 14.0
 ```
 
-Sponza's **High water** layer is this. It is not Intel's flood add-on,
-which is a simulation of water bursting into the court: a 5.5 GB Alembic
-cache of a mesh that changes every frame. That is Sponza's Flood layer,
-played from a geometry cache ([geometry-cache.md](geometry-cache.md)).
+Sponza's **High water** layer is this.
 
 In the demo the water takes the weather's rain, and the mirror is left out
 on a GPU that runs the pack with reduced textures.

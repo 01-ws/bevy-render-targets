@@ -132,14 +132,12 @@ is off is not in the world at all. One too heavy to hold in memory unasked
 says `preload = false`, and is loaded when it is first switched on. A layer
 is off when the scene opens unless its `on` says otherwise.
 
-Sponza has six. Four are Intel's curtains, ivy, cypress and candles add-ons,
+Sponza has five. Four are Intel's curtains, ivy, cypress and candles add-ons,
 each from its own archive (`into` keeps their files apart in the pack). The
 candles say `preload = false`: ten thousand point lights and 19.5 million
 triangles, loaded in a couple of seconds when first switched on. They are
 given a reach (`light_range`), without which they cannot be drawn at all. The
-fifth is the flood, a geometry cache put in by hand
-([`geometry-cache.md`](geometry-cache.md)), which says `preload = false` too.
-The sixth is High water, the engine's own water ([`water.md`](water.md)). The
+fifth is High water, the engine's own water ([`water.md`](water.md)). The
 volumetric explosion is not in, and the animated knight was in and was
 dropped.
 

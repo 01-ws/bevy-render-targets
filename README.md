@@ -103,7 +103,7 @@ denoised scaler.
 | [Weather](docs/weather.md) | `bevy_render_weather`: rain kept out from under roofs, wet surfaces, mist, cloud, lightning, from one state | Implemented. Run on NVIDIA under Vulkan and on Metal; other backends are being checked. |
 | [Water](docs/water.md) | `bevy_render_water`: flow, depth, foam, rain rings and a planar reflection | Implemented. Run on NVIDIA under Vulkan; other backends are being checked. |
 | [Animated files](docs/animation.md) | A pack's glTF animation played by Bevy's own animation player | Implemented. Run on NVIDIA under Vulkan. |
-| [Geometry caches](docs/geometry-cache.md) | `bevy_render_geometry_cache`: a simulated mesh sequence played from a compact file (Intel's Sponza flood, 5.5 GB as published, 592 MB as played) | Implemented. Run on NVIDIA under Vulkan. |
+| [Geometry caches](docs/geometry-cache.md) | `bevy_render_geometry_cache`: a simulated mesh sequence played from a compact file (a 5.5 GB fluid simulation as published is 592 MB as played) | Implemented. Run on NVIDIA under Vulkan. |
 
 ## Selecting features
 
@@ -281,7 +281,7 @@ kept from one run to the next.
 | Proving Ground | Two yards made by script. The Gallery, every kind of surface side by side ([docs/gallery.md](docs/gallery.md)); and the Range, things that move at speeds one can name: charts on carts, a fence, thin posts and wires, a fan, lights in the dark, glass, sparks, a flag ([docs/range.md](docs/range.md)) | With the demo (made by a script in this repository, MIT) |
 | Bistro | A Paris street corner and the dining room behind its windows, by day and by night | As a pack, installed by hand for now |
 | Jungle Ruins | Intel's stepped pyramid in a river forest: terrain, all 8.67 million of its scattered plants with the detail chosen as it runs, and the weather over it | As a pack, installed by hand for now |
-| Sponza | Intel's Sponza with five of its add-ons as layers (curtains, ivy, a cypress, ten thousand candles, and the flood, which is put in by hand until its converted file is hosted) and the engine's own water standing in the court. Intel's explosion is planned, not built | As a pack, downloaded from Intel |
+| Sponza | Intel's Sponza with four of its add-ons as layers (curtains, ivy, a cypress, ten thousand candles) and the engine's own water standing in the court. Intel's explosion is planned, not built | As a pack, downloaded from Intel |
 
 In a scene, a menu bar at the top (General, Scene, Graphics, Display, Debug)
 has one row per setting. Each row lists only what this GPU and graphics

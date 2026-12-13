@@ -270,7 +270,7 @@ frames the exposure is held at what auto exposure was heading for, so two
 pictures are as bright as each other and as the picture a player has. The
 clock and the exposure go as they did afterwards. The script: `screenshot out.png --clip 3.8`, with
 `--frames` and `--step-ms`. A scene with no animation playing refuses it.
-A geometry cache (Sponza's flood) is put at `clip_seconds` of its own time
+A geometry cache is put at `clip_seconds` of its own time
 too; its frames are decoded on another thread, so which of them shows at the
 picture is close and not exact. `--frames 300 --step-ms 1` lets it catch up.
 
@@ -390,7 +390,7 @@ bar and the performance overlay out of the picture and puts them back.
 A coordinate may begin with a minus: `--position -2,2,14` and
 `--position=-2,2,14` are the same.
 
-In a scene that moves (the Proving Ground's Range, Sponza while its flood plays) `settle` never
+In a scene that moves (the Proving Ground's Range) `settle` never
 finds the picture stable: use `settle until_stable=false frames=30`.
 
 Values are sent as JSON: `true`/`false` as booleans, numbers as numbers, the

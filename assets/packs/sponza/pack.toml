@@ -3,7 +3,7 @@
 format = 1
 id = "sponza"
 name = "Sponza"
-version = "0.5.4"
+version = "0.5.5"
 summary = "The 2022 Sponza atrium with its add-ons as layers to switch in and out: curtains, ivy, a cypress, ten thousand candles."
 card = "card.jpg"
 # The archive carries the CC BY 4.0 text, and above it Intel's own line: "For
@@ -18,27 +18,25 @@ tagline = "Intel's atrium, with its add-ons as layers"
 about = """
 The 2022 Sponza atrium from Intel's GPU research samples. Its add-ons are \
 layers to switch in and out from the Scene menu while it runs: curtains, \
-ivy, a cypress, ten thousand candles, a simulated flood, and the engine's \
-own water rising in the court."""
+ivy, a cypress, ten thousand candles, and the engine's own water rising in \
+the court."""
 demonstrates = [
     "Bounced colour from cloth hung between the columns",
     "Ten thousand candles, each a point light",
     "Ivy with every leaf as geometry, and a cypress of alpha cards",
-    "A simulated flood played back as a new mesh every frame",
     "Water that rises, runs, mirrors the arcades and takes the rain",
 ]
 tests = [
     "Thousands of lights on screen at once",
     "Tens of millions of triangles with every layer on",
-    "Geometry that is a different mesh each frame",
     "Layers switched in and out while the scene runs",
     "GPU memory: close to 8 GB with the curtains, ivy, cypress and candles on",
 ]
-features = ["Many point lights", "Geometry cache playback", "Water", "Rain and weather", "Alpha cut-out foliage", "Scene layers"]
+features = ["Many point lights", "Water", "Rain and weather", "Alpha cut-out foliage", "Scene layers"]
 
 # Measured on an RTX 4090, Vulkan, 1600x900, offscreen, with four layers
-# switched on: the curtains, the ivy, the cypress and the candles. The flood
-# and the high water are not in it. Without the candles, which are not loaded
+# switched on: the curtains, the ivy, the cypress and the candles. The high
+# water is not in it. Without the candles, which are not loaded
 # until they are switched on, it is 7,227, the other three on or off.
 [needs]
 gpu_memory_mib = 7973
@@ -109,33 +107,12 @@ preload = false
 # A18 Pro: offered where the pack runs as published.
 full_only = true
 
-# Intel's flood: a simulation of water bursting into the court through the
-# upper arcade. Intel publishes it as one 5.5 GB Alembic cache of a mesh that
-# is a different mesh every frame (145 of them, up to two million
-# triangles). The pack plays a converted cut of it: vertices merged on a
-# 4 cm grid, positions in sixteen bits, each frame compressed, 592 MB
-# (docs/geometry-cache.md). That cut is not hosted anywhere yet, so no
-# [[source]] brings it: it is put into the pack's folder by hand, and where
-# it is missing the layer is listed as not installed.
-[[layer]]
-id = "flood"
-name = "Flood"
-summary = "Intel's flood: water bursts into the court through the upper arcade. A simulation played back, a million triangles a frame."
-preload = false
-
-[[sequence]]
-layer = "flood"
-path = "flood/flood.geocache"
-# The cache is 48 frames a second for three seconds; Intel calls it "slow".
-speed = 0.75
-hold = 3.0
-
 # Not one of Intel's add-ons: the engine's own water standing in the same
 # court.
 [[layer]]
 id = "high-water"
 name = "High water"
-summary = "The court under a foot of moving water: it rises, runs, mirrors the arcades and takes the rain. The engine's own water, not Intel's flood."
+summary = "The court under a foot of moving water: it rises, runs, mirrors the arcades and takes the rain. The engine's own water."
 
 [[water]]
 layer = "high-water"

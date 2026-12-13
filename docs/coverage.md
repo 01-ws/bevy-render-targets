@@ -43,7 +43,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | The Gallery, on a wall and on a floor | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
 | Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | The Gallery's four panes | Pictures on one GPU | |
 | Many blended layers in the right order | Bevy (order-independent transparency) | Nothing | Nothing | Not used |
-| Water | `bevy_render_water` | Sponza's flood and high water | 5 tests; pictures | Clear water in the sun is grey-green |
+| Water | `bevy_render_water` | Sponza's high water | 5 tests; pictures | Clear water in the sun is grey-green |
 | Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely shows in Sponza |
 
 ## Air, sky and weather
@@ -62,7 +62,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | --- | --- | --- | --- | --- |
 | Particles: fire, smoke, sparks, dust, spray, splashes | Nothing here. Bevy has none. `bevy_hanabi` 0.20 is the add-on for this Bevy and is not a dependency | The Range's sparks, which are 96 baked shapes and not particles | Nothing | **The largest gap.** No fire or smoke (Sponza's candles are lights and models), no spray where the flood breaks, no splash where rain lands |
 | Things breaking, a blast | `bevy_render_geometry_cache` could play one | Nothing | Nothing | Not made (S8) |
-| A simulated mesh (a flood) | `bevy_render_geometry_cache` | Sponza's flood | 3 tests; pictures | 56 ms on the main thread when the mesh is replaced |
+| A simulated mesh | `bevy_render_geometry_cache` | None now | 3 tests; pictures | 56 ms on the main thread when the mesh is replaced |
 
 ## What moves and what is many
 
@@ -120,7 +120,7 @@ has them by naming them, and has them right under an upscaler.
 | --- | --- | --- | --- |
 | Classroom (downloaded) | An interior by daylight: sun through windows, sky light, ambient occlusion, day and night | The only interior | Shafts of light in the room's air; bounced light, which an interior is made of |
 | Bistro (pack) | The reference: every technique, ray-traced lighting, glass, a reflection probe, lamps, signs, the benchmark's tour | Solari, the probe, the tour | |
-| Sponza (downloaded) | Layers switched in and out; a flood (water and a geometry cache); weather under a roof | The flood, the layers | Fire on its candles and smoke from them; its lanterns lit; spray where the flood breaks; baked or bounced light in its aisles |
+| Sponza (downloaded) | Layers switched in and out; standing water; weather under a roof | The layers | Fire on its candles and smoke from them; its lanterns lit; baked or bounced light in its aisles |
 | Jungle Ruins (pack) | A forest by one rule of detail; leaves light goes through; rain under a canopy | Scatter | Leaves in the wind; mist with depth between the trunks; the far forest |
 | The Range (ships, in the Proving Ground) | Movement at speeds one can name, for upscalers | Everything that moves | Motion blur; real particles; a character |
 | The Gallery (ships, in the Proving Ground) | Surfaces side by side under area lights: roughness, metals, lacquer, brushed metal, glass, glow, depth in a flat surface, decals, cut-outs, blended panes, light through paper ([gallery.md](gallery.md)) | Area lights, decals, clearcoat, anisotropy, parallax | Glow bars that differ; cobbles whose depth shows |
@@ -146,8 +146,8 @@ sharpening. Snow.
 2. **Particles**, with `bevy_hanabi` as the thing itself and a thin layer
    here for what a scene needs of it (emitters in a manifest; the weather's
    wind and rain; an upscaler's reactive mask, which is what blended
-   particles need and have not got): candle flames and smoke, the flood's
-   spray, rain's splashes, the Range's sparks.
+   particles need and have not got): candle flames and smoke, rain's
+   splashes, the Range's sparks.
 3. **Clouds as a crate**, out of the demo.
 4. **A scene of surfaces**, made by a script as the Range is: a board of
    materials (clearcoat, anisotropy, parallax, glass, glow) with decals on
