@@ -34,7 +34,7 @@ asset, and how each is handled.
 | [`bevy_render_launcher`](crates/bevy_render_launcher/README.md) | The launcher that ships with a game: picks the GPU and graphics API. Reusable for any Bevy game. |
 | [`bevy_render_packs`](crates/bevy_render_packs/README.md) | Scene packs: a scene as a folder with a manifest, found at run time ([docs/packs.md](docs/packs.md)). |
 | [`bevy_render_weather`](crates/bevy_render_weather/README.md) | Weather: rain, wet surfaces, fog, cloud cover, the sun's and sky's light, wind and lightning from one state ([docs/weather.md](docs/weather.md)). |
-| [`bevy_water_features`](crates/bevy_water_features/README.md) | Water: a surface that flows, ripples and foams, shows its bed by its depth, takes rain and mirrors the scene ([docs/water.md](docs/water.md)). |
+| [`bevy_water2`](crates/bevy_water2/README.md) | Water: a surface that flows, ripples and foams, shows its bed by its depth, takes rain and mirrors the scene ([docs/water.md](docs/water.md)). |
 | [`bevy_render_geometry_cache`](crates/bevy_render_geometry_cache/README.md) | Geometry caches: plays a mesh that is a different mesh every frame, such as a simulated flood ([docs/geometry-cache.md](docs/geometry-cache.md)). |
 | [`bevy_render_scatter`](crates/bevy_render_scatter/README.md) | Scatter: a scene's whole placement of a few meshes many times (a forest, grass). One rule decides as the game runs what of it to draw, from each copy's size on screen: its level of detail, how many, which cells. One detail setting, reported with every measurement ([docs/scatter.md](docs/scatter.md)). |
 | [`bistro_demo`](crates/bistro_demo/README.md) | The demo: shows the packs it finds, with live settings menus, camera tooling and benchmark. Ships with the Proving Ground; the other demos are downloaded or put into `packs/` by hand. |
@@ -101,7 +101,7 @@ denoised scaler.
 | [Scene packs](docs/packs.md) | `bevy_render_packs`: a scene as a folder with a manifest; its heavy files downloaded from their publisher, checked by SHA-256 and prepared once; a reduced-texture variant for small GPUs | Validated on Vulkan (NVIDIA, AMD/RADV, Intel), DX12 and Metal. |
 | Layers | Parts of a scene switched in and out while it runs (Sponza's curtains, ivy, cypress, candles, high water) | Validated on the same. |
 | [Weather](docs/weather.md) | `bevy_render_weather`: rain kept out from under roofs, wet surfaces, mist, cloud, lightning, from one state | Implemented. Run on NVIDIA under Vulkan and on Metal; other backends are being checked. |
-| [Water](docs/water.md) | `bevy_water_features`: flow, depth, foam, rain rings and a planar reflection | Implemented. Run on NVIDIA under Vulkan; other backends are being checked. |
+| [Water](docs/water.md) | `bevy_water2`: flow, depth, foam, rain rings and a planar reflection | Implemented. Run on NVIDIA under Vulkan; other backends are being checked. |
 | [Animated files](docs/animation.md) | A pack's glTF animation played by Bevy's own animation player | Implemented. Run on NVIDIA under Vulkan. |
 | [Geometry caches](docs/geometry-cache.md) | `bevy_render_geometry_cache`: a simulated mesh sequence played from a compact file (a 5.5 GB fluid simulation as published is 592 MB as played) | Implemented. Run on NVIDIA under Vulkan. |
 

@@ -1,5 +1,5 @@
 [package]
-name = "bevy_water_features"
+name = "bevy_water2"
 version = "0.1.0"
 edition = "2024"
 description = "Water for Bevy: a surface that flows, ripples and foams, shows what is under it by its depth, takes rain, and mirrors the scene with a planar reflection."

@@ -43,7 +43,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | The Gallery, on a wall and on a floor | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
 | Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | The Gallery's four panes | Pictures on one GPU | |
 | Many blended layers in the right order | Bevy (order-independent transparency) | Nothing | Nothing | Not used |
-| Water | `bevy_water_features` | Sponza's high water | 5 tests; pictures | Clear water in the sun is grey-green |
+| Water | `bevy_water2` | Sponza's high water | 5 tests; pictures | Clear water in the sun is grey-green |
 | Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely shows in Sponza |
 
 ## Air, sky and weather

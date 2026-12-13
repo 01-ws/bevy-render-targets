@@ -77,7 +77,7 @@ A fluid simulation published as one Alembic file of 5.5 GB: 145 samples at
 
 Converting takes two minutes. No demo plays a geometry cache at present.
 
-A cache of water is drawn with `bevy_water_features`'s white water material
+A cache of water is drawn with `bevy_water2`'s white water material
 ([water.md](water.md), "White water").
 
 ## What it does not do yet

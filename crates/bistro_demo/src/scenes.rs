@@ -1001,14 +1001,14 @@ pub struct LayerScatters(Vec<(usize, SceneScatter)>);
 pub fn play_sequences(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    mut materials: ResMut<Assets<bevy_water_features::WhiteWaterMaterial>>,
+    mut materials: ResMut<Assets<bevy_water2::WhiteWaterMaterial>>,
     sequences: Query<
         (Entity, &SceneSequence),
         Without<bevy_render_geometry_cache::GeometryCachePlayer>,
     >,
 ) {
     for (entity, sequence) in &sequences {
-        let material = materials.add(bevy_water_features::white_water(
+        let material = materials.add(bevy_water2::white_water(
             Color::srgb(0.88, 0.96, 0.94),
             0.25,
             0.75,
@@ -1046,7 +1046,7 @@ fn water_sheet(sheet: &bevy_render_packs::WaterSheet) -> impl Bundle {
         height
     };
     (
-        bevy_water_features::Water {
+        bevy_water2::Water {
             size: Vec2::from(sheet.size),
             flow: Vec2::from(sheet.flow),
             color: Color::srgb(sheet.color[0], sheet.color[1], sheet.color[2]),
@@ -1092,7 +1092,7 @@ pub fn rise_water(
 /// It rains on the water as hard as the weather says.
 pub fn rain_on_water(
     weather: Res<bevy_render_weather::Weather>,
-    mut waters: Query<&mut bevy_water_features::Water>,
+    mut waters: Query<&mut bevy_water2::Water>,
 ) {
     let rain = weather.conditions().rain;
     for mut water in &mut waters {
