@@ -117,7 +117,8 @@ AMD FidelityFX SDK: <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>
 
 ## Hex tiling (public algorithm)
 
-`crates/bevy_hex_tiling` draws a texture without its repeat by the method of:
+The cells of `crates/bevy_textures` draw a texture without its repeat by the
+method of:
 
 - Eric Heitz, Fabrice Neyret, "High-Performance By-Example Noise using a
   Histogram-Preserving Blending Operator", Proceedings of the ACM on

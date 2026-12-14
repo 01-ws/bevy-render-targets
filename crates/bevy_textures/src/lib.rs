@@ -1,0 +1,414 @@
+//! How textures are laid over surfaces, for Bevy.
+//!
+//! A `StandardMaterial` lays its textures one way: once a repeat, at one
+//! size, the same all over. Over a beach or a hillside the eye finds the
+//! repeat from any height, and from far off the texture is grain of one
+//! size. Put [`Textured`] on anything that has a `StandardMaterial` and its
+//! textures are laid by the techniques it names:
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use bevy_textures::{Cells, Scales, Textured, TexturesPlugin, Wander};
+//!
+//! fn lay_the_beach(mut commands: Commands, sand: Handle<StandardMaterial>, mesh: Handle<Mesh>) {
+//!     commands.spawn((
+//!         Mesh3d(mesh),
+//!         MeshMaterial3d(sand),
+//!         Textured {
+//!             cells: Some(Cells::default()),
+//!             scales: Some(Scales { near: 10.0, ..default() }),
+//!             wander: Some(Wander::default()),
+//!         },
+//!     ));
+//! }
+//!
+//! App::new().add_plugins((DefaultPlugins, TexturesPlugin)).run();
+//! ```
+//!
+//! - **[`Cells`]** ([`cells`]): the texture without its repeat. The surface
+//!   is laid with hexagonal cells that each shift and turn their own copy.
+//! - **[`Scales`]** ([`scales`]): the texture at sizes that grow with
+//!   distance, so the surface has shapes the eye can see from anywhere.
+//! - **[`Wander`]** ([`wander`]): brightness that drifts over metres.
+//!
+//! Each is on its own and any may be left out. Every map the material has
+//! is laid the same way (colour, normals, roughness and the rest): Bevy's
+//! own code reads them, once for each reading the techniques ask for, which
+//! is 1, 2, 3 or 6. The normal prepass lays the normal map from the same
+//! readings, so a camera that takes its normals from the prepass, as one
+//! with ambient occlusion does, draws the same surface.
+//!
+//! The plugin gives the entity a [`TexturedMaterial`], a copy of its
+//! `StandardMaterial` with the extension, and keeps the copy as the
+//! original changes. Take [`Textured`] off and the original is back.
+//!
+//! What it does not do: deferred shading draws the material as it was;
+//! parallax mapping is taken per reading and is not blended in depth; and a
+//! material that is drawn bindless is not, once it is laid this way.
+
+use bevy::{
+    asset::embedded_asset,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
+    platform::collections::HashMap,
+    prelude::*,
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::{ShaderRef, load_shader_library},
+};
+
+pub mod cells;
+pub mod scales;
+pub mod wander;
+
+pub use cells::Cells;
+pub use scales::Scales;
+pub use wander::Wander;
+
+/// Adds [`Textured`].
+pub struct TexturesPlugin;
+
+impl Plugin for TexturesPlugin {
+    fn build(&self, app: &mut App) {
+        load_shader_library!(app, "laying.wesl");
+        embedded_asset!(app, "textures.wesl");
+        embedded_asset!(app, "textures_prepass.wesl");
+        app.add_plugins(MaterialPlugin::<TexturedMaterial>::default())
+            .init_resource::<Copies>()
+            .add_systems(
+                Update,
+                (lay, follow, restore).chain().in_set(TexturesSystems),
+            );
+    }
+}
+
+/// The systems that swap and keep the materials, in `Update`.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TexturesSystems;
+
+/// A `StandardMaterial` whose textures are laid by this crate.
+pub type TexturedMaterial = ExtendedMaterial<StandardMaterial, Laying>;
+
+/// On an entity with a `StandardMaterial`: how its textures are laid. A
+/// technique that is `None` is not used.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Textured {
+    /// Without its repeat ([`cells`]).
+    pub cells: Option<Cells>,
+    /// At sizes that grow with distance ([`scales`]).
+    pub scales: Option<Scales>,
+    /// With brightness that drifts over metres ([`wander`]).
+    pub wander: Option<Wander>,
+}
+
+impl Default for Textured {
+    /// All three, each as it is by default: for ground with no lines to
+    /// keep.
+    fn default() -> Self {
+        Self {
+            cells: Some(Cells::default()),
+            scales: Some(Scales::default()),
+            wander: Some(Wander::default()),
+        }
+    }
+}
+
+impl Textured {
+    /// The wander alone, for a texture with lines to keep: bricks, planks,
+    /// tiles.
+    pub fn wander_only() -> Self {
+        Self {
+            cells: None,
+            scales: None,
+            wander: Some(Wander::default()),
+        }
+    }
+
+    /// How many times each of the material's textures is read for a pixel.
+    pub fn readings(&self) -> u32 {
+        let uniform = LayingUniform::from(*self);
+        let per_size = if uniform.cells.x > 0.0 { 3 } else { 1 };
+        let sizes = if uniform.scales.x > 0.0 { 2 } else { 1 };
+        per_size * sizes
+    }
+
+    /// What tells one setting from another.
+    fn key(&self) -> [u32; 12] {
+        let uniform = LayingUniform::from(*self);
+        let mut key = [0; 12];
+        for (index, value) in [uniform.cells, uniform.scales, uniform.wander]
+            .iter()
+            .flat_map(|part| part.to_array())
+            .enumerate()
+        {
+            key[index] = value.to_bits();
+        }
+        key
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, ShaderType)]
+struct LayingUniform {
+    /// x: cells to one repeat; 0 is no cells. y: the most a copy is turned,
+    /// radians. z: how sharply copies give way.
+    cells: Vec4,
+    /// x: the distance up to which the texture is its own size; 0 is one
+    /// size. y: how many times larger each next size is. z: how much relief
+    /// a size keeps of the one before.
+    scales: Vec4,
+    /// x: how much the brightness wanders. y: over how many metres.
+    wander: Vec4,
+}
+
+impl From<Textured> for LayingUniform {
+    fn from(textured: Textured) -> Self {
+        Self {
+            cells: Cells::uniform(textured.cells),
+            scales: Scales::uniform(textured.scales),
+            wander: Wander::uniform(textured.wander),
+        }
+    }
+}
+
+/// The part of [`TexturedMaterial`] that lays the textures.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct Laying {
+    #[uniform(100)]
+    uniform: LayingUniform,
+}
+
+impl From<Textured> for Laying {
+    fn from(textured: Textured) -> Self {
+        Self {
+            uniform: textured.into(),
+        }
+    }
+}
+
+impl MaterialExtension for Laying {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://bevy_textures/textures.wesl".into()
+    }
+
+    /// The normal prepass lays the normal map as the main pass lays the
+    /// rest: a camera with one takes its normals from it.
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://bevy_textures/textures_prepass.wesl".into()
+    }
+}
+
+/// The material a [`Textured`] entity had, which it has again when
+/// [`Textured`] is taken off.
+#[derive(Component, Clone, Debug)]
+pub struct TexturedFrom(pub Handle<StandardMaterial>);
+
+/// The copies made: one for each material and setting, shared by every
+/// entity that has both.
+#[derive(Resource, Default)]
+struct Copies(HashMap<(AssetId<StandardMaterial>, [u32; 12]), Handle<TexturedMaterial>>);
+
+/// Gives every [`Textured`] entity its copy of its material, and a new one
+/// when its settings change.
+#[allow(clippy::type_complexity)]
+fn lay(
+    mut commands: Commands,
+    mut copies: ResMut<Copies>,
+    new: Query<(Entity, &Textured, &MeshMaterial3d<StandardMaterial>)>,
+    changed: Query<(Entity, &Textured, &TexturedFrom), Changed<Textured>>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut textured_materials: ResMut<Assets<TexturedMaterial>>,
+) {
+    let wanted = new
+        .iter()
+        .map(|(entity, textured, material)| (entity, *textured, material.0.clone()))
+        .chain(
+            changed
+                .iter()
+                .filter(|(entity, ..)| !new.contains(*entity))
+                .map(|(entity, textured, from)| (entity, *textured, from.0.clone())),
+        );
+    for (entity, textured, from) in wanted {
+        // A material that has not arrived yet is copied when it has.
+        let Some(base) = standard.get(&from) else {
+            continue;
+        };
+        let copy = copies
+            .0
+            .entry((from.id(), textured.key()))
+            .or_insert_with(|| {
+                textured_materials.add(TexturedMaterial {
+                    base: base.clone(),
+                    extension: textured.into(),
+                })
+            })
+            .clone();
+        commands
+            .entity(entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert((MeshMaterial3d(copy), TexturedFrom(from)));
+    }
+}
+
+/// Keeps the copies as their materials change, and lets them go with them.
+fn follow(
+    mut events: MessageReader<AssetEvent<StandardMaterial>>,
+    mut copies: ResMut<Copies>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut textured_materials: ResMut<Assets<TexturedMaterial>>,
+) {
+    for event in events.read() {
+        match event {
+            AssetEvent::Modified { id } => {
+                let Some(base) = standard.get(*id) else {
+                    continue;
+                };
+                for ((from, _), copy) in &copies.0 {
+                    if from == id
+                        && let Some(mut material) = textured_materials.get_mut(copy)
+                    {
+                        material.base = base.clone();
+                    }
+                }
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                copies.0.retain(|(from, _), _| from != id);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Gives an entity its own material back when [`Textured`] is taken off it.
+fn restore(
+    mut commands: Commands,
+    mut taken_off: RemovedComponents<Textured>,
+    had: Query<&TexturedFrom>,
+) {
+    for entity in taken_off.read() {
+        if let Ok(from) = had.get(entity) {
+            commands
+                .entity(entity)
+                .remove::<(MeshMaterial3d<TexturedMaterial>, TexturedFrom)>()
+                .insert(MeshMaterial3d(from.0.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<TexturedMaterial>()
+            .init_resource::<Copies>()
+            .add_systems(Update, (lay, follow, restore).chain());
+        app
+    }
+
+    #[test]
+    fn a_textured_entity_has_a_copy_of_its_material_and_gets_its_own_back() {
+        let mut app = app();
+        let sand = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                perceptual_roughness: 0.9,
+                ..default()
+            });
+        let beach = app
+            .world_mut()
+            .spawn((MeshMaterial3d(sand.clone()), Textured::default()))
+            .id();
+        let dune = app
+            .world_mut()
+            .spawn((MeshMaterial3d(sand.clone()), Textured::default()))
+            .id();
+        let wall = app
+            .world_mut()
+            .spawn((MeshMaterial3d(sand.clone()), Textured::wander_only()))
+            .id();
+        app.update();
+
+        let copy_of = |app: &App, entity| {
+            app.world()
+                .get::<MeshMaterial3d<TexturedMaterial>>(entity)
+                .map(|material| material.0.clone())
+        };
+        let copy = copy_of(&app, beach).expect("a copy");
+        assert!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(beach)
+                .is_none()
+        );
+        // The same material and setting share one copy; another setting
+        // has another.
+        assert_eq!(copy_of(&app, dune), Some(copy.clone()));
+        assert_ne!(copy_of(&app, wall), Some(copy.clone()));
+        let made = app.world().resource::<Assets<TexturedMaterial>>();
+        assert_eq!(made.get(&copy).unwrap().base.perceptual_roughness, 0.9);
+        assert_eq!(made.get(&copy).unwrap().extension.uniform.cells.x, 1.5);
+        let wall_copy = copy_of(&app, wall).unwrap();
+        assert_eq!(made.get(&wall_copy).unwrap().extension.uniform.cells.x, 0.0);
+
+        // The copy follows its material.
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .get_mut(&sand)
+            .unwrap()
+            .perceptual_roughness = 0.4;
+        app.update();
+        app.update();
+        let made = app.world().resource::<Assets<TexturedMaterial>>();
+        assert_eq!(made.get(&copy).unwrap().base.perceptual_roughness, 0.4);
+
+        // A change of setting is another copy.
+        app.world_mut().get_mut::<Textured>(beach).unwrap().scales = None;
+        app.update();
+        assert_ne!(copy_of(&app, beach), Some(copy.clone()));
+        assert_eq!(copy_of(&app, dune), Some(copy));
+
+        // Taken off, the entity has its own material again.
+        app.world_mut().entity_mut(beach).remove::<Textured>();
+        app.update();
+        assert!(copy_of(&app, beach).is_none());
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(beach)
+                .map(|material| material.0.id()),
+            Some(sand.id())
+        );
+    }
+
+    #[test]
+    fn each_technique_adds_its_readings() {
+        let none = Textured {
+            cells: None,
+            scales: None,
+            wander: None,
+        };
+        assert_eq!(none.readings(), 1);
+        assert_eq!(Textured::wander_only().readings(), 1);
+        assert_eq!(
+            Textured {
+                cells: Some(Cells::default()),
+                ..none
+            }
+            .readings(),
+            3
+        );
+        assert_eq!(
+            Textured {
+                scales: Some(Scales::default()),
+                ..none
+            }
+            .readings(),
+            2
+        );
+        assert_eq!(Textured::default().readings(), 6);
+        // Settings that differ are told apart; settings that are the same
+        // are not.
+        assert_ne!(none.key(), Textured::default().key());
+        assert_eq!(Textured::default().key(), Textured::default().key());
+    }
+}

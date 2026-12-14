@@ -43,7 +43,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | The Gallery, on a wall and on a floor | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
 | Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | The Gallery's four panes | Pictures on one GPU | |
 | Many blended layers in the right order | Bevy (order-independent transparency) | Nothing | Nothing | Not used |
-| Textures that do not repeat over ground | `bevy_hex_tiling` | The Harbour's sand, rock and rust; its stone and planks by the wander alone | 6 tests; pictures on one GPU | The prepasses see the repeating normal map |
+| Ground without a repeat, and with shapes from any distance | `bevy_textures` | The Harbour's sand, rock and rust; its stone and planks by the wander alone | 11 tests; pictures and a measured repeat on one GPU | Deferred shading draws the material as it was |
 | Water | `bevy_water2` | The Harbour; Sponza's high water and flood | 36 tests; pictures on one GPU | Waves do not know the land; nothing gets wet |
 | Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely shows in Sponza |
 

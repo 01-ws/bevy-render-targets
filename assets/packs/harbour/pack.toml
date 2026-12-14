@@ -10,7 +10,7 @@
 format = 1
 id = "harbour"
 name = "Harbour"
-version = "0.2.0"
+version = "0.3.0"
 summary = "A beach, a pier and a jetty on a sea with a swell, a launch that leaves a wake, and a basin that fills: water computed while it runs."
 card = "card.jpg"
 license = "MIT AND CC0-1.0"
@@ -173,35 +173,37 @@ node = "Pontoon"
 size = [3.0, 10.0]
 lag = 0.6
 
-# ---- What the scene file cannot say of its materials.
+# ---- What the scene file cannot say of its materials: how their textures
+# are laid (bevy_textures).
 
-# Sand and rock have no lines to keep: their textures are laid in cells that
-# each shift and turn their own copy, so no stretch of beach is like the
-# next, and their brightness wanders over metres.
+# Sand, rock and rust have no lines to keep. They are laid in cells that
+# each shift and turn their own copy, so no stretch is like the next; past a
+# distance they are drawn larger, so that from the pier's end or from the air
+# the beach has shapes and not grain; and their brightness wanders.
 [[material]]
 name = "sand"
-untiled = { cells = 1.4, variation = 0.12, variation_metres = 11.0 }
+textured = { cells = 1.4, scales_from = 9.0, relief = 0.6, wander = 0.12, wander_metres = 11.0 }
 
 [[material]]
 name = "rock"
-untiled = { cells = 1.5, variation = 0.1, variation_metres = 4.0 }
+textured = { cells = 1.5, scales_from = 14.0, wander = 0.1, wander_metres = 4.0 }
 
 [[material]]
 name = "iron"
-untiled = { cells = 2.0, variation = 0.1, variation_metres = 3.0 }
+textured = { cells = 2.0, scales_from = 0.0, wander = 0.1, wander_metres = 3.0 }
 
 # Stone blocks and planks have courses that have to meet: the wander alone.
 [[material]]
 name = "stone"
-untiled = { cells = 0.0, variation = 0.14, variation_metres = 6.0 }
+textured = { cells = 0.0, scales_from = 0.0, wander = 0.14, wander_metres = 6.0 }
 
 [[material]]
 name = "planks"
-untiled = { cells = 0.0, variation = 0.12, variation_metres = 3.0 }
+textured = { cells = 0.0, scales_from = 0.0, wander = 0.12, wander_metres = 3.0 }
 
 [[material]]
 name = "pile"
-untiled = { cells = 0.0, variation = 0.12, variation_metres = 3.0 }
+textured = { cells = 0.0, scales_from = 0.0, wander = 0.12, wander_metres = 3.0 }
 
 # ---- Cameras. The first is where the demo opens.
 

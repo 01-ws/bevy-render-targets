@@ -242,8 +242,8 @@ pub(crate) struct DressPlugin;
 
 impl Plugin for DressPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<bevy_hex_tiling::HexTilingPlugin>() {
-            app.add_plugins(bevy_hex_tiling::HexTilingPlugin);
+        if !app.is_plugin_added::<bevy_textures::TexturesPlugin>() {
+            app.add_plugins(bevy_textures::TexturesPlugin);
         }
         app.init_resource::<MaterialExtras>()
             .add_systems(Update, (apply_material_extras, give_decals_their_depth));
@@ -270,15 +270,24 @@ fn apply_material_extras(
         else {
             continue;
         };
-        // Its textures do not repeat: the entity gets a copy of its material that lays them
-        // in cells (bevy_hex_tiling), which follows what is done to the material below.
-        if let Some(untiled) = extra.untiled {
-            commands.entity(entity).insert(bevy_hex_tiling::Untiled {
-                cells: untiled.cells,
-                turn: untiled.turn_deg.to_radians(),
-                contrast: untiled.contrast,
-                variation: untiled.variation,
-                variation_metres: untiled.variation_metres,
+        // How its textures are laid: the entity gets a copy of its material that lays them
+        // (bevy_textures), which follows what is done to the material below.
+        if let Some(laid) = extra.textured {
+            commands.entity(entity).insert(bevy_textures::Textured {
+                cells: (laid.cells > 0.0).then_some(bevy_textures::Cells {
+                    per_repeat: laid.cells,
+                    turn: laid.turn_deg.to_radians(),
+                    contrast: laid.contrast,
+                }),
+                scales: (laid.scales_from > 0.0).then_some(bevy_textures::Scales {
+                    near: laid.scales_from,
+                    step: laid.scales_step,
+                    relief: laid.relief,
+                }),
+                wander: (laid.wander > 0.0).then_some(bevy_textures::Wander {
+                    amount: laid.wander,
+                    metres: laid.wander_metres,
+                }),
             });
         }
         let Some(mut material) = materials.get_mut(&handle.0) else {

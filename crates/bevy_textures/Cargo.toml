@@ -1,8 +1,8 @@
 [package]
-name = "bevy_hex_tiling"
+name = "bevy_textures"
 version = "0.1.0"
 edition = "2024"
-description = "Textures that do not repeat, for Bevy: any StandardMaterial drawn through hexagonal cells that each shift and turn their own copy of its textures, with a slow wander in brightness over metres."
+description = "How textures are laid over surfaces, for Bevy: any StandardMaterial without its repeat (cells that shift and turn their own copy), at sizes that grow with distance, with a wander in brightness over metres, in the main pass and the prepass alike."
 license = "MIT"
 authors = ["ZERO ONE WORKS <ops@01.ws>"]
 repository = "https://github.com/01-ws/bevy-render-targets"

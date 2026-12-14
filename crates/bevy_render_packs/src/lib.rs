@@ -683,36 +683,48 @@ pub struct MaterialExtra {
     /// How it is laid over what is behind it, where a scene file can only
     /// say "blended".
     pub blend: Option<Blend>,
-    /// Its textures do not repeat: `untiled = {}` for the usual, or with
-    /// the fields of [`Untiled`].
-    pub untiled: Option<Untiled>,
+    /// How its textures are laid over it: `textured = {}` for ground with
+    /// no lines to keep, or with the fields of [`Textured`].
+    pub textured: Option<Textured>,
 }
 
-/// A material whose textures do not repeat ([`MaterialExtra::untiled`]):
-/// the surface is laid with hexagonal cells that each shift and turn their
-/// own copy of the textures, and its brightness wanders over metres.
+/// How a material's textures are laid ([`MaterialExtra::textured`]): in
+/// cells that each shift and turn their own copy, so the texture does not
+/// repeat; at sizes that grow with distance; and with a brightness that
+/// wanders over metres. Each part is left out by a 0.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Untiled {
-    /// Cells to one repeat of the texture. 0: no cells, the brightness
-    /// wanders and that is all, which is what bricks and planks want.
-    #[serde(default = "Untiled::default_cells")]
+pub struct Textured {
+    /// Cells to one repeat of the texture. 0: no cells, which is what
+    /// bricks and planks want.
+    #[serde(default = "Textured::default_cells")]
     pub cells: f32,
     /// The most a cell's copy is turned, either way, in degrees.
-    #[serde(default = "Untiled::default_turn")]
+    #[serde(default = "Textured::default_turn")]
     pub turn_deg: f32,
     /// How sharply one cell's copy gives way to the next, 1 and over.
-    #[serde(default = "Untiled::default_contrast")]
+    #[serde(default = "Textured::default_contrast")]
     pub contrast: f32,
+    /// The distance, in metres, up to which the texture is the size it was
+    /// made; past it, it is drawn larger. 0: one size at every distance.
+    #[serde(default = "Textured::default_scales_from")]
+    pub scales_from: f32,
+    /// How many times larger each next size is, over 1.
+    #[serde(default = "Textured::default_scales_step")]
+    pub scales_step: f32,
+    /// How much of the normal map's relief a size keeps of the one before,
+    /// 0 to 1.
+    #[serde(default = "Textured::default_relief")]
+    pub relief: f32,
     /// How much the brightness wanders, as a share either way, 0 to 1.
-    #[serde(default = "Untiled::default_variation")]
-    pub variation: f32,
+    #[serde(default = "Textured::default_wander")]
+    pub wander: f32,
     /// How many metres across the wander's larger patches are.
-    #[serde(default = "Untiled::default_variation_metres")]
-    pub variation_metres: f32,
+    #[serde(default = "Textured::default_wander_metres")]
+    pub wander_metres: f32,
 }
 
-impl Untiled {
+impl Textured {
     fn default_cells() -> f32 {
         1.5
     }
@@ -725,11 +737,23 @@ impl Untiled {
         4.0
     }
 
-    fn default_variation() -> f32 {
+    fn default_scales_from() -> f32 {
+        8.0
+    }
+
+    fn default_scales_step() -> f32 {
+        4.0
+    }
+
+    fn default_relief() -> f32 {
+        0.75
+    }
+
+    fn default_wander() -> f32 {
         0.1
     }
 
-    fn default_variation_metres() -> f32 {
+    fn default_wander_metres() -> f32 {
         9.0
     }
 }
@@ -1466,27 +1490,34 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         {
             return Err(at("diffuse_transmission: from 0 to 1"));
         }
-        if let Some(untiled) = material.untiled {
+        if let Some(laid) = material.textured {
             let numbers = [
-                untiled.cells,
-                untiled.turn_deg,
-                untiled.contrast,
-                untiled.variation,
-                untiled.variation_metres,
+                laid.cells,
+                laid.turn_deg,
+                laid.contrast,
+                laid.scales_from,
+                laid.scales_step,
+                laid.relief,
+                laid.wander,
+                laid.wander_metres,
             ];
             if !numbers.iter().all(|number| number.is_finite()) {
-                return Err(at("untiled: a number that is not one"));
+                return Err(at("textured: a number that is not one"));
             }
-            if untiled.cells < 0.0 || untiled.contrast < 1.0 || untiled.variation_metres <= 0.0 {
-                return Err(at(
-                    "untiled: cells from 0, contrast from 1, variation_metres above 0",
-                ));
+            if laid.cells < 0.0 || laid.contrast < 1.0 {
+                return Err(at("textured: cells from 0, contrast from 1"));
             }
-            if !(0.0..=180.0).contains(&untiled.turn_deg) {
-                return Err(at("untiled: turn_deg from 0 to 180"));
+            if !(0.0..=180.0).contains(&laid.turn_deg) {
+                return Err(at("textured: turn_deg from 0 to 180"));
             }
-            if !(0.0..=1.0).contains(&untiled.variation) {
-                return Err(at("untiled: variation from 0 to 1"));
+            if laid.scales_from < 0.0 || laid.scales_step <= 1.0 {
+                return Err(at("textured: scales_from from 0, scales_step over 1"));
+            }
+            if !(0.0..=1.0).contains(&laid.relief) || !(0.0..=1.0).contains(&laid.wander) {
+                return Err(at("textured: relief and wander from 0 to 1"));
+            }
+            if laid.wander_metres <= 0.0 {
+                return Err(at("textured: wander_metres above 0"));
             }
         }
     }
@@ -2002,10 +2033,10 @@ name = \"Pane\"
 blend = \"multiply\"
 [[material]]
 name = \"Sand\"
-untiled = {}
+textured = {}
 [[material]]
 name = \"Bricks\"
-untiled = { cells = 0.0, variation = 0.15 }",
+textured = { cells = 0.0, scales_from = 0.0, wander = 0.15 }",
         ))
         .unwrap();
         let sand = read
@@ -2013,19 +2044,24 @@ untiled = { cells = 0.0, variation = 0.15 }",
             .iter()
             .find(|material| material.name == "Sand")
             .unwrap();
-        let untiled = sand.untiled.unwrap();
+        let laid = sand.textured.unwrap();
         assert_eq!(
-            (untiled.cells, untiled.turn_deg, untiled.contrast),
+            (laid.cells, laid.turn_deg, laid.contrast),
             (1.5, 180.0, 4.0)
+        );
+        assert_eq!(
+            (laid.scales_from, laid.scales_step, laid.relief),
+            (8.0, 4.0, 0.75)
         );
         let bricks = read
             .materials
             .iter()
             .find(|material| material.name == "Bricks")
             .unwrap();
-        assert_eq!(bricks.untiled.unwrap().cells, 0.0);
-        assert_eq!(bricks.untiled.unwrap().variation, 0.15);
-        assert!(read.materials[0].untiled.is_none());
+        assert_eq!(bricks.textured.unwrap().cells, 0.0);
+        assert_eq!(bricks.textured.unwrap().scales_from, 0.0);
+        assert_eq!(bricks.textured.unwrap().wander, 0.15);
+        assert!(read.materials[0].textured.is_none());
         assert_eq!(read.lights.len(), 2);
         assert_eq!(read.lights[0].kind, LightKind::Area);
         assert_eq!(read.lights[0].range, 20.0);
@@ -2083,7 +2119,7 @@ diffuse_transmission = 1.5"
             wrong(
                 "[[material]]
 name = \"Sand\"
-untiled = { turn_deg = 270.0 }"
+textured = { turn_deg = 270.0 }"
             )
             .contains("turn_deg")
         );
@@ -2091,9 +2127,9 @@ untiled = { turn_deg = 270.0 }"
             wrong(
                 "[[material]]
 name = \"Sand\"
-untiled = { contrast = 0.5 }"
+textured = { scales_step = 1.0 }"
             )
-            .contains("contrast")
+            .contains("scales_step")
         );
         assert!(
             wrong(
