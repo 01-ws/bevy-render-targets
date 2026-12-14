@@ -12,17 +12,24 @@ $bin = Join-Path $root 'target\debug'
 $launcher = Join-Path $bin 'launcher.exe'
 $game = Join-Path $bin 'bistro_demo.exe'
 # Half the cores, below normal priority: the desktop stays usable while it builds.
+# Cargo and the compilers take this shell's priority; the game is started at normal.
 $jobs = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2))
-foreach ($build in @(
-        @('build', '-p', 'bistro_demo', '--features', 'dev-api,full', '-j', "$jobs"),
-        @('build', '-p', 'bevy_render_launcher', '-j', "$jobs"))) {
-    $cargo = Start-Process cargo -ArgumentList $build -WorkingDirectory $root -NoNewWindow -PassThru
-    try { $cargo.PriorityClass = 'BelowNormal' } catch { }
-    $cargo.WaitForExit()
-    if ($cargo.ExitCode -ne 0) {
-        Write-Host "The build failed: cargo $($build -join ' ')"
-        exit $cargo.ExitCode
+$shell = Get-Process -Id $PID
+$shell.PriorityClass = 'BelowNormal'
+Push-Location $root
+try {
+    foreach ($build in @(
+            @('build', '-p', 'bistro_demo', '--features', 'dev-api,full', '-j', "$jobs"),
+            @('build', '-p', 'bevy_render_launcher', '-j', "$jobs"))) {
+        & cargo @build
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "The build failed: cargo $($build -join ' ')"
+            exit $LASTEXITCODE
+        }
     }
+} finally {
+    Pop-Location
+    $shell.PriorityClass = 'Normal'
 }
 Write-Host ("Development build of {0:yyyy-MM-dd HH:mm}" -f (Get-Item $game).LastWriteTime)
 # The launcher reads launcher.toml from beside itself.
