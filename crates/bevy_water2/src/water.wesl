@@ -63,6 +63,9 @@ const RUN_UP: f32 = 0.5;
 const DEEP: f32 = 100.0;
 /// fill.rs: under this depth a cell of filling water is dry.
 const DRY: f32 = 0.004;
+/// The most water, in metres, that what is seen through the surface is bent
+/// by.
+const BEND_MOST: f32 = 0.6;
 /// rings.rs: how many rings a sheet keeps and how long one lasts, in
 /// seconds. The clock they are timed by starts again every hour.
 const RINGS: i32 = 32;
@@ -80,6 +83,8 @@ struct Moved {
     slope: vec2<f32>,
     /// How much the surface is drawn together: near 1 a crest would fold.
     squeeze: f32,
+    /// How fast the surface is rising, in metres a second.
+    rate: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterUniform;
@@ -89,6 +94,9 @@ struct Moved {
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var mirror_texture: texture_2d<f32>;
 // The bed's height, or water that fills. Read texel by texel.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var ground_texture: texture_2d<f32>;
+// What foam is drawn with (foam.rs): its lace in red, its body in green,
+// its patches in blue. Read with the ripples' sampler.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var foam_texture: texture_2d<f32>;
 
 /// The ground texture between the middles of the four cells about `grid`
 /// (in cells, from the grid's corner), as bed.rs reads its bed.
@@ -135,6 +143,7 @@ fn swell(rest: vec2<f32>, time: f32, count: i32, depth: f32) -> Moved {
     moved.by = vec3<f32>(0.0);
     moved.slope = vec2<f32>(0.0);
     moved.squeeze = 0.0;
+    moved.rate = 0.0;
     for (var index = 0; index < count; index = index + 1) {
         let wave = water.waves[index];
         let turning = water.turning[index];
@@ -146,6 +155,7 @@ fn swell(rest: vec2<f32>, time: f32, count: i32, depth: f32) -> Moved {
         moved.by += vec3<f32>(wave.x * reach * along, height * up, wave.y * reach * along);
         moved.slope += wave.xy * (wave.z * height * along);
         moved.squeeze += turning.x * wave.z * height * up;
+        moved.rate -= height * turning.y * along;
     }
     return moved;
 }
@@ -266,6 +276,76 @@ fn rings_at(at: vec2<f32>, time: f32) -> vec3<f32> {
     return vec3<f32>(slope, churned);
 }
 
+/// Foam at a place.
+struct Foam {
+    /// How much of the pixel it whitens.
+    cover: f32,
+    /// How thick it is there: 1 is closed foam, near 0 a film of lace.
+    thick: f32,
+    /// How bright it is, a lump to a bubble.
+    shade: f32,
+    /// How its lumps tilt the surface.
+    bump: vec2<f32>,
+}
+
+/// What foam looks like at `at` (metres, in the water that carries it).
+/// `made` is how much has just been made there and `left` how much is left
+/// of older foam, each 0 to 1. New foam is a closed white mass; as it ages
+/// its bubbles burst and it is lace, the films between them, and then
+/// nothing. `push` is the ripples' slope: it moves the pattern about a
+/// little.
+fn foam_at(at: vec2<f32>, made: f32, left: f32, push: vec2<f32>, time: f32) -> Foam {
+    // The pattern is read twice, at two sizes, the second turned against
+    // the first so that no line of the one lies along a line of the other.
+    // Each drifts its own way, so the foam changes as it goes and is not a
+    // print carried along.
+    // A tile of the pattern is 1.8 m at the first size and 0.8 m at the
+    // second: bubbles from a hand's width down to a fingertip.
+    let first_at = at * 0.55 + push * 0.03 + vec2<f32>(time * 0.005, time * 0.002);
+    let turned = vec2<f32>(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8);
+    let second_at = turned * 1.27 - push * 0.02 + vec2<f32>(-time * 0.004, time * 0.007);
+    let one = textureSample(foam_texture, ripple_sampler, first_at);
+    let two = textureSample(foam_texture, ripple_sampler, second_at);
+    // Foam lies in rags: there is more of it here and less there.
+    let blotch = textureSample(foam_texture, ripple_sampler, at * 0.047 + vec2<f32>(0.0, time * 0.002)).b;
+    let ragged = 0.45 + 1.1 * blotch;
+    let much = clamp(max(made, left) * ragged, 0.0, 1.0);
+    let fresh = clamp(made * ragged, 0.0, 1.0);
+
+    // Lace: the films of the larger bubbles and of the smaller ones. Each
+    // channel is spread evenly over its range (foam.rs), so the share of
+    // the surface over a threshold is known: for the larger of two it is
+    // 1 less the threshold squared, nearly.
+    let lace = max(one.r, two.r * 0.92);
+    let share = clamp(much * 1.15, 0.0, 0.97);
+    let over = sqrt(0.92 * (1.0 - share));
+    // The last of it is faint as well as sparse.
+    var films = smoothstep(over - 0.05, over + 0.05, lace) * (0.35 + 0.65 * smoothstep(0.05, 0.45, much))
+        * smoothstep(0.0, 0.06, much);
+    // The body: fresh foam closes the holes, the tops of its lumps first.
+    let body = one.g * 0.55 + two.g * 0.45;
+    let top = 1.3 - 1.6 * fresh;
+    var closed = smoothstep(top - 0.07, top + 0.07, body);
+
+    // Far off a pixel holds many bubbles, and the texture has blurred to
+    // its mean: the foam is then as much of the pixel as there is of it.
+    // (The sampler reads up to sixteen texels along the long way of a
+    // pixel seen at a low angle, so it is the short way that counts.)
+    let across = length(dpdx(first_at));
+    let down = length(dpdy(first_at));
+    let texels = max(min(across, down), max(across, down) / 16.0) * 512.0;
+    let far = smoothstep(5.0, 30.0, texels);
+    films = mix(films, share * 0.8, far);
+    closed = mix(closed, smoothstep(0.25, 0.95, fresh), far);
+
+    var foam: Foam;
+    foam.cover = max(films * 0.92, closed);
+    foam.thick = clamp(closed * (0.6 + 0.4 * body) + films * (1.0 - closed) * 0.3, 0.0, 1.0);
+    foam.shade = 0.86 + 0.14 * body;
+    foam.bump = (vec2<f32>(one.g, two.g) - 0.5) * 0.5 * closed * (1.0 - far);
+    return foam;
+}
+
 /// The ripples' slope at `at` (in tiles of the ripple texture).
 fn ripple_slope(at: vec2<f32>) -> vec2<f32> {
     return textureSample(ripple_texture, ripple_sampler, at).xy * 2.0 - 1.0;
@@ -296,6 +376,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     sea.by = vec3<f32>(0.0);
     sea.slope = vec2<f32>(0.0);
     sea.squeeze = 0.0;
+    sea.rate = 0.0;
+    // Whitecaps come in groups, as the wind does: the sea breaks a little
+    // sooner here and a little later there.
+    // And a crest does not break along a ruled line: its edge is torn.
+    let gust = (textureSample(foam_texture, ripple_sampler, position.xz * 0.011 + vec2<f32>(time * 0.0015, 0.0)).b - 0.5) * 0.14
+        + (textureSample(foam_texture, ripple_sampler, position.xz * 0.13 + vec2<f32>(0.0, time * 0.004)).g - 0.5) * 0.11;
     // Which way and how fast the water runs here, and how much of it
     // stands over the ground (DEEP where that is not known).
     var run = water.flow.xy;
@@ -325,11 +411,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             column = bed_depth + sea.by.y;
         }
         // Foam does not go when the crest that made it has passed: where
-        // the surface was drawn together a moment ago there is still some.
+        // the surface was drawn together in the last two seconds there is
+        // still some, less the longer ago.
         if water.sheet.w > 0.0 {
-            for (var back = 1; back <= 3; back = back + 1) {
-                let then = swell(rest, time - 0.55 * f32(back), CARRIED, bed_depth).squeeze;
-                trail = max(trail, smoothstep(0.3, 0.44, then) * (1.0 - 0.3 * f32(back)));
+            for (var back = 1; back <= 5; back = back + 1) {
+                let then = swell(rest, time - 0.38 * f32(back), CARRIED, bed_depth).squeeze + gust;
+                trail = max(trail, smoothstep(0.26, 0.4, then) * exp(-0.42 * f32(back)));
             }
         }
     }
@@ -377,12 +464,28 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let surface = position_world_to_view(position).z;
     through = max(surface - bed, 0.0) * distance / max(-surface, 1e-3);
     deep = through * abs(towards_eye.y);
-    pbr_input.material.thickness = through;
+    // Bevy bends what is seen through the water by this thickness, and
+    // reads the bent place out of the picture of the frame. Through metres
+    // of water under a tilted wave the bent place is off the picture, and
+    // its last row of pixels is drawn out into streaks. So the bend is that
+    // of 60 cm of water at most, and goes to nearly none towards the
+    // picture's edges. The water still absorbs as all of it: what it
+    // absorbs over is made shorter by the same share.
+    let in_view = (in.position.xy - view.viewport.xy) / view.viewport.zw;
+    let from_edge = min(min(in_view.x, 1.0 - in_view.x), min(in_view.y, 1.0 - in_view.y));
+    let bent = min(through, BEND_MOST) * max(smoothstep(0.0, 0.12, from_edge), 0.04);
+    let share = bent / max(through, 1e-4);
+    pbr_input.material.thickness = bent;
+    pbr_input.material.attenuation_distance = max(pbr_input.material.attenuation_distance * share, 1e-5);
 }
 
     // Foam. Where the water meets something: within 10 cm of it, or less
     // where the water itself is a film thinner than that.
-    let edge = 1.0 - smoothstep(0.0, min(0.1, 0.4 * column), deep);
+    var edge = 1.0 - smoothstep(0.0, min(0.1, 0.4 * column), deep);
+    // On a beach the wash is the foam; this would whiten all the shallows.
+    if column < DEEP && !fills {
+        edge *= smoothstep(0.05, 0.4, column);
+    }
     // in streaks on a current, drawn out along it:
     let downstream = run / max(speed, 1e-3);
     let carried_at = position.xz - run * time;
@@ -395,39 +498,42 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let carried = textureSample(ripple_texture, ripple_sampler, along).z;
         streaks = smoothstep(0.7, 0.85, carried) * clamp(speed / 0.6, 0.0, 1.0) * 0.45;
     }
-    // on a crest that is about to break, where the swell draws the
-    // surface together, and behind it for a while:
-    // Only the sharpest crests break: a sea is not white all over.
-    let crest = max(smoothstep(0.34, 0.5, sea.squeeze), trail * 0.8);
-    // where a wave is as high as the water under it is deep, and where
-    // the water runs out over a shore:
+    // on a crest that is about to break, where the swell draws the surface
+    // together. Only the sharpest crests break: a sea is not white all over.
+    let breaking = smoothstep(0.33, 0.52, sea.squeeze + gust);
+    // where a wave is as high as the water under it is deep:
     var surf = 0.0;
-    var wash = 0.0;
+    // and where the water runs out over a shore. As a wave comes in, its
+    // edge is a line of new foam; as it goes out, it leaves lace behind
+    // that thins until the next one.
+    var wash_new = 0.0;
+    var wash_left = 0.0;
     if column < DEEP && !fills {
         surf = smoothstep(0.25, 0.7, sea.by.y / max(bed_depth, 0.1)) * (1.0 - smoothstep(1.0, 2.5, bed_depth));
-        // Never a solid band: lace all the way, thickest at the edge.
-        wash = pow(1.0 - smoothstep(0.0, 0.24, column), 1.5) * 0.9;
+        let coming = smoothstep(-0.12, 0.22, sea.rate);
+        wash_new = (1.0 - smoothstep(0.0, 0.06, column)) * (0.6 + 0.4 * coming);
+        wash_left = pow(1.0 - smoothstep(0.0, 0.42, column), 2.0) * (0.32 + 0.26 * coming);
     }
-    // and where water that fills runs fast or falls. A film of it over a
-    // floor is too thin to foam.
+    // Where water that fills runs fast or falls. A film of it over a floor
+    // is too thin to foam.
     var rush = 0.0;
     if fills {
         rush = (smoothstep(1.2, 2.8, speed) * 0.8 + smoothstep(0.5, 1.2, length(sea.slope)) * 0.8)
             * smoothstep(0.03, 0.15, column);
     }
-    // Foam is lace, not a film: where there is a little of it, it is the
-    // tops of a pattern, white, with clear water between.
-    // The pattern is in the ripple texture's alpha: bubbles, a few to a
-    // metre, and finer ones over them. The ripples push it about a little,
-    // so it is not a print.
-    let warp = ripple_slope(rest * 0.061 + vec2<f32>(0.0, time * 0.003)) * 0.07;
-    let lace_at = (rest - run * time * 0.6) * 0.23 + slope * 0.02 + warp;
-    let lace_one = textureSample(ripple_texture, ripple_sampler, lace_at + vec2<f32>(time * 0.004, 0.0)).a;
-    let lace_two = textureSample(ripple_texture, ripple_sampler, lace_at * 2.63 - vec2<f32>(0.0, time * 0.007)).a;
-    let lace = max(lace_one, lace_two * 0.8);
-    let amount = clamp(edge * 0.9 + streaks + crest + surf + wash + rush + stirred.z, 0.0, 1.0)
-        * clamp(water.look.x * 2.0, 0.0, 1.0);
-    let foam = smoothstep(1.0 - amount, 1.2 - amount, lace) * smoothstep(0.0, 0.12, amount);
+    // What has just been made, and what is left of what was made before
+    // (behind a crest, behind a boat, on a current, up a beach).
+    let setting = clamp(water.look.x * 2.0, 0.0, 1.0);
+    let made = clamp(edge * 0.8 + breaking + surf + wash_new + rush + max(stirred.z - 0.45, 0.0) * 1.5, 0.0, 1.0) * setting;
+    let left = clamp(streaks + trail * 0.8 + wash_left + stirred.z * 0.7, 0.0, 1.0) * setting;
+    // The water carries its foam. Water that fills runs a different way in
+    // every cell, which would tear the pattern: there it stays where it is.
+    var carried_by = run * time * 0.6;
+    if fills {
+        carried_by = vec2<f32>(0.0);
+    }
+    let froth = foam_at(rest - carried_by, made, left, slope, time);
+    let foam = froth.cover;
 
     // Water is not only a filter. What is in it scatters light back: the
     // more water in the way, the less of the bed shows (the material's own
@@ -489,10 +595,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         body = lit * water.body.rgb * 0.6 * (1.0 - window);
     }
 
-    pbr_input.N = normal;
-    pbr_input.material.base_color = vec4<f32>(mix(vec3<f32>(1.0), vec3<f32>(0.97, 0.98, 0.98), foam), 1.0);
-    pbr_input.material.specular_transmission *= (1.0 - foam) * window;
-    pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.85, foam);
+    // Foam is matt, lumpy and white where it is thick. Lace is a film: the
+    // water's colour is in it, and a little of what is under it shows.
+    let thin = clamp(water.body.rgb * 1.6 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    let froth_colour = mix(thin, vec3<f32>(1.0), froth.thick) * froth.shade;
+    pbr_input.N = normalize(normal + vec3<f32>(froth.bump.x, 0.0, froth.bump.y));
+    pbr_input.material.base_color = vec4<f32>(mix(vec3<f32>(1.0), froth_colour, foam), 1.0);
+    pbr_input.material.specular_transmission *= (1.0 - foam * (0.7 + 0.3 * froth.thick)) * window;
+    pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.92, foam);
 
     // The mirror picture, drawn left for right (mirror.rs). Ripples push it
     // about, less with distance, as they do a real reflection.
@@ -516,7 +626,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Water reflects 2% head on and everything at a glance.
     let facing = clamp(dot(normal, towards_eye), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-    out.color = vec4<f32>(out.color.rgb + body + caustics + mirrored.rgb * mirrored.a * fresnel, out.color.a);
+    // Light goes into foam and comes out all over it: it is brighter than
+    // a matt white surface turned from the sun would be.
+    let glow = lit * foam * froth.thick * 0.3;
+    out.color = vec4<f32>(out.color.rgb + body + caustics + glow + mirrored.rgb * mirrored.a * fresnel, out.color.a);
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

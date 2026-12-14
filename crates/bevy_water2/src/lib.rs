@@ -50,7 +50,9 @@
 //!   flood is brown in the sun and not black) where there is more of it in
 //!   the way than [`Water::clarity`]. The depth is the real one, from the
 //!   camera's depth prepass.
-//! - **Foam** where the water meets something, and in streaks on a current.
+//! - **Foam** where the water meets something, in streaks on a current, on
+//!   breaking crests and behind them, and along a shore: closed and white
+//!   where it is new, lace where it is old.
 //! - **Rain**: rings, as many as [`Water::rain`] says.
 //! - **A mirror.** With [`Water::reflect`], what is above the water is drawn
 //!   a second time from under it ([`mirror`]) and the surface shows that
@@ -84,6 +86,7 @@ use bevy::{
 
 pub mod bed;
 pub mod fill;
+mod foam;
 pub mod mirror;
 pub mod rings;
 pub mod swell;
@@ -289,11 +292,14 @@ pub(crate) struct WaterUniform {
 pub struct WaterSurface {
     #[uniform(100)]
     uniform: WaterUniform,
-    /// Ripples: slopes in red and green, height in blue, and in alpha the
-    /// lace foam is drawn with. It tiles.
+    /// Ripples: slopes in red and green, height in blue. It tiles.
     #[texture(101)]
     #[sampler(102)]
     ripples: Handle<Image>,
+    /// What foam is drawn with: its lace, its body and its patches. It
+    /// tiles, and is read with the ripples' sampler.
+    #[texture(105)]
+    foam: Handle<Image>,
     /// The scene above the water, from under it ([`mirror`]). It has no
     /// sampler of its own and is read with the ripples': a fragment shader
     /// has sixteen samplers on Metal and `StandardMaterial` with its sky,
@@ -522,12 +528,73 @@ fn surface(water: &Water) -> StandardMaterial {
     }
 }
 
-/// The ripple texture, shared by all water.
+/// The textures all water shares: the ripples, and what foam is drawn with.
 #[derive(Resource)]
-pub(crate) struct Ripples(Handle<Image>);
+pub(crate) struct Ripples {
+    ripples: Handle<Image>,
+    foam: Handle<Image>,
+}
 
 fn make_ripples(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.insert_resource(Ripples(images.add(ripples::image())));
+    commands.insert_resource(Ripples {
+        ripples: images.add(ripples::image()),
+        foam: images.add(mipped(foam::SIZE, foam::texels())),
+    });
+}
+
+/// A square texture that tiles, from its top level of `side` by `side`
+/// texels, with every mip down to one texel.
+fn mipped(side: usize, mut level: Vec<[u8; 4]>) -> Image {
+    let size = side as u32;
+    let mut side = side;
+    let mut data = Vec::with_capacity(side * side * 4 * 4 / 3 + 4);
+    let mut levels = 0;
+    loop {
+        data.extend(level.iter().flatten());
+        levels += 1;
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        level = (0..half * half)
+            .map(|index| {
+                let (x, y) = (index % half * 2, index / half * 2);
+                let mut sum = [0u32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let texel = level[(y + dy) * side + x + dx];
+                    for channel in 0..4 {
+                        sum[channel] += texel[channel] as u32;
+                    }
+                }
+                sum.map(|channel| ((channel + 2) / 4) as u8)
+            })
+            .collect();
+        side = half;
+    }
+
+    // `Image::new` takes one level of texels; this has them all.
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mipmap_filter: ImageFilterMode::Linear,
+        // Water is mostly seen at a low angle, where a texel is many times
+        // longer on the screen than it is wide.
+        anisotropy_clamp: 16,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
 }
 
 /// How far past its edges an endless sheet is drawn, as a multiple of its
@@ -648,7 +715,8 @@ fn build(
                     base: surface(water),
                     extension: WaterSurface {
                         uniform: uniform(water, false),
-                        ripples: ripples.0.clone(),
+                        ripples: ripples.ripples.clone(),
+                        foam: ripples.foam.clone(),
                         mirror: None,
                         ground: None,
                     },
@@ -732,48 +800,8 @@ mod ripples {
         (height, slope)
     }
 
-    /// How many bubbles the foam's lace has along the tile's side.
-    const BUBBLES: i32 = 12;
-
-    /// Where the bubble of a cell of the lace has its middle, in cells. The
-    /// cells repeat with the tile.
-    fn bubble(cell: IVec2) -> Vec2 {
-        let wrapped = IVec2::new(cell.x.rem_euclid(BUBBLES), cell.y.rem_euclid(BUBBLES));
-        let mut state = (wrapped.x as u32).wrapping_mul(0x9e37_79b9)
-            ^ (wrapped.y as u32).wrapping_mul(0x85eb_ca6b)
-            ^ 0x27d4_eb2f;
-        let mut random = move || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state >> 8) as f32 / (1u32 << 24) as f32
-        };
-        cell.as_vec2() + Vec2::new(random(), random())
-    }
-
-    /// Foam's lace at `at` (0 to 1 across the tile): 1 on the films between
-    /// bubbles, falling to 0 in the middle of each. The films are where a
-    /// point is as near to a second bubble as to the nearest.
-    pub(super) fn lace(at: Vec2) -> f32 {
-        let scaled = at * BUBBLES as f32;
-        let cell = scaled.floor().as_ivec2();
-        let (mut nearest, mut next) = (f32::MAX, f32::MAX);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let distance = bubble(cell + IVec2::new(dx, dz)).distance(scaled);
-                if distance < nearest {
-                    next = nearest;
-                    nearest = distance;
-                } else if distance < next {
-                    next = distance;
-                }
-            }
-        }
-        1.0 - ((next - nearest) / 0.7).clamp(0.0, 1.0)
-    }
-
-    /// Slopes in red and green (0.5 is level), height in blue, the foam's
-    /// lace in alpha, with every mip down to one texel.
+    /// Slopes in red and green (0.5 is level), height in blue, with every
+    /// mip down to one texel.
     pub(super) fn image() -> Image {
         let waves = waves();
         let texels: Vec<(f32, Vec2)> = (0..SIZE * SIZE)
@@ -792,66 +820,18 @@ mod ripples {
                 (low.min(texel.0), high.max(texel.0))
             });
         let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let mut level: Vec<[u8; 4]> = texels
+        let level: Vec<[u8; 4]> = texels
             .iter()
-            .enumerate()
-            .map(|(index, (height, slope))| {
-                let at = Vec2::new((index % SIZE) as f32, (index / SIZE) as f32) / SIZE as f32;
+            .map(|(height, slope)| {
                 [
                     byte(0.5 + 0.5 * slope.x / steepest),
                     byte(0.5 + 0.5 * slope.y / steepest),
                     byte((height - low) / (high - low)),
-                    byte(lace(at)),
+                    255,
                 ]
             })
             .collect();
-
-        let mut data = Vec::with_capacity(SIZE * SIZE * 4 * 4 / 3 + 4);
-        let mut side = SIZE;
-        let mut levels = 0;
-        loop {
-            data.extend(level.iter().flatten());
-            levels += 1;
-            if side == 1 {
-                break;
-            }
-            let half = side / 2;
-            level = (0..half * half)
-                .map(|index| {
-                    let (x, y) = (index % half * 2, index / half * 2);
-                    let mut sum = [0u32; 4];
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let texel = level[(y + dy) * side + x + dx];
-                        for channel in 0..4 {
-                            sum[channel] += texel[channel] as u32;
-                        }
-                    }
-                    sum.map(|channel| ((channel + 2) / 4) as u8)
-                })
-                .collect();
-            side = half;
-        }
-
-        // `Image::new` takes one level of texels; this has them all.
-        let mut image = Image::new_uninit(
-            Extent3d {
-                width: SIZE as u32,
-                height: SIZE as u32,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            TextureFormat::Rgba8Unorm,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.data = Some(data);
-        image.texture_descriptor.mip_level_count = levels;
-        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            mipmap_filter: ImageFilterMode::Linear,
-            ..ImageSamplerDescriptor::linear()
-        });
-        image
+        mipped(SIZE, level)
     }
 
     #[cfg(test)]
@@ -885,17 +865,6 @@ mod ripples {
                     (low.min(*value), high.max(*value))
                 });
                 assert!(low < 40 && high > 215, "channel {channel}: {low} to {high}");
-            }
-            // The lace uses its range too, and repeats with the tile.
-            let films = top.iter().skip(3).step_by(4);
-            let (thin, thick) = films.fold((255u8, 0u8), |(low, high), value| {
-                (low.min(*value), high.max(*value))
-            });
-            assert!(thin < 40 && thick > 235, "lace: {thin} to {thick}");
-            for at in [Vec2::new(0.13, 0.71), Vec2::new(0.999, 0.02)] {
-                for step in [Vec2::X, Vec2::Y, Vec2::ONE] {
-                    assert!((lace(at) - lace(at + step)).abs() < 1e-3);
-                }
             }
             // The last mip is the level surface.
             let last = &data[data.len() - 4..];
@@ -1000,6 +969,7 @@ mod tests {
         let mut surface = WaterSurface {
             uniform: uniform(&water, false),
             ripples: Handle::default(),
+            foam: Handle::default(),
             mirror: None,
             ground: None,
         };
