@@ -1,16 +1,13 @@
-//! Applying heavy settings together, and keeping a display change only once
-//! it is confirmed.
+//! Making heavy settings together, without being asked.
 //!
 //! A change that rebuilds GPU resources (an upscaler and its SDK context,
 //! the render size, Solari and its denoiser, frame generation, an AO
 //! technique or its resolution, the street cubemap's size, the window and
-//! the swapchain) is not made when its row or key is pressed: it is staged.
-//! The menu shows the staged value next to the running one, and a panel at
-//! the bottom of the screen lists what is staged, with **Apply** and
-//! **Revert**. The GPU memory gate prices the whole staged set at once
-//! (`GpuMemoryGate::price`); where it does not fit, Apply says why and stays
-//! off. Apply makes every staged change in one frame, what switches
-//! something off or makes it smaller first ([`apply_order`]).
+//! the swapchain) is gathered for a moment before it is made: each press
+//! of its row or key starts the wait again, and once the presses stop for
+//! [`SETTLE_SECONDS`] every gathered change is made in one frame, what
+//! switches something off or makes it smaller first ([`apply_order`]).
+//! Nothing asks to be applied and nothing asks to be kept.
 //!
 //! Browsing the menu, or pressing `U` five times, then costs one rebuild
 //! instead of one per press. One such session (an upscaler, its quality,
@@ -18,21 +15,20 @@
 //! rebuilding at once) hung the GPU (a driver TDR) and took the desktop
 //! with it.
 //!
-//! A display change (window mode, vsync) is kept only once confirmed:
-//! after Apply, "Keep these display settings? Reverting in 15 s" with Keep
-//! and Revert; no answer puts the display back as it was.
+//! The GPU memory gate prices the whole gathered set at once
+//! (`GpuMemoryGate::price`). Where it does not fit, nothing of it is made,
+//! the menu goes back to what runs, and a line at the foot of the screen
+//! says why for a few seconds.
 //!
 //! Capture plans and benchmarks set what they need directly on the camera
 //! and the resources (`capture.rs`, `bench.rs`): none of this is in their
-//! way. `BISTRO_MENU_FUZZ=...,immediate` applies each change at once, as
-//! before staging, to stress the renderer ([`ApplyMode`]).
+//! way. `BISTRO_MENU_FUZZ=...,immediate` makes each change at once, without
+//! the wait, to stress the renderer ([`ApplyMode`]).
 
 use bevy::{
     ecs::system::SystemParam,
-    picking::{Pickable, hover::Hovered},
+    picking::Pickable,
     prelude::*,
-    ui::Pressed,
-    ui_widgets::{Activate, Button as UiButton},
     window::{Monitor, PrimaryMonitor, PrimaryWindow},
 };
 use bevy_cortao::Cortao;
@@ -45,15 +41,15 @@ use crate::{
     DisplayState, MainView,
     display::Presentation,
     is_fullscreen, set_fullscreen,
-    settings::{
-        HINT_COLOR, LABEL_COLOR, OK_COLOR, PANEL_BG, PANEL_BORDER, PASS_BORDER, PASS_IDLE,
-        VALUE_COLOR, WARN_COLOR, style_button,
-    },
+    settings::{PANEL_BG, PANEL_BORDER, WARN_COLOR},
     street_probe::ReflectionResolution,
 };
 
-/// How long a display change waits to be confirmed before it is reverted.
-pub(crate) const CONFIRM_SECONDS: f64 = 15.0;
+/// How long after the last press the gathered changes are made.
+pub(crate) const SETTLE_SECONDS: f64 = 0.4;
+
+/// How long the line that says why a change was not made stays up.
+const NOTICE_SECONDS: f64 = 6.0;
 
 /// A heavy setting: changing it rebuilds GPU resources, so it is staged and
 /// applied with the others.
@@ -117,11 +113,6 @@ impl Field {
             Self::Fullscreen => "Window",
             Self::Vsync => "VSync",
         }
-    }
-
-    /// A display change: kept only once confirmed.
-    pub(crate) fn display(self) -> bool {
-        matches!(self, Self::Fullscreen | Self::Vsync)
     }
 }
 
@@ -333,8 +324,8 @@ pub(crate) fn apply_order(fields: &[Field], from: &Heavy, to: &Heavy) -> Vec<Fie
 pub(crate) struct Staged {
     target: Option<Heavy>,
     fields: Vec<Field>,
-    /// Apply was pressed (by a person or the menu fuzz), or `Enter`.
-    apply_requested: bool,
+    /// A press since the wait last started: it starts again.
+    pressed: bool,
 }
 
 impl Staged {
@@ -370,17 +361,22 @@ impl Staged {
             .filter(|field| target.differs(running, *field))
             .collect();
         self.target = (!self.fields.is_empty()).then_some(target);
+        self.pressed = true;
     }
 
-    /// Revert: nothing staged.
+    /// Nothing staged.
     pub(crate) fn clear(&mut self) {
         self.fields.clear();
         self.target = None;
-        self.apply_requested = false;
+        self.pressed = false;
     }
 
-    pub(crate) fn request_apply(&mut self) {
-        self.apply_requested = true;
+    /// `field` is no longer staged: it was set another way.
+    pub(crate) fn unstage(&mut self, field: Field) {
+        self.fields.retain(|staged| *staged != field);
+        if self.fields.is_empty() {
+            self.target = None;
+        }
     }
 }
 
@@ -417,54 +413,18 @@ pub(crate) fn price_staged(
     price(&target, output_pixels).err()
 }
 
-/// A display change waiting to be kept, and what to put back.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Confirming {
-    /// The display as it was before Apply.
-    pub previous: Heavy,
-    /// The display fields Apply changed.
-    pub fullscreen: bool,
-    pub vsync: bool,
-    /// When it is reverted (real time, seconds).
-    pub deadline: f64,
-}
-
-/// The display confirmation, while it is open.
+/// When the staged set is made: [`SETTLE_SECONDS`] after the last press.
 #[derive(Resource, Clone, Copy, Debug, Default)]
-pub(crate) struct DisplayConfirm(pub Option<Confirming>);
-
-impl DisplayConfirm {
-    /// The display as last confirmed: `running`, with a change that is on
-    /// trial put back.
-    #[cfg(test)]
-    pub(crate) fn confirmed(&self, mut running: Heavy) -> Heavy {
-        if let Some(confirming) = &self.0 {
-            if confirming.fullscreen {
-                running.fullscreen = confirming.previous.fullscreen;
-            }
-            if confirming.vsync {
-                running.vsync = confirming.previous.vsync;
-            }
-        }
-        running
-    }
+pub(crate) struct SettleClock {
+    /// The last press (real time, seconds).
+    last_press: f64,
 }
 
-/// What a press of Keep or Revert, or the timer, asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConfirmAnswer {
-    Keep,
-    Revert,
-}
-
-/// The confirmation's decision at `now`: the answer given, or Revert once
-/// the deadline has passed.
-pub(crate) fn confirm_outcome(
-    confirming: &Confirming,
-    answer: Option<ConfirmAnswer>,
-    now: f64,
-) -> Option<ConfirmAnswer> {
-    answer.or((now >= confirming.deadline).then_some(ConfirmAnswer::Revert))
+/// Why the last set was not made, and until when that is shown.
+#[derive(Resource, Clone, Debug, Default)]
+pub(crate) struct ApplyNotice {
+    pub text: String,
+    pub until: f64,
 }
 
 /// The heavy settings' homes in the world, to read what runs and to write.
@@ -576,15 +536,11 @@ impl Plugin for ApplyPlugin {
         app.init_resource::<Staged>()
             .init_resource::<ApplyMode>()
             .init_resource::<ApplyCheck>()
-            .init_resource::<DisplayConfirm>()
+            .init_resource::<SettleClock>()
+            .init_resource::<ApplyNotice>()
             .add_message::<Applied>()
-            .add_message::<ConfirmMessage>()
-            .add_systems(Startup, spawn_panels)
-            .add_systems(
-                Update,
-                (check_staged, apply_staged, run_confirm, update_panels).chain(),
-            )
-            .add_observer(on_panel_button);
+            .add_systems(Startup, spawn_notice)
+            .add_systems(Update, (check_staged, apply_staged, update_notice).chain());
     }
 }
 
@@ -645,40 +601,43 @@ pub(crate) fn output_pixels(
     }
 }
 
-/// Applies the staged set when asked (at once in [`ApplyMode::immediate`]),
-/// in [`apply_order`], and opens the display confirmation for a display
-/// change.
+/// Makes the staged set once the presses have stopped for
+/// [`SETTLE_SECONDS`] (at once in [`ApplyMode::immediate`]), in
+/// [`apply_order`]. A set that does not fit in GPU memory is dropped, and
+/// [`ApplyNotice`] says why.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_staged(
     mut staged: ResMut<Staged>,
     mode: Res<ApplyMode>,
     check: Res<ApplyCheck>,
     mut world: HeavyWorld,
-    mut confirm: ResMut<DisplayConfirm>,
+    mut clock: ResMut<SettleClock>,
+    mut notice: ResMut<ApplyNotice>,
     time: Res<Time<Real>>,
     mut applied: MessageWriter<Applied>,
 ) {
-    if staged.is_empty() {
-        staged.apply_requested = false;
-        return;
+    let now = time.elapsed_secs_f64();
+    if staged.pressed {
+        staged.pressed = false;
+        clock.last_press = now;
     }
-    if !(mode.immediate || staged.apply_requested) {
+    if staged.is_empty() {
         return;
     }
     if !mode.immediate {
-        // One display change on trial at a time. A request made while the
-        // confirmation is open waits for it: the press is not lost.
-        if confirm.0.is_some() {
+        if now - clock.last_press < SETTLE_SECONDS {
             return;
         }
         if let Some(refusal) = &check.refusal {
-            warn!("settings: not applied, {refusal}");
-            // The set cannot run while it is refused: drop the request so
-            // the warning is not repeated every frame.
-            staged.apply_requested = false;
+            warn!("settings: not made, {refusal}");
+            *notice = ApplyNotice {
+                text: format!("Not changed: it does not fit in GPU memory. {refusal}"),
+                until: now + NOTICE_SECONDS,
+            };
+            staged.clear();
             return;
         }
     }
-    staged.apply_requested = false;
     let Some(running) = world.running() else {
         return;
     };
@@ -698,114 +657,21 @@ pub(crate) fn apply_staged(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let fullscreen = order.contains(&Field::Fullscreen);
-    let vsync = order.contains(&Field::Vsync);
-    if !mode.immediate && order.iter().any(|field| field.display()) {
-        confirm.0 = Some(Confirming {
-            previous: running,
-            fullscreen,
-            vsync,
-            deadline: time.elapsed_secs_f64() + CONFIRM_SECONDS,
-        });
-    }
     staged.clear();
     applied.write(Applied);
 }
 
-fn run_confirm(
-    mut confirm: ResMut<DisplayConfirm>,
-    mut pressed: Local<Option<ConfirmAnswer>>,
-    mut answers: MessageReader<ConfirmMessage>,
-    mut world: HeavyWorld,
-    time: Res<Time<Real>>,
-) {
-    for answer in answers.read() {
-        *pressed = Some(answer.0);
-    }
-    let Some(confirming) = confirm.0 else {
-        *pressed = None;
-        return;
-    };
-    match confirm_outcome(&confirming, pressed.take(), time.elapsed_secs_f64()) {
-        None => {}
-        Some(ConfirmAnswer::Keep) => {
-            info!("settings: display settings kept");
-            confirm.0 = None;
-        }
-        Some(ConfirmAnswer::Revert) => {
-            let fields: Vec<Field> = [
-                (confirming.fullscreen, Field::Fullscreen),
-                (confirming.vsync, Field::Vsync),
-            ]
-            .into_iter()
-            .filter_map(|(changed, field)| changed.then_some(field))
-            .collect();
-            world.write(&fields, &confirming.previous);
-            info!("settings: display settings reverted");
-            confirm.0 = None;
-        }
-    }
-}
+// --- The notice -----------------------------------------------------------
 
-/// A press of Keep or Revert.
-#[derive(Message, Clone, Copy, Debug)]
-pub(crate) struct ConfirmMessage(pub ConfirmAnswer);
-
-// --- The panels ---------------------------------------------------------
-
-/// The bottom panel: what is staged, why it does not fit, Apply and Revert.
+/// The line at the foot of the screen that says why a change was not made.
 #[derive(Component)]
-struct ApplyPanel;
+struct NoticePanel;
 
 #[derive(Component)]
-struct StagedList;
+struct NoticeText;
 
-#[derive(Component)]
-struct StagedReason;
-
-/// The display confirmation, in the middle of the screen.
-#[derive(Component)]
-struct ConfirmPanel;
-
-#[derive(Component)]
-struct ConfirmText;
-
-/// The panels' buttons.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PanelButton {
-    Apply,
-    Revert,
-    Keep,
-    RevertDisplay,
-}
-
-fn panel_button(kind: PanelButton, label: &'static str) -> impl Bundle {
-    (
-        UiButton,
-        Hovered::default(),
-        kind,
-        Node {
-            width: px(96.0),
-            height: px(24.0),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::all(px(4.0)),
-            ..default()
-        },
-        BackgroundColor(PASS_IDLE),
-        BorderColor::all(PASS_BORDER),
-        children![(
-            Text::new(label),
-            TextFont::from_font_size(10.0),
-            TextColor(Color::WHITE),
-        )],
-    )
-}
-
-fn spawn_panels(mut commands: Commands) {
-    let text = |size: f32, color: Color| (TextFont::from_font_size(size), TextColor(color));
-    // Bottom centre, over the scene and the menus.
+fn spawn_notice(mut commands: Commands) {
+    // Bottom centre, over the scene and the menus. Nothing in it is a button.
     commands
         .spawn((
             Node {
@@ -821,222 +687,49 @@ fn spawn_panels(mut commands: Commands) {
         ))
         .with_children(|root| {
             root.spawn((
-                ApplyPanel,
+                NoticePanel,
                 Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(4.0),
                     padding: UiRect::all(px(10.0)),
                     border: UiRect::all(px(1.0)),
                     border_radius: BorderRadius::all(px(8.0)),
-                    max_width: px(420.0),
+                    max_width: px(480.0),
                     display: Display::None,
                     ..default()
                 },
                 BackgroundColor(PANEL_BG),
                 BorderColor::all(PANEL_BORDER),
+                Pickable::IGNORE,
             ))
             .with_children(|panel| {
-                panel.spawn((Text::new("PENDING CHANGES"), text(9.0, LABEL_COLOR)));
-                panel.spawn((StagedList, Text::new(""), text(9.5, VALUE_COLOR)));
                 panel.spawn((
-                    StagedReason,
+                    NoticeText,
                     Text::new(""),
-                    text(8.5, WARN_COLOR),
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
+                    TextFont::from_font_size(9.5),
+                    TextColor(WARN_COLOR),
+                    Pickable::IGNORE,
                 ));
-                panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: px(6.0),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        row.spawn(panel_button(PanelButton::Apply, "Apply (Enter)"));
-                        row.spawn(panel_button(PanelButton::Revert, "Revert"));
-                    });
-            });
-        });
-    // The display confirmation, in the middle.
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(0.0),
-                bottom: px(0.0),
-                left: px(0.0),
-                right: px(0.0),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            Pickable::IGNORE,
-            GlobalZIndex(30),
-        ))
-        .with_children(|root| {
-            root.spawn((
-                ConfirmPanel,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: px(10.0),
-                    padding: UiRect::all(px(16.0)),
-                    border: UiRect::all(px(1.0)),
-                    border_radius: BorderRadius::all(px(8.0)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(PANEL_BORDER),
-            ))
-            .with_children(|panel| {
-                panel.spawn((ConfirmText, Text::new(""), text(12.0, Color::WHITE)));
-                panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: px(8.0),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        row.spawn(panel_button(PanelButton::Keep, "Keep"));
-                        row.spawn(panel_button(PanelButton::RevertDisplay, "Revert"));
-                    });
             });
         });
 }
 
-fn on_panel_button(
-    activate: On<Activate>,
-    buttons: Query<&PanelButton>,
-    mut staged: ResMut<Staged>,
-    check: Res<ApplyCheck>,
-    confirm: Res<DisplayConfirm>,
-    mut answers: MessageWriter<ConfirmMessage>,
-) {
-    let Ok(button) = buttons.get(activate.entity) else {
-        return;
-    };
-    match button {
-        // Off while the set does not fit, or a display change is on trial.
-        PanelButton::Apply if check.refusal.is_none() && confirm.0.is_none() => {
-            staged.request_apply();
-        }
-        PanelButton::Apply => {}
-        PanelButton::Revert => staged.clear(),
-        PanelButton::Keep => {
-            answers.write(ConfirmMessage(ConfirmAnswer::Keep));
-        }
-        PanelButton::RevertDisplay => {
-            answers.write(ConfirmMessage(ConfirmAnswer::Revert));
-        }
-    }
-}
-
-/// The lines of the staged list: `Anti-aliasing: TAA -> FSR 3.1`.
-pub(crate) fn staged_lines(staged: &Staged, running: &Heavy) -> String {
-    let target = staged.overlay(running);
-    staged
-        .fields()
-        .iter()
-        .map(|field| {
-            format!(
-                "{}: {} -> {}",
-                field.label(),
-                running.text(*field),
-                target.text(*field)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn update_panels(
-    staged: Res<Staged>,
-    mode: Res<ApplyMode>,
-    check: Res<ApplyCheck>,
-    confirm: Res<DisplayConfirm>,
-    heavy: HeavyRead,
+fn update_notice(
+    notice: Res<ApplyNotice>,
     time: Res<Time<Real>>,
-    mut nodes: Query<
-        (&mut Node, Has<ApplyPanel>, Has<StagedReason>),
-        Or<(With<ApplyPanel>, With<ConfirmPanel>, With<StagedReason>)>,
-    >,
-    mut texts: Query<
-        (&mut Text, Has<StagedList>, Has<StagedReason>),
-        Or<(With<StagedList>, With<StagedReason>, With<ConfirmText>)>,
-    >,
-    mut buttons: Query<(
-        &PanelButton,
-        &Hovered,
-        Has<Pressed>,
-        &mut BackgroundColor,
-        &mut BorderColor,
-        &Children,
-    )>,
-    mut labels: Query<&mut TextColor>,
+    mut panels: Query<&mut Node, With<NoticePanel>>,
+    mut texts: Query<&mut Text, With<NoticeText>>,
 ) {
-    let running = heavy.running();
-    let show_staged = !mode.immediate && !staged.is_empty() && running.is_some();
-    let list = running.map_or(String::new(), |running| staged_lines(&staged, &running));
-    let reason = check
-        .refusal
-        .as_ref()
-        .map(|refusal| format!("Does not fit in GPU memory: {refusal}"));
-    let confirm_line = confirm.0.map(|confirming| {
-        let left = (confirming.deadline - time.elapsed_secs_f64())
-            .max(0.0)
-            .ceil();
-        format!("Keep these display settings? Reverting in {left:.0} s")
-    });
-    let shown = |on: bool| if on { Display::Flex } else { Display::None };
-    for (mut node, apply_panel, reason_line) in &mut nodes {
-        let wanted = if apply_panel {
-            shown(show_staged)
-        } else if reason_line {
-            shown(reason.is_some())
-        } else {
-            shown(confirm_line.is_some())
-        };
+    let shown = time.elapsed_secs_f64() < notice.until;
+    let wanted = if shown { Display::Flex } else { Display::None };
+    for mut node in &mut panels {
         if node.display != wanted {
             node.display = wanted;
         }
     }
-    for (mut text, list_line, reason_line) in &mut texts {
-        let wanted = if list_line {
-            list.clone()
-        } else if reason_line {
-            reason.clone().unwrap_or_default()
-        } else {
-            confirm_line.clone().unwrap_or_default()
-        };
-        if text.0 != wanted {
-            text.0 = wanted;
-        }
-    }
-    let apply_enabled = check.refusal.is_none() && confirm.0.is_none();
-    for (button, hovered, pressed, mut background, mut border, children) in &mut buttons {
-        let enabled = *button != PanelButton::Apply || apply_enabled;
-        style_button(
-            &mut background,
-            &mut border,
-            false,
-            enabled && hovered.get(),
-            enabled && pressed,
-        );
-        let color = if enabled { Color::WHITE } else { HINT_COLOR };
-        let color = if *button == PanelButton::Apply && enabled {
-            OK_COLOR
-        } else {
-            color
-        };
-        if let Some(&child) = children.first()
-            && let Ok(mut text_color) = labels.get_mut(child)
-            && text_color.0 != color
-        {
-            text_color.0 = color;
+    if shown {
+        for mut text in &mut texts {
+            if text.0 != notice.text {
+                text.0 = notice.text.clone();
+            }
         }
     }
 }
@@ -1199,45 +892,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_display_change_is_reverted_unless_kept_in_time() {
-        let confirming = Confirming {
-            previous: running(),
-            fullscreen: true,
-            vsync: false,
-            deadline: 15.0,
-        };
-        assert_eq!(confirm_outcome(&confirming, None, 14.9), None);
-        assert_eq!(
-            confirm_outcome(&confirming, None, 15.0),
-            Some(ConfirmAnswer::Revert)
-        );
-        assert_eq!(
-            confirm_outcome(&confirming, Some(ConfirmAnswer::Keep), 3.0),
-            Some(ConfirmAnswer::Keep)
-        );
-        // Meanwhile the confirmed display is the display as it was.
-        let mut trial = running();
-        trial.fullscreen = true;
-        let confirm = DisplayConfirm(Some(confirming));
-        assert!(!confirm.confirmed(trial).fullscreen);
-        assert!(DisplayConfirm(None).confirmed(trial).fullscreen);
-    }
-
-    #[test]
-    fn the_staged_list_names_both_values() {
-        let running = running();
-        let mut target = running;
-        target.upscaler = UpscalerTechnique::Fsr31;
-        target.fullscreen = true;
-        let mut staged = Staged::default();
-        staged.stage(target, &running);
-        assert_eq!(
-            staged_lines(&staged, &running),
-            "Anti-aliasing: TAA -> FSR 3.1\nWindow: Windowed -> Fullscreen"
-        );
-    }
-
     /// The headless world the apply systems run in: a camera, a window, the
     /// resources.
     pub(crate) fn apply_app() -> App {
@@ -1246,13 +900,13 @@ mod tests {
             .init_resource::<Staged>()
             .init_resource::<ApplyMode>()
             .init_resource::<ApplyCheck>()
-            .init_resource::<DisplayConfirm>()
+            .init_resource::<SettleClock>()
+            .init_resource::<ApplyNotice>()
             .init_resource::<Presentation>()
             .init_resource::<DisplayState>()
             .init_resource::<ReflectionResolution>()
             .add_message::<Applied>()
-            .add_message::<ConfirmMessage>()
-            .add_systems(Update, (apply_staged, run_confirm).chain());
+            .add_systems(Update, apply_staged);
         app.world_mut().spawn((
             Camera3d::default(),
             RenderFeatures::default(),
@@ -1281,33 +935,47 @@ mod tests {
             .clone()
     }
 
+    /// Updates until `seconds` of real time have passed.
+    fn update_for(app: &mut App, seconds: f64) {
+        let started = std::time::Instant::now();
+        while started.elapsed().as_secs_f64() < seconds {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
-    fn staged_changes_wait_for_apply_and_land_together() {
+    fn changes_are_made_together_once_the_presses_stop_without_asking() {
         let mut app = apply_app();
         let running = running_in(&mut app);
         let mut target = running;
         target.upscaler = UpscalerTechnique::Fsr31;
-        target.lighting = LightingTechnique::Solari;
         app.world_mut()
             .resource_mut::<Staged>()
             .stage(target, &running);
-        for _ in 0..3 {
-            app.update();
-        }
-        // Nothing until Apply.
-        assert_eq!(features_in(&mut app).upscaler, UpscalerTechnique::Off);
-        app.world_mut().resource_mut::<Staged>().request_apply();
         app.update();
+        // A second press inside the wait: it starts again, and nothing is
+        // made in between.
+        target.lighting = LightingTechnique::Solari;
+        target.vsync = false;
+        app.world_mut()
+            .resource_mut::<Staged>()
+            .stage(target, &running);
+        app.update();
+        assert_eq!(features_in(&mut app).upscaler, UpscalerTechnique::Off);
+        update_for(&mut app, SETTLE_SECONDS + 0.2);
         let features = features_in(&mut app);
         assert_eq!(features.upscaler, UpscalerTechnique::Fsr31);
         assert_eq!(features.lighting, LightingTechnique::Solari);
+        // A display change is made like any other, and stays.
+        assert!(!app.world().resource::<Presentation>().vsync);
         assert!(app.world().resource::<Staged>().is_empty());
-        // Not a display change: nothing to confirm.
-        assert!(app.world().resource::<DisplayConfirm>().0.is_none());
+        update_for(&mut app, 0.2);
+        assert!(!app.world().resource::<Presentation>().vsync);
     }
 
     #[test]
-    fn apply_stays_off_while_the_set_does_not_fit() {
+    fn a_set_that_does_not_fit_is_dropped_and_says_why() {
         let mut app = apply_app();
         let running = running_in(&mut app);
         let mut target = running;
@@ -1317,15 +985,20 @@ mod tests {
             .stage(target, &running);
         app.world_mut().resource_mut::<ApplyCheck>().refusal =
             Some("Solari: needs about 1.6 GB of GPU memory; 0.4 GB free".into());
-        app.world_mut().resource_mut::<Staged>().request_apply();
-        app.update();
+        update_for(&mut app, SETTLE_SECONDS + 0.2);
         assert_eq!(features_in(&mut app).lighting, LightingTechnique::Raster);
-        // Still staged, to apply once it fits.
-        assert_eq!(app.world().resource::<Staged>().fields(), [Field::Lighting]);
+        // The menu goes back to what runs, and the line says why.
+        assert!(app.world().resource::<Staged>().is_empty());
+        assert!(
+            app.world()
+                .resource::<ApplyNotice>()
+                .text
+                .contains("1.6 GB")
+        );
     }
 
     #[test]
-    fn immediate_mode_applies_without_apply_or_confirmation() {
+    fn immediate_mode_makes_each_change_at_once() {
         let mut app = apply_app();
         app.world_mut().resource_mut::<ApplyMode>().immediate = true;
         let running = running_in(&mut app);
@@ -1338,44 +1011,5 @@ mod tests {
         app.update();
         assert_eq!(features_in(&mut app).ao, AoTechnique::Hbao);
         assert!(!app.world().resource::<Presentation>().vsync);
-        assert!(app.world().resource::<DisplayConfirm>().0.is_none());
-    }
-
-    #[test]
-    fn a_display_change_opens_the_confirmation_and_revert_puts_it_back() {
-        let mut app = apply_app();
-        let running = running_in(&mut app);
-        assert!(running.vsync);
-        let mut target = running;
-        target.vsync = false;
-        app.world_mut()
-            .resource_mut::<Staged>()
-            .stage(target, &running);
-        app.world_mut().resource_mut::<Staged>().request_apply();
-        app.update();
-        assert!(!app.world().resource::<Presentation>().vsync);
-        let confirming = app
-            .world()
-            .resource::<DisplayConfirm>()
-            .0
-            .expect("a confirmation");
-        assert!(confirming.vsync && !confirming.fullscreen);
-        app.world_mut()
-            .write_message(ConfirmMessage(ConfirmAnswer::Revert));
-        app.update();
-        assert!(app.world().resource::<Presentation>().vsync);
-        assert!(app.world().resource::<DisplayConfirm>().0.is_none());
-
-        // Kept: it stays.
-        app.world_mut()
-            .resource_mut::<Staged>()
-            .stage(target, &running);
-        app.world_mut().resource_mut::<Staged>().request_apply();
-        app.update();
-        app.world_mut()
-            .write_message(ConfirmMessage(ConfirmAnswer::Keep));
-        app.update();
-        assert!(!app.world().resource::<Presentation>().vsync);
-        assert!(app.world().resource::<DisplayConfirm>().0.is_none());
     }
 }

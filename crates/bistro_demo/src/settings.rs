@@ -32,7 +32,7 @@ use bevy_render_weather::{Weather, WeatherKind};
 
 use crate::{
     CameraMode, ContactShadowLights, DayNight, PerfKnobs, SceneDetail, SkyRequest, SunLight,
-    apply::{ApplyCheck, ApplyMode, DisplayConfirm, Field, Heavy, HeavyRead, PanelButton, Staged},
+    apply::{ApplyMode, Field, Heavy, HeavyRead, Staged},
     camera_presets,
     clouds::Clouds,
     display::{DebugView, FPS_LIMITS, Presentation},
@@ -406,8 +406,7 @@ impl SelectorKind {
     /// - Lighting (Solari's scene and working set, 1 to 2 GB), its Denoiser
     ///   and ReSTIR (reservoirs).
     /// - Window: the output size and the swapchain. VSync: the swapchain is
-    ///   made again with the new present mode. Both are kept only once
-    ///   confirmed.
+    ///   made again with the new present mode.
     ///
     /// Light, made at once: the AO quality rows (sample counts in a uniform:
     /// nothing is reallocated), shadows (Bevy resizes a shadow map of at
@@ -1058,11 +1057,9 @@ impl Plugin for SettingsPlugin {
 /// named (as logged, e.g. `ShadowQuality|WindowMode`) limit it to those rows.
 ///
 /// By default it uses the menu as a player does: a heavy row's press is
-/// staged, and every 1 to 4 presses (from the seed) it presses Apply, or
-/// Revert when the staged set does not fit in GPU memory; a display change's
-/// confirmation is answered Keep or Revert. `immediate` makes every change at
-/// once, without Apply or confirmation, as the menu did before staging: to
-/// stress the renderer with one rebuild per press.
+/// gathered with the presses that follow it and made once they stop.
+/// `immediate` makes every change at once, to stress the renderer with one
+/// rebuild per press.
 #[derive(Resource, Debug, PartialEq)]
 struct MenuFuzz {
     every: u32,
@@ -1072,8 +1069,6 @@ struct MenuFuzz {
     rows: Vec<String>,
     /// Each change is made at once ([`ApplyMode::immediate`]).
     immediate: bool,
-    /// Presses left before the next Apply.
-    until_apply: u64,
 }
 
 impl MenuFuzz {
@@ -1087,7 +1082,7 @@ impl MenuFuzz {
             if fuzz.immediate {
                 "each change at once"
             } else {
-                "heavy changes staged and applied"
+                "heavy changes gathered and made together"
             }
         );
         Some(fuzz)
@@ -1115,17 +1110,14 @@ impl MenuFuzz {
                 }
             }
         }
-        let mut fuzz = Self {
+        Some(Self {
             every,
             frame: 0,
             rng: seed.max(1),
             presses: 0,
             rows,
             immediate,
-            until_apply: 0,
-        };
-        fuzz.until_apply = fuzz.presses_before_apply();
-        Some(fuzz)
+        })
     }
 
     /// xorshift64: enough to pick arrows, and the same sequence for a seed.
@@ -1135,21 +1127,12 @@ impl MenuFuzz {
         self.rng ^= self.rng << 17;
         self.rng
     }
-
-    fn presses_before_apply(&mut self) -> u64 {
-        1 + self.next() % 4
-    }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn menu_fuzz(
     mut fuzz: ResMut<MenuFuzz>,
     readiness: Option<Res<bevy_render_targets::RenderReadiness>>,
     arrows: Query<(Entity, &SelectorArrow)>,
-    buttons: Query<(Entity, &PanelButton)>,
-    staged: Res<Staged>,
-    check: Res<ApplyCheck>,
-    confirm: Res<DisplayConfirm>,
     mut commands: Commands,
 ) {
     if readiness.is_some_and(|readiness| !readiness.ready()) {
@@ -1158,38 +1141,6 @@ fn menu_fuzz(
     fuzz.frame += 1;
     if !fuzz.frame.is_multiple_of(fuzz.every) {
         return;
-    }
-    let press = |commands: &mut Commands, wanted: PanelButton| {
-        if let Some((entity, _)) = buttons.iter().find(|(_, button)| **button == wanted) {
-            commands.trigger(Activate { entity });
-        }
-    };
-    if !fuzz.immediate {
-        // A display change on trial: answer it.
-        if confirm.0.is_some() {
-            let answer = if fuzz.next().is_multiple_of(2) {
-                PanelButton::Keep
-            } else {
-                PanelButton::RevertDisplay
-            };
-            info!("menu fuzz: display confirmation, {answer:?}");
-            press(&mut commands, answer);
-            return;
-        }
-        if !staged.is_empty() && fuzz.until_apply == 0 {
-            fuzz.until_apply = fuzz.presses_before_apply();
-            match &check.refusal {
-                None => {
-                    info!("menu fuzz: Apply {:?}", staged.fields());
-                    press(&mut commands, PanelButton::Apply);
-                }
-                Some(refusal) => {
-                    info!("menu fuzz: Revert {:?} ({refusal})", staged.fields());
-                    press(&mut commands, PanelButton::Revert);
-                }
-            }
-            return;
-        }
     }
     let mut all: Vec<(Entity, SelectorArrow)> = arrows
         .iter()
@@ -1209,14 +1160,13 @@ fn menu_fuzz(
     all.sort_by_key(|(entity, _)| entity.to_bits());
     let (entity, arrow) = all[(fuzz.next() % all.len() as u64) as usize];
     fuzz.presses += 1;
-    fuzz.until_apply = fuzz.until_apply.saturating_sub(1);
     info!(
         "menu fuzz {}: {:?} {:+}{}",
         fuzz.presses,
         arrow.kind,
         arrow.delta,
         if arrow.kind.heavy() && !fuzz.immediate {
-            " (staged)"
+            " (gathered)"
         } else {
             ""
         }
@@ -3556,12 +3506,6 @@ mod tests {
                 SelectorKind::Vsync,
             ]
         );
-        // Only the window and vsync ask to be confirmed.
-        let display: Vec<SelectorKind> = ALL_ROWS
-            .into_iter()
-            .filter(|kind| kind.fields().iter().any(|field| field.display()))
-            .collect();
-        assert_eq!(display, [SelectorKind::WindowMode, SelectorKind::Vsync]);
     }
 
     #[test]
@@ -3619,7 +3563,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_fuzz_stages_by_default_and_can_apply_at_once() {
+    fn the_menu_fuzz_gathers_by_default_and_can_make_each_change_at_once() {
         let fuzz = MenuFuzz::parse("30").expect("parsed");
         assert_eq!((fuzz.every, fuzz.immediate), (30, false));
         assert!(fuzz.rows.is_empty());
@@ -3638,7 +3582,6 @@ mod tests {
             MenuFuzz::parse("30,7").map(|mut fuzz| fuzz.next()),
             MenuFuzz::parse("30,7").map(|mut fuzz| fuzz.next())
         );
-        assert!((1..=4).contains(&MenuFuzz::parse("30,7").expect("parsed").until_apply));
     }
 
     /// Every row of the menus.

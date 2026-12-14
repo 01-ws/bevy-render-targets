@@ -208,7 +208,7 @@ Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
    quit before; `immediate` makes each press at once, as the menu did before
    staging, docs/bistro.md "Applying settings"): no `OutOfMemory`, no invalid
    bind group, the run ends normally. Without `immediate` the presses are
-   staged and applied together every few presses.
+   gathered and made together once they stop.
 4. Step the Anti-aliasing row through every upscaler and the quality row
    through every quality (or `BISTRO_MENU_FUZZ=30,1,Upscaler|UpscalerQuality,immediate`,
    group a, 90 s). As memory fills, expect `INFO GPU memory: XeSS not

@@ -2318,7 +2318,7 @@ mod tests {
 
     #[test]
     fn a_plan_sets_what_it_asks_for_at_once_whatever_the_menu_has_staged() {
-        use crate::apply::{ApplyCheck, ApplyMode, DisplayConfirm, Field, Heavy, Staged};
+        use crate::apply::{ApplyCheck, ApplyMode, ApplyNotice, Heavy, SettleClock, Staged};
         let folder = test_folder("staged");
         let mut app = plan_app(
             r#"
@@ -2336,7 +2336,8 @@ mod tests {
         app.init_resource::<Staged>()
             .init_resource::<ApplyMode>()
             .init_resource::<ApplyCheck>()
-            .init_resource::<DisplayConfirm>()
+            .init_resource::<SettleClock>()
+            .init_resource::<ApplyNotice>()
             .init_resource::<street_probe::ReflectionResolution>()
             .add_message::<crate::apply::Applied>()
             .add_systems(Update, crate::apply::apply_staged.after(run_plan));
@@ -2379,10 +2380,7 @@ mod tests {
         );
         assert_eq!(features.lighting, LightingTechnique::Solari);
         assert!(!world.resource::<Presentation>().vsync);
-        // Nothing asks to be confirmed; what the menu staged waits, unapplied.
-        assert!(world.resource::<DisplayConfirm>().0.is_none());
-        assert_eq!(features.ao, bevy_render_targets::AoTechnique::Cortao);
-        assert_eq!(world.resource::<Staged>().fields(), [Field::Ao]);
+        // What the menu had gathered touched none of what the plan set.
         let _ = std::fs::remove_dir_all(&folder);
     }
 

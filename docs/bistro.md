@@ -61,18 +61,17 @@ cargo run -p bistro_demo --release --no-default-features
 
 | Input | Action |
 | --- | --- |
-| `O` | Cycle AO: CORTAO -> VBAO -> CACAO -> HBAO -> Off (staged: see "Applying settings") |
-| `U` | Cycle upscaler: Off -> FSR 1 -> FSR 3.1 -> FSR 4 -> DLSS -> XeSS -> MetalFX (staged) |
-| `Y` | Cycle upscaler quality (staged) |
-| `F` | Toggle frame generation (staged) |
-| `Enter` | Apply the staged changes (the **Apply** button) |
+| `O` | Cycle AO: CORTAO -> VBAO -> CACAO -> HBAO -> Off (gathered: see "Applying settings") |
+| `U` | Cycle upscaler: Off -> FSR 1 -> FSR 3.1 -> FSR 4 -> DLSS -> XeSS -> MetalFX (gathered) |
+| `Y` | Cycle upscaler quality (gathered) |
+| `F` | Toggle frame generation (gathered) |
 | `1` / `2` / `3` | Static cameras Bookshop / Courtyard / Le Paris Club |
 | `N` | Swap day and night: the sky moves 12 hours on over 4 seconds (the Scene menu's **Go to night / Go to day** button does the same) |
-| `L` | Switch the lighting: Raster <-> Solari (raytraced; only where it can run, see Solari below; staged) |
+| `L` | Switch the lighting: Raster <-> Solari (raytraced; only where it can run, see Solari below; gathered) |
 | `H` | Hide/show the menu bar |
 | `F1` | Hide/show the performance overlay (the Debug menu's **Performance overlay** row) |
 | `F12` | Save a screenshot (see Benchmark mode for where) |
-| `Alt+Enter` | Toggle borderless fullscreen / windowed (staged; kept once confirmed) |
+| `Alt+Enter` | Toggle borderless fullscreen / windowed, at once, on the main menu too |
 | `Alt+F` | Cycle Static -> Walk -> Fly -> Walk; from a static camera the first press enters Walk |
 | `Esc` | Esc menu: Resume, Run benchmark, Main menu or Quit to desktop. Releases the mouse; Resume returns to the previous camera mode. Main menu is the only way out of the scene to another demo |
 | Mouse + WASD/QE | Free camera (hold right mouse to grab the cursor) |
@@ -165,53 +164,51 @@ vsync and without the limit, and puts both back after.
 
 ### Applying settings
 
-Changes that rebuild GPU resources are **staged** and made together with one
-**Apply**, as shipped games do. Before 2026-12-10 each press made its change at
-once. A player browsing the menu flipped an upscaler, its quality, Solari, its
-denoiser and frame generation in quick succession, each rebuilding GPU
-resources. One such session hung the GPU (a driver TDR) and lost the
-desktop.
+Every setting is made without being asked for: there is no Apply button and
+no "keep these settings?" question. Changes that rebuild GPU resources are
+**gathered** for a moment and made together: each press starts a wait of
+0.4 s again, and once the presses stop every gathered change is made in one
+frame. Before 2026-12-10 each press made its change at once. A player
+browsing the menu flipped an upscaler, its quality, Solari, its denoiser and
+frame generation in quick succession, each rebuilding GPU resources. One such
+session hung the GPU (a driver TDR) and lost the desktop. Gathering the
+presses keeps that to one rebuild.
 
 | Rows | How they change | Why |
 | --- | --- | --- |
-| Anti-aliasing, Upscaler quality, Frame generation | Staged | The upscaler's SDK context (DLSS, XeSS, FSR: hundreds of MB at 4K), the render size and every target at it, optical flow and the presenter's frames |
-| Ambient occlusion, AO resolution (CACAO, HBAO, CORTAO) | Staged | The technique's targets and pipelines; the resolution is the targets' size |
-| Lighting, Denoiser, ReSTIR | Staged | Solari's scene and working set (1 to 2 GB), the denoiser's targets, ReSTIR's reservoirs |
-| Reflection resolution (slider) | Staged | Reallocates the street cubemap (up to 200 MB with its filtered copy) |
-| Window, VSync | Staged, then confirmed | The output size and the swapchain; a new present mode makes the swapchain again |
+| Anti-aliasing, Upscaler quality, Frame generation | Gathered | The upscaler's SDK context (DLSS, XeSS, FSR: hundreds of MB at 4K), the render size and every target at it, optical flow and the presenter's frames |
+| Ambient occlusion, AO resolution (CACAO, HBAO, CORTAO) | Gathered | The technique's targets and pipelines; the resolution is the targets' size |
+| Lighting, Denoiser, ReSTIR | Gathered | Solari's scene and working set (1 to 2 GB), the denoiser's targets, ReSTIR's reservoirs |
+| Reflection resolution (slider) | Gathered | Reallocates the street cubemap (up to 200 MB with its filtered copy) |
+| Window, VSync | Gathered | The output size and the swapchain; a new present mode makes the swapchain again |
 | AO quality rows | At once | Sample counts in a uniform: nothing is reallocated |
 | Sun shadows, Shadow quality, Contact shadows | At once | Bevy resizes a shadow map of at most 48 MB in place; the rest are flags |
 | Lamp light range, Lamp shadows, Cloud quality, Translucency, Lamps, Weather, Scatter detail, Clouds, Cloud shade, Depth of field, Motion blur, Haze, Vignette, Warm grade, Day cycle, Auto exposure, the camera rows, FPS limit | At once | Uniforms, lights and flags; the FPS limit is the CPU waiting |
 | Debug: overlays, Bloom, Glass transmission, Street reflections, CORTAO buffer | At once | Small targets at the render size; street reflections keeps its cubemap and only stops the probes reading it |
 | Every other slider | At once | Uniforms |
 
-The keys follow the same rule: `U`, `Y`, `F`, `L`, `O` and `Alt+Enter` stage.
+The keys `U`, `Y`, `F`, `L` and `O` are gathered the same way. `Alt+Enter`
+switches the window at once, on the main menu as in a scene.
 
-- A staged row shows both values in orange: `TAA -> FSR 3.1`. The arrows,
-  and a key pressed again, step on from the staged value. The rows show
-  what will run (a staged FSR 3.1 offers Frame generation; a staged Solari
-  hides the AO rows). Stepping back to the running value unstages it.
-- While anything is staged a panel at the bottom of the screen lists it
-  (`Anti-aliasing: TAA -> FSR 3.1`) with **Apply (Enter)** and **Revert**.
-- The GPU memory gate prices the **whole staged set at once**
+- While a change waits its row shows both values in orange:
+  `TAA -> FSR 3.1`. The arrows, and a key pressed again, step on from it.
+- The GPU memory gate prices the **whole gathered set at once**
   (`GpuMemoryGate::price`), the same walk it makes the frame after. Solari
   and frame generation that each fit alone but not together are refused, and
   a window going fullscreen first takes what the view grows by. Where the set
-  does not fit, the panel says why in orange ("Does not fit in GPU memory:
-  Solari: needs about 1.6 GB of GPU memory; 0.4 GB free") and Apply stays off.
-- Apply makes every staged change in one frame, in a safe order. First comes
-  what switches something off or makes it smaller (frame generation before
-  its upscaler, the denoiser before Solari, a window going back to windowed).
-  Then comes what switches on (Solari before its denoiser, the upscaler before its
-  quality and frame generation), then a window going fullscreen, then vsync.
-- A display change (Window, VSync) is **kept only once confirmed**: after
-  Apply, "Keep these display settings? Reverting in 15 s" with **Keep** and
-  **Revert**. No answer puts the display back as it was. Apply is off while
-  the question is open.
+  does not fit, none of it is made, the rows go back to what runs, and a line
+  at the foot of the screen says why for six seconds ("Not changed: it does
+  not fit in GPU memory. Solari: needs about 1.6 GB of GPU memory; 0.4 GB
+  free").
+- The set is made in a safe order. First comes what switches something off
+  or makes it smaller (frame generation before its upscaler, the denoiser
+  before Solari, a window going back to windowed). Then comes what switches
+  on (Solari before its denoiser, the upscaler before its quality and frame
+  generation), then a window going fullscreen, then vsync.
 
 Capture plans and benchmarks set what they need directly on the camera and
 the resources: none of this is in their way, and their changes are made at
-once. `BISTRO_MENU_FUZZ` (below) uses the staged flow by default.
+once. `BISTRO_MENU_FUZZ` (below) presses the rows as a player does, gathered.
 
 **Nothing is kept from one run to the next.** There is no settings file and
 no memory of the last session. Every run starts from the defaults, and from
@@ -593,7 +590,7 @@ interface):
 | `BISTRO_PLAN=plan.toml` | Run a capture plan in this launch: set cameras, upscalers, qualities, AO, lighting and denoisers live, let each settle, measure frames, save a screenshot and a JSON line per capture, exit. `BISTRO_PLAN_OUT=file.jsonl` moves the output (default next to the plan). See [`capture-plan.md`](capture-plan.md) |
 | `BISTRO_DEV_API=1` / `<port>` | Development: drive this one running demo from outside (set settings, read what runs, settle, screenshot, measure) over the Bevy Remote Protocol on 127.0.0.1 (`1` is port 15702), without relaunching it per test. Needs a build with `--features dev-api`; `scripts/dev-api.py` is the client. See [`dev-api.md`](dev-api.md) |
 | `BISTRO_DETERMINISTIC=1` | Determinism mode, for screenshots that compare between runs and machines: day clock and tour stopped, clouds frozen, auto exposure off unless `BISTRO_AUTO_EXPOSURE=1`, camera static. A plan's `deterministic = true` does the same (see [`capture-plan.md`](capture-plan.md)) |
-| `BISTRO_MENU_FUZZ=<frames>[,<seed>][,<Row>\|<Row>...][,immediate]` | Development aid: presses a random arrow of the menu bar every `<frames>` frames once the scene is ready (as a click does), and logs each press. Rows named as logged (`Upscaler\|Lighting`) limit it to those. By default it uses the menu as a player does. Heavy presses are staged, and it presses Apply every 1 to 4 presses (Revert when the set does not fit). It answers a display confirmation with Keep or Revert. `immediate` makes every change at once, without Apply or confirmation, to stress the renderer with one rebuild per press (e.g. `BISTRO_MENU_FUZZ=30,1,Upscaler\|UpscalerQuality,immediate`) |
+| `BISTRO_MENU_FUZZ=<frames>[,<seed>][,<Row>\|<Row>...][,immediate]` | Development aid: presses a random arrow of the menu bar every `<frames>` frames once the scene is ready (as a click does), and logs each press. Rows named as logged (`Upscaler\|Lighting`) limit it to those. By default it uses the menu as a player does: heavy presses are gathered and made once they stop. `immediate` makes every change at once, without the wait, to stress the renderer with one rebuild per press (e.g. `BISTRO_MENU_FUZZ=30,1,Upscaler\|UpscalerQuality,immediate`) |
 | `BISTRO_CAMERA_POS=x,y,z` + `BISTRO_CAMERA_LOOK_AT=x,y,z` | Place the start camera exactly (scripted captures). The Debug menu's **Position readout** shows both for the current view (`POS`, `LOOK`), with its yaw and pitch and the sun's azimuth and elevation (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`). A screenshot with the readout is then enough to stand in the same place under the same sun |
 
 ### The player's benchmark

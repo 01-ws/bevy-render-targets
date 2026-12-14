@@ -125,7 +125,7 @@ curl -s -X POST http://127.0.0.1:15702/ -H "Content-Type: application/json" \
 
 ### `bistro.set`
 
-Changes settings, **at once**: nothing is staged as in the menu, and a window
+Changes settings, **at once**: nothing is gathered as in the menu, and a window
 change needs no confirmation. Params: the settings to change, by key.
 
 - **A capture plan's keys**, with the same values and checks
@@ -172,10 +172,10 @@ change needs no confirmation. Params: the settings to change, by key.
 The settings go through the paths the menus and plans use. The heavy ones
 (upscaler, quality, frame generation, AO and its resolution, lighting,
 denoiser, ReSTIR, reflection resolution, window) are priced **as one set** by
-the GPU memory gate, as the menu's Apply prices them
+the GPU memory gate, as the menu prices what it gathers
 ([`gpu-memory.md`](gpu-memory.md)). A set that does not fit is not made at all,
 and the answer says why (`applied: false`, `refused`). A set that fits is
-written in Apply's order (what switches off first). Then the light ones, at
+written in the menu's order (what switches off first). Then the light ones, at
 once. A setting this machine cannot run (an upscaler not built in, Solari on a
 GPU without ray tracing) is set all the same, as a plan sets it, and listed in
 `unavailable`. `state` says what runs instead.

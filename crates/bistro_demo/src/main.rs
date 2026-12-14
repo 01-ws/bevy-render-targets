@@ -2228,8 +2228,8 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 /// The keys. `U`, `Y`, `F`, `L` and `O` change heavy settings: like their
-/// menu rows they stage the change (`apply.rs`), and `Enter` applies what is
-/// staged.
+/// menu rows they stage the change, which is made once the presses stop
+/// (`apply.rs`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn controls(
     keys: Res<ButtonInput<KeyCode>>,
@@ -2304,13 +2304,6 @@ pub(crate) fn controls(
                 free_camera.velocity = Vec3::ZERO;
             }
         }
-    }
-
-    // Enter (not Alt+Enter, the window): apply what is staged.
-    if !alt_pressed
-        && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter))
-    {
-        staged.request_apply();
     }
 
     // The heavy keys step on from what is staged, and stage.
@@ -2468,11 +2461,12 @@ fn frame_color(ms: f32) -> Color {
     }
 }
 
-/// `Alt+Enter`: windowed or fullscreen, staged as the Window row stages it
-/// (`Enter` or Apply makes it; it is kept once confirmed).
+/// `Alt+Enter`: windowed or fullscreen, at once, wherever the demo is: the
+/// main menu, the loading screen, a scene, a menu over it.
 fn toggle_fullscreen(
     keys: Res<ButtonInput<KeyCode>>,
-    heavy: apply::HeavyRead,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    mut display: ResMut<DisplayState>,
     mut staged: ResMut<apply::Staged>,
 ) {
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
@@ -2480,13 +2474,17 @@ fn toggle_fullscreen(
     if !(alt && enter) {
         return;
     }
-
-    let Some(running) = heavy.running() else {
+    let Ok(mut window) = windows.single_mut() else {
         return;
     };
-    let mut target = staged.overlay(&running);
-    target.fullscreen = !target.fullscreen;
-    staged.stage(target, &running);
+    let on = !is_fullscreen(&window);
+    set_fullscreen(&mut window, &mut display, on);
+    // The Window row's change, if one was waiting, is this one's to make.
+    staged.unstage(apply::Field::Fullscreen);
+    info!(
+        "settings: window {}",
+        if on { "fullscreen" } else { "windowed" }
+    );
 }
 
 pub(crate) fn is_fullscreen(window: &Window) -> bool {
@@ -3395,6 +3393,44 @@ mod finish_tests {
         ] {
             assert_eq!(of(name), None, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::*;
+
+    #[test]
+    fn alt_enter_switches_the_window_at_once_with_no_scene_up() {
+        // The main menu: a window, and no scene camera.
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<DisplayState>()
+            .init_resource::<apply::Staged>()
+            .add_systems(Update, toggle_fullscreen);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), bevy::window::PrimaryWindow))
+            .id();
+        let press = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::AltLeft);
+            keys.press(KeyCode::Enter);
+            app.update();
+            app.world()
+                .get::<Window>(window)
+                .is_some_and(is_fullscreen)
+        };
+        assert!(press(&mut app), "the first Alt+Enter goes fullscreen");
+        assert!(!press(&mut app), "the second comes back to the window");
+        // Enter alone does nothing to the window.
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::Enter);
+        app.update();
+        assert!(!app.world().get::<Window>(window).is_some_and(is_fullscreen));
     }
 }
 
