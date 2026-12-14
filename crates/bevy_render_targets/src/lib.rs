@@ -18,6 +18,8 @@ pub mod dress;
 mod effects;
 pub mod gpu_memory;
 mod hbao;
+#[cfg(feature = "packs")]
+pub mod landscape;
 mod policy;
 pub mod readiness;
 #[cfg(feature = "solari")]
@@ -650,7 +652,7 @@ impl Plugin for RenderExtrasPlugin {
         }
         app.add_plugins(effects::CameraEffectsPlugin);
         #[cfg(feature = "packs")]
-        app.add_plugins(dress::DressPlugin);
+        app.add_plugins((dress::DressPlugin, landscape::LandscapePlugin));
 
         embedded_asset!(app, "shaders/ao_unpack_r16.wgsl");
         embedded_asset!(app, "shaders/ao_unpack_r32.wgsl");

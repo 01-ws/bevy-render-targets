@@ -7,6 +7,11 @@
 //! its mesh at several levels of detail. Nothing in it is chosen for a
 //! camera or a GPU.
 //!
+//! A table can also be made in code ([`ScatterTable::from_copies`]), from
+//! copies placed by rules over the ground ([`grow`]), and drawn with meshes
+//! made in code and any material ([`ScatterParts`],
+//! [`ScatterMaterialPlugin`]): bevy_vegetation's trees are.
+//!
 //! What is drawn of it is decided as the game runs, by one rule
 //! ([`ScatterDetail`]) applied from where the camera is:
 //!
@@ -31,7 +36,7 @@
 //!         commands.spawn((Camera3d::default(), ScatterViewer));
 //!         commands.spawn(Scatter {
 //!             table: assets.load("forest.scatter"),
-//!             prototypes: assets.load("trees.glb"),
+//!             prototypes: Some(assets.load("trees.glb")),
 //!         });
 //!     })
 //!     .run();
@@ -48,6 +53,9 @@
 //! and a forest to the horizon wants
 //! impostors or merged far cells, which are not here yet.
 
+pub mod grow;
+
+use std::marker::PhantomData;
 use std::ops::Range;
 
 use bevy::{
@@ -68,16 +76,47 @@ impl Plugin for ScatterPlugin {
             .register_asset_loader(ScatterLoader)
             .init_resource::<ScatterDetail>()
             .init_resource::<ScatterStats>()
-            .add_systems(
+            .configure_sets(
                 Update,
-                (resolve, place, count).chain().in_set(ScatterSystems),
-            );
+                (Stage::Resolve, Stage::Place, Stage::Count)
+                    .chain()
+                    .in_set(ScatterSystems),
+            )
+            .add_systems(Update, resolve.in_set(Stage::Resolve))
+            .add_systems(Update, count.in_set(Stage::Count))
+            .add_plugins(ScatterMaterialPlugin::<StandardMaterial>::default());
+    }
+}
+
+/// Draws scatters whose [`ScatterParts`] are of material `M`. The
+/// [`ScatterPlugin`] adds it for `StandardMaterial`; add it for another
+/// material a scatter is drawn with.
+pub struct ScatterMaterialPlugin<M: Material>(PhantomData<M>);
+
+impl<M: Material> Default for ScatterMaterialPlugin<M> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<M: Material> Plugin for ScatterMaterialPlugin<M> {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, resolve_made::<M>.in_set(Stage::Resolve))
+            .add_systems(Update, place::<M>.in_set(Stage::Place));
     }
 }
 
 /// The systems that place scatters, in `Update`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScatterSystems;
+
+/// The steps of [`ScatterSystems`], in order.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Stage {
+    Resolve,
+    Place,
+    Count,
+}
 
 /// On the camera the scatter is drawn for: detail is chosen by size on its
 /// screen. With no such camera nothing is placed.
@@ -543,6 +582,44 @@ impl ScatterTable {
             return Err(wrong("a copy that is nowhere, or of no size"));
         }
 
+        Ok(Self::assemble(cell_size, kinds, listed, copies))
+    }
+
+    /// A table of `copies`, each of a kind of `kinds`, in cells
+    /// `cell_size` metres a side: a table made in code (by [`grow`], or
+    /// anything else). Kinds are as a file lists them.
+    pub fn from_copies(cell_size: f32, kinds: Vec<Kind>, placed: Vec<(usize, Placement)>) -> Self {
+        let cell_size = cell_size.max(0.01);
+        let cell_of = |at: Vec3| (at.xz() / cell_size).floor().as_ivec2();
+        let mut placed: Vec<(usize, Placement)> = placed
+            .into_iter()
+            .filter(|(kind, copy)| {
+                *kind < kinds.len() && copy.translation.is_finite() && copy.scale > 0.0
+            })
+            .collect();
+        placed.sort_by_key(|(kind, copy)| {
+            let cell = cell_of(copy.translation);
+            (cell.x, cell.y, *kind)
+        });
+        let mut listed: Vec<(IVec2, usize, Range<usize>)> = Vec::new();
+        for (index, (kind, copy)) in placed.iter().enumerate() {
+            let cell = cell_of(copy.translation);
+            match listed.last_mut() {
+                Some((at, of, range)) if *at == cell && of == kind => range.end = index + 1,
+                _ => listed.push((cell, *kind, index..index + 1)),
+            }
+        }
+        let copies = placed.into_iter().map(|(_, copy)| copy).collect();
+        Self::assemble(cell_size, kinds, listed, copies)
+    }
+
+    /// The table of runs of copies, sorted into blocks.
+    fn assemble(
+        cell_size: f32,
+        kinds: Vec<Kind>,
+        mut listed: Vec<(IVec2, usize, Range<usize>)>,
+        copies: Vec<Placement>,
+    ) -> Self {
         let block_of = |cell: IVec2| cell.div_euclid(IVec2::splat(BLOCK));
         listed.sort_by_key(|(cell, kind, _)| {
             let block = block_of(*cell);
@@ -585,13 +662,13 @@ impl ScatterTable {
                 }),
             }
         }
-        Ok(Self {
+        Self {
             cell_size,
             kinds,
             runs,
             copies,
             blocks,
-        })
+        }
     }
 }
 
@@ -627,8 +704,21 @@ impl AssetLoader for ScatterLoader {
 pub struct Scatter {
     pub table: Handle<ScatterTable>,
     /// The glTF file whose named meshes the table's kinds are made of.
-    pub prototypes: Handle<Gltf>,
+    /// `None` for a scatter whose meshes are made in code: it has
+    /// [`ScatterParts`] of its own.
+    pub prototypes: Option<Handle<Gltf>>,
 }
+
+/// The meshes of a [`Scatter`]'s kinds, each with the material it is drawn
+/// with: for each kind (as the table lists them), for each level (finest
+/// first), its parts. A scatter from a glTF file is given these; one made
+/// in code is spawned with them.
+#[derive(Component, Clone, Debug)]
+pub struct ScatterParts<M: Material>(pub Vec<Vec<LevelParts<M>>>);
+
+/// One level of one kind of a [`Scatter`]: its meshes, each with the
+/// material it is drawn with.
+pub type LevelParts<M> = Vec<(Handle<Mesh>, Handle<M>)>;
 
 /// On a [`Scatter`] once its cells around the viewer are all placed: what
 /// of it is in the world now.
@@ -645,11 +735,9 @@ pub struct Placed {
 /// A mesh of a level, with the material it is drawn with.
 type Part = (Handle<Mesh>, Handle<StandardMaterial>);
 
-/// A [`Scatter`] whose files are in: its meshes, and what is placed.
+/// A [`Scatter`] whose files are in: what is placed.
 #[derive(Component)]
 struct Resolved {
-    /// For each kind, for each level, its meshes.
-    parts: Vec<Vec<Vec<Part>>>,
     runs: Vec<RunState>,
     /// Blocks with a run in the world.
     live: Vec<bool>,
@@ -693,16 +781,20 @@ fn resolve(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (entity, scatter) in &scatters {
-        let (Some(table), Some(gltf)) =
-            (tables.get(&scatter.table), gltfs.get(&scatter.prototypes))
-        else {
+        let (Some(table), Some(gltf)) = (
+            tables.get(&scatter.table),
+            scatter
+                .prototypes
+                .as_ref()
+                .and_then(|prototypes| gltfs.get(prototypes)),
+        ) else {
             continue;
         };
         // A glTF file's materials are descriptions; Bevy makes a
         // `StandardMaterial` of each for the scenes it spawns, and so does
         // this, once for each, so that the copies share it.
         let mut made: HashMap<AssetId<GltfMaterial>, Handle<StandardMaterial>> = HashMap::default();
-        let parts = table
+        let parts: Vec<Vec<Vec<Part>>> = table
             .kinds
             .iter()
             .map(|kind| {
@@ -744,14 +836,42 @@ fn resolve(
                     .collect()
             })
             .collect();
-        commands.entity(entity).insert(Resolved {
-            parts,
+        commands
+            .entity(entity)
+            .insert((Resolved::of(table), ScatterParts(parts)));
+    }
+}
+
+impl Resolved {
+    fn of(table: &ScatterTable) -> Self {
+        Self {
             runs: vec![RunState::default(); table.runs.len()],
             live: vec![false; table.blocks.len()],
             last: None,
             waiting: true,
             now: Placed::default(),
-        });
+        }
+    }
+}
+
+/// Starts a scatter made in code once its table is in.
+fn resolve_made<M: Material>(
+    mut commands: Commands,
+    scatters: Query<(Entity, &Scatter, &ScatterParts<M>), Without<Resolved>>,
+    tables: Res<Assets<ScatterTable>>,
+) {
+    for (entity, scatter, parts) in &scatters {
+        let Some(table) = tables.get(&scatter.table) else {
+            continue;
+        };
+        if parts.0.len() != table.kinds.len() {
+            warn!(
+                "scatter: {} kinds of parts for a table of {} kinds",
+                parts.0.len(),
+                table.kinds.len()
+            );
+        }
+        commands.entity(entity).insert(Resolved::of(table));
     }
 }
 
@@ -794,7 +914,8 @@ struct Sweep {
     gone: Vec<usize>,
 }
 
-fn place(
+#[allow(clippy::type_complexity)]
+fn place<M: Material>(
     mut commands: Commands,
     detail: Res<ScatterDetail>,
     viewers: Query<(&GlobalTransform, &Projection, &Camera), With<ScatterViewer>>,
@@ -804,6 +925,7 @@ fn place(
         &GlobalTransform,
         &mut Resolved,
         Option<&mut Placed>,
+        &ScatterParts<M>,
     )>,
     tables: Res<Assets<ScatterTable>>,
     mut stats: ResMut<ScatterStats>,
@@ -834,7 +956,7 @@ fn place(
     // they may have together.
     let mut sweeps: Vec<Sweep> = Vec::new();
     let (mut wanted_entities, mut wanted_triangles) = (0usize, 0u64);
-    for (entity, scatter, transform, mut resolved, _) in &mut scatters {
+    for (entity, scatter, transform, mut resolved, _, all_parts) in &mut scatters {
         let Some(table) = tables.get(&scatter.table) else {
             continue;
         };
@@ -889,7 +1011,9 @@ fn place(
             for index in block.runs.clone() {
                 let run = &table.runs[index];
                 let kind = &table.kinds[run.kind];
-                let parts = &resolved.parts[run.kind];
+                let Some(parts) = all_parts.0.get(run.kind) else {
+                    continue;
+                };
                 let state = &resolved.runs[index];
                 let distance = distance_to_box(eye, run.min, run.max);
                 let mut planned = Planned {
@@ -992,7 +1116,9 @@ fn place(
 
     let mut spawns = SPAWNS_A_FRAME;
     for mut sweep in sweeps {
-        let Ok((entity, scatter, _, mut resolved, placed)) = scatters.get_mut(sweep.scatter) else {
+        let Ok((entity, scatter, _, mut resolved, placed, all_parts)) =
+            scatters.get_mut(sweep.scatter)
+        else {
             continue;
         };
         let Some(table) = tables.get(&scatter.table) else {
@@ -1058,7 +1184,9 @@ fn place(
             }
             let run = &table.runs[planned.run];
             let kind = &table.kinds[run.kind];
-            let parts = &resolved.parts[run.kind];
+            let Some(parts) = all_parts.0.get(run.kind) else {
+                continue;
+            };
             if let Some(root) = resolved.runs[planned.run].root.take() {
                 commands.entity(root).despawn();
             }
@@ -1244,6 +1372,52 @@ mod tests {
         ],
     );
     const GRASS: KindIn = ("Grass", 0.4, &[("Grass", 600), ("Grass.lod1", 40)]);
+
+    #[test]
+    fn a_table_made_from_copies_is_in_runs_of_one_cell_and_one_kind() {
+        let kinds = vec![
+            Kind {
+                name: "spruce".into(),
+                radius: 4.0,
+                levels: vec![Level {
+                    mesh: "spruce".into(),
+                    triangles: 4000,
+                }],
+            },
+            Kind {
+                name: "grass".into(),
+                radius: 0.3,
+                levels: vec![Level {
+                    mesh: "grass".into(),
+                    triangles: 40,
+                }],
+            },
+        ];
+        let copy = |x: f32, z: f32| Placement {
+            translation: Vec3::new(x, 0.0, z),
+            rotation: Quat::IDENTITY,
+            scale: 1.0,
+        };
+        let placed = vec![
+            (1, copy(1.0, 1.0)),
+            (0, copy(20.0, 1.0)),
+            (0, copy(2.0, 3.0)),
+            (1, copy(3.0, 2.0)),
+            (5, copy(3.0, 2.0)),
+        ];
+        let table = ScatterTable::from_copies(8.0, kinds, placed);
+        // A kind that is not in the table is left out.
+        assert_eq!(table.copies.len(), 4);
+        for run in &table.runs {
+            for copy in &table.copies[run.copies.clone()] {
+                assert_eq!((copy.translation.xz() / 8.0).floor().as_ivec2(), run.cell);
+            }
+        }
+        // Cell (0, 0) has a run of each kind; cell (2, 0) one of spruce.
+        assert_eq!(table.runs.len(), 3);
+        let grass = table.runs.iter().find(|run| run.kind == 1).unwrap();
+        assert_eq!(grass.copies.len(), 2);
+    }
 
     #[test]
     fn a_table_reads_back_in_cells_and_blocks() {

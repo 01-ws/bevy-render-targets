@@ -6,7 +6,7 @@ use these names and no others for these things.
 | Term | Meaning |
 | --- | --- |
 | **render target** | A rendering technique the engine offers and the application selects: an ambient occlusion technique, an upscaler, a lighting technique ([targets.md](targets.md)). |
-| **demo** | What a person picks in the main menu and runs: Proving Ground, Bistro, Classroom, Jungle Ruins, Sponza. |
+| **demo** | What a person picks in the main menu and runs: Proving Ground, Harbour, Forest, Bistro, Classroom, Sponza. |
 | **pack** | A demo's folder: its manifest (`pack.toml`) and its files ([packs.md](packs.md)). |
 | **scene** | What is on screen while a demo runs. |
 | **layer** | A part of a scene that is switched on and off while it runs. |
@@ -22,6 +22,10 @@ use these names and no others for these things.
 | **benchmark** | A measured run of a demo, started from the main menu or the Esc menu. |
 | **Fly, Walk, Static** | The three camera modes. Every scene opens in Fly. |
 | **dev API** | The local interface that sets, reads and captures what a person can, with or without a window ([dev-api.md](dev-api.md)). |
+| **terrain** | Ground the engine makes while it runs, from noise and hand-laid shapes (`bevy_terrain`, [terrain.md](terrain.md)). Not a scene file's ground. |
+| **mark** | A name a terrain's shape leaves where it lies (`bed`, `path`, `pond`), which layers lie on and growth rules keep off. |
+| **species** | A kind of plant the engine grows (`bevy_vegetation`, [vegetation.md](vegetation.md)). |
+| **growth rule** | How a species or a rock is placed over a terrain: how thickly, how far apart, on what ground ([scatter.md](scatter.md)). |
 
 A claim in these documents is one of three kinds, and says which:
 

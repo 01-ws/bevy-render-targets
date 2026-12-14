@@ -1,0 +1,357 @@
+# The Forest: ground, trees and water the engine makes while it runs. There
+# is no scene file: the ground is bevy_terrain's, from [terrain] below; the
+# trees and the grass are bevy_vegetation's, from [[species]]; the boulders
+# are bevy_terrain's; where each grows is the scatter crate's growth rules,
+# from [[growth]]; the stream and the pond are bevy_water2's. What comes
+# from outside is the look of the surfaces: ambientCG's materials, made into
+# textures by scripts/forest/make_forest.py (ATTRIBUTION.md).
+#
+# docs/forest.md says what is where; docs/packs.md has every field.
+format = 1
+id = "forest"
+name = "Forest"
+version = "0.1.0"
+summary = "A valley of spruces and broadleaved trees with a stream, a pond and a clearing, all made by the engine as it runs: ground, trees, grass, stones and water."
+card = "card.jpg"
+license = "MIT AND CC0-1.0"
+
+[page]
+tagline = "A forest the engine grows"
+about = """
+A valley closed by wooded ridges, with a clearing, a pond and a stream \
+that runs down from the hills. Nothing in it was modelled: the ground is \
+made from noise and a few shapes laid by hand, each tree is grown from its \
+branching, the grass in tufts, and every one of them is placed by rules \
+of slope, ground and shade. The stream is water let in at its source that \
+finds its way down. The wind and the weather move all of it."""
+demonstrates = [
+    "Ground made from noise and hand-laid shapes: hills, a stream's course, a clearing, a path",
+    "Ground of six layers laid by slope and by the shapes' marks, blended by their height maps",
+    "Spruces and broadleaved trees grown from their branching, at four levels of detail",
+    "Grass, young trees and boulders placed by growth rules",
+    "Trees, branches and grass that sway in the weather's wind, shadows and all",
+    "A stream that runs down its bed, and a pond that mirrors the trees round it",
+]
+tests = [
+    "Thousands of trees and tens of thousands of tufts drawn by one rule of detail",
+    "Cut-out leaves and grass seen from near and far",
+    "Shadows of moving leaves on the ground",
+]
+features = ["Terrain", "Vegetation", "Wind", "Water", "Weather"]
+
+[view]
+far = 900.0
+exposure_ev100 = 13.5
+
+# Afternoon, low enough for long shadows through the trunks.
+[sun]
+azimuth_deg = 215.0
+elevation_deg = 34.0
+
+[terrain]
+size = [300.0, 300.0]
+spacing = 0.5
+seed = 17
+relief = 4.5
+feature = 110.0
+roughness = 0.5
+ridges = 0.35
+warp = 25.0
+chunk = 32.0
+blend = 0.22
+
+# The ground's layers. The first lies wherever no other does.
+[[terrain.layer]]
+name = "floor"
+textures = "textures/floor"
+metres = 3.0
+tint = [0.58, 0.46, 0.36]
+
+# Moss and grass in patches across the forest floor.
+[[terrain.layer]]
+name = "moss"
+textures = "textures/moss"
+metres = 3.0
+tint = [0.62, 0.7, 0.55]
+patches = 0.65
+patch_metres = 14.0
+strength = 0.9
+
+# The clearing is grass from edge to edge.
+[[terrain.layer]]
+name = "clearing"
+textures = "textures/moss"
+metres = 3.0
+tint = [0.72, 0.8, 0.62]
+marks = ["clearing"]
+
+[[terrain.layer]]
+name = "rock"
+textures = "textures/rock"
+metres = 3.5
+slope = [30.0, 90.0]
+strength = 1.4
+
+[[terrain.layer]]
+name = "dirt"
+textures = "textures/dirt"
+metres = 2.5
+tint = [0.5, 0.42, 0.34]
+marks = ["path", "bank"]
+
+[[terrain.layer]]
+name = "gravel"
+textures = "textures/gravel"
+metres = 1.8
+tint = [0.5, 0.48, 0.44]
+marks = ["bed", "pond"]
+
+# The ground's shapes: hills and a rim of ridges round the valley, the
+# clearing, a hollow for the pond, the stream and the path.
+[[terrain.shape]]
+kind = "rim"
+width = 60.0
+height = 22.0
+
+[[terrain.shape]]
+kind = "hill"
+at = [-70.0, -75.0]
+radius = 90.0
+height = 16.0
+
+[[terrain.shape]]
+kind = "hill"
+at = [80.0, -60.0]
+radius = 70.0
+height = 10.0
+
+[[terrain.shape]]
+kind = "hill"
+at = [-105.0, 45.0]
+radius = 50.0
+height = 7.0
+
+[[terrain.shape]]
+kind = "flat"
+at = [-2.0, 52.0]
+radius = 20.0
+edge = 12.0
+mark = "clearing"
+
+[[terrain.shape]]
+kind = "hill"
+at = [-42.0, 72.0]
+radius = 13.0
+height = -2.6
+mark = "pond"
+
+# The stream comes down off the hill to the north-west and ends in the pond;
+# the path crosses it at a ford.
+[[terrain.shape]]
+kind = "stream"
+course = [[-76.0, -104.0], [-52.0, -64.0], [-36.0, -28.0], [-37.0, 12.0], [-41.0, 46.0], [-42.0, 70.0]]
+depth = 0.7
+width = 2.6
+banks = 3.0
+mark = "bed"
+banks_mark = "bank"
+
+[[terrain.shape]]
+kind = "path"
+course = [[-12.0, 150.0], [-6.0, 110.0], [-2.0, 72.0], [-2.0, 52.0], [-26.0, 24.0], [-58.0, -6.0], [-96.0, -26.0]]
+width = 2.2
+mark = "path"
+
+# The trees, the grass and the boulders.
+[[species]]
+id = "spruce"
+form = "conifer"
+height = 24.0
+crown = 0.17
+crown_base = 0.22
+card = 0.55
+leafiness = 0.85
+bark = "textures/spruce_bark"
+bark_tile = 1.0
+foliage = "textures/needles"
+tip = "right"
+tint = [0.5, 0.62, 0.5]
+bark_tint = [0.48, 0.4, 0.34]
+variants = 4
+seed = 11
+
+[[species]]
+id = "broadleaf"
+form = "broadleaf"
+height = 19.0
+crown = 0.33
+crown_base = 0.34
+card = 0.8
+leafiness = 0.8
+bark = "textures/oak_bark"
+bark_tile = 1.3
+bark_tint = [0.72, 0.7, 0.66]
+foliage = "textures/leaves"
+tip = "up"
+variants = 3
+seed = 23
+
+[[species]]
+id = "grass"
+form = "grass"
+height = 0.5
+crown = 0.45
+card = 0.4
+foliage = "textures/grass"
+tip = "up"
+tint = [0.9, 1.0, 0.85]
+variants = 4
+seed = 5
+
+[[rock]]
+id = "boulder"
+radius = 1.0
+textures = "textures/rock"
+variants = 4
+seed = 3
+
+[[growth]]
+species = "spruce"
+density = 0.035
+spacing = 3.5
+scale = [0.75, 1.15]
+footprint = 1.3
+lean = 2.0
+sink = 0.15
+on = { floor = 1.0, moss = 1.0, rock = 0.6 }
+avoid = ["path", "bed", "bank", "clearing", "pond"]
+slope = [0.0, 38.0]
+patches = 0.35
+patch_metres = 50.0
+
+[[growth]]
+species = "broadleaf"
+density = 0.012
+spacing = 6.0
+scale = [0.75, 1.15]
+footprint = 2.6
+lean = 4.0
+sink = 0.1
+on = { floor = 1.0, moss = 0.8 }
+avoid = ["path", "bed", "clearing", "pond"]
+slope = [0.0, 25.0]
+patches = 0.6
+patch_metres = 40.0
+
+# Young spruces under the old ones.
+[[growth]]
+species = "spruce"
+density = 0.008
+spacing = 3.0
+scale = [0.1, 0.28]
+footprint = 0.5
+lean = 4.0
+on = { floor = 1.0, moss = 0.6 }
+avoid = ["path", "bed", "clearing", "pond"]
+slope = [0.0, 30.0]
+patches = 0.5
+patch_metres = 25.0
+
+[[growth]]
+rock = "boulder"
+density = 0.004
+spacing = 6.0
+scale = [0.4, 1.8]
+footprint = 1.0
+lean = 25.0
+follow_ground = 0.6
+sink = 0.25
+on = { rock = 1.0, floor = 0.25, moss = 0.2 }
+avoid = ["path", "bed", "pond"]
+
+# Grass thick in the clearing and in the moss, sparse on the forest floor.
+[[growth]]
+species = "grass"
+density = 4.5
+spacing = 0.45
+scale = [0.7, 1.3]
+follow_ground = 0.8
+lean = 8.0
+on = { clearing = 1.0, moss = 0.5 }
+avoid = ["path", "bed", "pond"]
+slope = [0.0, 35.0]
+
+[[growth]]
+species = "grass"
+density = 0.25
+spacing = 1.6
+scale = [0.6, 1.1]
+follow_ground = 0.8
+lean = 8.0
+on = { floor = 0.4 }
+avoid = ["path", "bed", "pond"]
+patches = 0.6
+patch_metres = 12.0
+
+# The stream: a sheet of water that fills, over the stream's course down to
+# the pond. Water let in at the source finds its way down the bed, and is
+# let out where the stream comes to the pond. The sheet's level, its brim,
+# is well over the source.
+[[water]]
+centre = [-55.0, 0.0, -24.0]
+size = [72.0, 166.0]
+above_ground = 40.0
+color = [0.10, 0.18, 0.14]
+clarity = 1.0
+waves = 0.4
+fills = true
+cell = 0.55
+
+[[spring]]
+position = [-75.0, 0.0, -102.0]
+rate = 2.0
+radius = 1.2
+
+[[spring]]
+position = [-41.0, 0.0, 56.0]
+rate = -4.0
+radius = 2.0
+
+# The pond: level water in its hollow, 1.8 m over the hollow's floor, that
+# mirrors the trees round it.
+[[water]]
+centre = [-42.0, 0.0, 72.0]
+size = [34.0, 34.0]
+above_ground = 1.8
+color = [0.06, 0.12, 0.09]
+clarity = 1.2
+waves = 0.2
+shore = true
+
+# ---- Cameras. The first is where the demo opens. Heights: the clearing is
+# at -1.1 m, the pond's water at -2.2 m, the source at 13.8 m.
+
+[[camera]]
+name = "The clearing"
+position = [8.0, 0.6, 68.0]
+look_at = [-14.0, 2.5, 30.0]
+
+[[camera]]
+name = "Over the valley"
+position = [30.0, 48.0, 120.0]
+look_at = [-30.0, 0.0, 20.0]
+
+[[camera]]
+name = "The pond"
+position = [-30.0, 0.3, 82.0]
+look_at = [-46.0, -1.6, 68.0]
+
+[[camera]]
+name = "The ford"
+position = [-29.0, 0.8, 24.0]
+look_at = [-38.0, -1.0, 8.0]
+
+[[camera]]
+name = "Under the spruces"
+position = [-44.0, 11.2, -40.0]
+look_at = [-58.0, 16.0, -70.0]

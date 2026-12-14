@@ -299,7 +299,7 @@ def main():
     command.add_argument("--step-ms", type=float, help="with --clip: how long each of those frames is (default 16.667)")
     command = commands.add_parser("measure", help="measure frames")
     command.add_argument("frames", type=int, nargs="?", default=240)
-    command = commands.add_parser("scene", help="switch scene (bistro, classroom, harbour, proving-ground, sponza, jungle-ruins) and wait until it is ready")
+    command = commands.add_parser("scene", help="switch scene (bistro, classroom, forest, harbour, proving-ground, sponza) and wait until it is ready")
     command.add_argument("name")
     command.add_argument("--no-wait", action="store_true", help="answer once the change is made, not when it is ready")
     commands.add_parser("scenes", help="the scenes and their static cameras")

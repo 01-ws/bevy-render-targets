@@ -72,8 +72,8 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | A figure on a skeleton | Bevy | The Range's flag, which is a strip on eight joints | A GPU test of what a skin's motion does to every upscaler | **No character anywhere**: nothing walks |
 | Morph targets | Bevy, patched (P18) | None now: Sponza's knight was dropped | The same test, with a morph | |
 | Played animation | Bevy | The Range | A replayed picture at a known moment | |
-| A forest, grass | `bevy_render_scatter` | Jungle Ruins | 6 tests; the test machines at four details | No cross-fade between levels, no impostors. Whether leaves move in the wind: not checked |
-| Ground with height | Nothing | Nothing | Nothing | **No terrain.** Every scene is a model |
+| A forest, grass | `bevy_vegetation` (grown), `bevy_render_scatter` (placed, growth rules) | The Forest | 7 vegetation tests, 11 growth tests; pictures on an RTX 4090 | No cross-fade between levels, no impostors for the far forest. Leaves sway in the wind (seen, not measured) |
+| Ground with height | `bevy_terrain` | The Forest | 14 tests; pictures on an RTX 4090 | One terrain per scene; no holes (caves, overhangs); not yet tried on the test machines |
 | Levels of detail of one model | Bevy (`VisibilityRange`, meshlets) | Nothing | Nothing | Not used outside scatter's own rule |
 
 ## The camera and the picture
@@ -123,7 +123,7 @@ has them by naming them, and has them right under an upscaler.
 | Classroom (downloaded) | An interior by daylight: sun through windows, sky light, ambient occlusion, day and night | The only interior | Shafts of light in the room's air; bounced light, which an interior is made of |
 | Bistro (pack) | The reference: every technique, ray-traced lighting, glass, a reflection probe, lamps, signs, the benchmark's tour | Solari, the probe, the tour | |
 | Sponza (downloaded) | Layers switched in and out; standing water; weather under a roof | The layers | Fire on its candles and smoke from them; its lanterns lit; baked or bounced light in its aisles |
-| Jungle Ruins (pack) | A forest by one rule of detail; leaves light goes through; rain under a canopy | Scatter | Leaves in the wind; mist with depth between the trunks; the far forest |
+| Forest (with the demo) | Ground, trees, grass and stones the engine makes as it runs; a stream that runs down its bed and a pond that mirrors the trees ([forest.md](forest.md)) | Terrain, grown plants, wind | Light bounced off the canopy onto the floor; mist between the trunks; the far forest past the terrain's edge |
 | The Range (ships, in the Proving Ground) | Movement at speeds one can name, for upscalers | Everything that moves | Motion blur; real particles; a character |
 | The Gallery (ships, in the Proving Ground) | Surfaces side by side under area lights: roughness, metals, lacquer, brushed metal, glass, glow, depth in a flat surface, decals, cut-outs, blended panes, light through paper ([gallery.md](gallery.md)) | Area lights, decals, clearcoat, anisotropy, parallax | Glow bars that differ; cobbles whose depth shows |
 

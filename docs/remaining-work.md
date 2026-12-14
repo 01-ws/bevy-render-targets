@@ -126,7 +126,7 @@ are run. On the RTX 4090: 18 of 18 in each, under Vulkan and DX12.
 | --- | --- |
 | Render targets (ambient occlusion, upscalers, Solari and its denoisers) | Built and validated across four GPUs and three backends, as [README.md](../README.md) tabulates. The open items are in "Open defects and limits" below; none is new. |
 | Scene packs and the main menu | The packs are built and validated on every machine of the test machines: download from the publisher, checksum, prepare, the reduced-texture variant, a pack that brings itself up to date. The main menu is built (`crates/bistro_demo/src/main_menu.rs`). Its present form (13 December) has been seen offscreen on the RTX 4090 under Vulkan, and not in a window or on the test machines ([packs.md](packs.md)). The Bistro cannot be downloaded yet (see blockers). |
-| Demos | Six. **The Harbour** comes with the engine too (`assets/packs/harbour`): the water demo, made by script ([harbour.md](harbour.md)). **The Proving Ground** comes with the engine (`assets/packs/proving-ground`). It is two yards in one demo: the Range, things that move, for judging upscalers ([range.md](range.md)), and the Gallery, every kind of surface side by side ([gallery.md](gallery.md)). The Classroom (97 MB) and Sponza are downloaded from their publishers. The Bistro and Jungle Ruins are packs put into `packs/` by hand. Sponza has six layers: four of Intel's add-ons, the engine's own standing water, and the engine's water let in to fill the court. **Jungle Ruins is the demo for weather**: its whole placement, drawn by the scatter crate's rule at one of four detail settings (below). Intel's explosion, flood and animated knight add-ons are not in. |
+| Demos | Six. **The Harbour** comes with the engine too (`assets/packs/harbour`): the water demo, made by script ([harbour.md](harbour.md)). **The Proving Ground** comes with the engine (`assets/packs/proving-ground`). It is two yards in one demo: the Range, things that move, for judging upscalers ([range.md](range.md)), and the Gallery, every kind of surface side by side ([gallery.md](gallery.md)). **The Forest** comes with the engine (`assets/packs/forest`): the demo for terrain, plants and wind, all of it made by the engine as it runs ([forest.md](forest.md)). The Classroom (97 MB) and Sponza are downloaded from their publishers. The Bistro is a pack put into `packs/` by hand. Sponza has six layers: four of Intel's add-ons, the engine's own standing water, and the engine's water let in to fill the court. Intel's explosion, flood and animated knight add-ons are not in. Jungle Ruins was dropped on 13 December (below). |
 | Weather | First version, 11 December ([weather.md](weather.md)): rain kept out from under roofs, wet surfaces, mist, cloud, lightning. Seen on NVIDIA under Vulkan and on Metal. Its list of what it does not do is long. |
 | Water | Second version, 13 December ([water.md](water.md)): a swell, its height for the game, floating things, a shore, foam as lace, rings and wakes, water that fills a space, light in the water, the view from under it; and flow, depth, rain and a planar reflection as before. Seen on NVIDIA under Vulkan only. |
 | Front end | The main menu and the menu bar work and have had one pass for wording a person can read. The menu bar is still laid out for the Bistro's settings. |
@@ -141,57 +141,40 @@ technique, which are primary wherever they stand.
 
 | Item | What it is |
 | --- | --- |
-| Jungle Ruins, to the horizon | The scatter crate draws the scene's whole placement by a rule. But each copy drawn is an entity and a far tree is still a mesh: the forest thins with distance (J8). It needs impostors or merged far cells, the outer ground (J3), and a hosted converted cut for the pack to download (J6). |
+| The Forest, to the horizon | The terrain ends at 300 m and a far tree is still a mesh. A forest to the horizon needs impostors or merged far cells, and ground past the terrain's edge (F3). |
 | Sponza's explosion | Two hundred frames of a volume (VDB). First try: convert to 3D textures and play through Bevy's own `FogVolume` density texture, before writing any volume renderer. |
 | Weather, second pass | Cloud in the sky's light (W32), puddles and splashes, wind in foliage and cloth. Rain that is drops in space and not streaks on spheres (from above it still reads as an overlay). Lightning that is a bolt: a low light with shadows of its own, the cloud lit from inside, the rain lit. Today it is the light from above that keeps rain out, made bright, which every reviewer reads as a mask. |
-| Water, next | Shelter behind what stands in the swell, wetness above the water line, spray, the sky with its clouds in the mirror, the bed read off the frame it is due on. |
+| Water, next | Shelter behind what stands in the swell, wetness above the water line, spray, the bed read off the frame it is due on. |
 | Tours | The benchmark's camera tour exists for the Bistro only. |
 | The Range, second pass | The Range is in ([range.md](range.md)), as one of the two yards of the Proving Ground. It comes up whole on Metal and RADV, and a picture of it can be taken at a known moment, as bright in every run. Not built: a number for what an upscaler did to it (today the pictures are compared by eye), a way to stop or slow the clip from the menus, a character, real particles (Bevy has none), a tour. Open from its first use: a faint second outline behind the 16 m/s cart with XeSS on the RTX 4090 and with FSR 3.1 on RADV (the WGSL port), not on the RTX 4090 with FSR 3.1. FSR 3.1 at Quality on Metal has a 1% low of 29 where everything else has 45 to 54. No machine that has seen it has frame generation. DLSS has not been on it (the RTX 3050 Ti's report is not in). |
 | A guide to the demo | [bistro.md](bistro.md) is the Bistro's; its controls and settings hold for every scene. Nothing tells a person about the main menu, the Scene menu's weather and scatter rows, or the layers except [packs.md](packs.md) and the notes of each crate. |
 | A pack catalogue | The main menu lists the packs whose manifests come with the engine (`assets/packs`) and the packs put into `packs/`. Finding new ones from a remote list is not built. |
 | The names | `bistro_demo`, `BISTRO_*`, `bistro.*` in the dev API: to be renamed with the old names kept as aliases. |
 
-## Jungle Ruins: where it stands
+## The Forest: where it stands
 
-The first pass (11 December) chose 100 thousand of the scene's copies and
-their meshes by hand, from the authored view. The test machines' numbers showed
-what that was: 57 million triangles whatever the GPU. Every machine but
-the RTX 4090 waited on its GPU at 4 to 16 frames a second (Bevy batched and
-culled all of it; it was the budget, not the drawing). The rule since
-12 December: nothing is reduced for a GPU by hand; it is done by a rule, in
-the engine.
-
-It is now ([scatter.md](scatter.md)). The pack carries all 8,674,676 copies
-and every mesh with levels made by one rule. The scatter crate decides
-as it runs what is drawn, from each copy's size on screen, at one of four
-detail settings that every measurement names. 290 frames a second at Medium
-on the RTX 4090 where the first pass gave 100. What is left:
+Jungle Ruins was dropped on 13 December. It was a converted scene: the
+engine could thin what it held but not grow it, its water was painted
+planes, and its leaves did not move. The Forest replaces it as the demo for
+terrain, plants and wind, and everything in it is made by the engine as it
+runs ([forest.md](forest.md)). What the Jungle Ruins work found about the
+scatter crate holds for it.
 
 | Issue | State |
 | --- | --- |
-| J1. Detail chosen once, from the authored view | **Done**: chosen as it runs, from where the camera is. |
-| J2. 100 thousand of 8.67 million copies | **Done** as to the files: all of them, moss, sorrel, nettle and anthurium too. What is drawn is the rule's. |
-| J3. The middle kilometre of ground only | Open. `Terrain_Extended` (5.9 million triangles, the outer three kilometres) is left out, so trees past the middle kilometre stand over nothing. |
-| J4. The river and the creek are painted planes | Open. Not the water crate's water. |
-| J5. Leaves are flat cut-outs | Open. Their translucency was dropped with the glass it was exported as; no light comes through a leaf. Nothing sways. |
-| J6. Not hosted | Open. Put into `packs/jungle-ruins` by hand, a gigabyte. Plain CC BY 4.0, so a converted cut can be hosted with its credit. With hosting, the textures could stay as published and be reduced on install like Sponza's; they are scaled to 2048 and 1024 in the conversion now. |
-| J7. Rain's cost | Was 40%; 17% at Medium on the RTX 4090 (290 to 242), and 8 to 15% on the test machines' GPUs. The roof test still draws the scatter again from above, and does not keep the rain out (J13). |
-| J8. The far forest is thin, and far plants are stems | Open, and the largest fidelity gap. A tree's coarsest mesh is some thousands of triangles, so the rule draws fewer of them with distance where a forest should close; saplings at their coarsest are mostly stem. From the top of the pyramid the middle distance reads as sticks. It wants impostors, or cells merged into one mesh each: neither exists in Bevy or here. |
-| J9. Not seen on any GPU but the development machine's | **Done** (12 December; the table is in [scatter.md](scatter.md)). The same picture and the same counts on NVIDIA under Vulkan and DX12, Iris Xe, RADV and Metal; no stalled frame; every machine waits on its GPU. At "The ruins": the BC-250 holds 60 at Medium and 30 at High; the RTX 3050 Ti holds 30 at Medium under Vulkan; the A18 Pro and the Iris Xe hold 30 at nothing (23 and 21 at Low). |
-| J10. Levels change at once | Open. No cross-fade between a run's levels; walking, plants pop. |
-| J11. Entities are the limit | One entity for each mesh of each copy is what Bevy has. 6 ms of main thread at 320 thousand on a desktop CPU; the test machines' CPUs will say more. |
-| J12. Shadows from near plants only | By the rule (`shadow_pixels`); the forest floor under far trees is unshadowed. |
-| J13. Rain falls through the canopy | **Done**, on the development machine; the test machines have not seen it. The crowns were in the roof test all along. It asked at one point, which under a crown that is half gaps is "leaf" or "gap", and the streaks came through chopped but as many. It now takes the share of open sky over a disc ([weather.md](weather.md)). Under the trees by the court a few streaks fall where the open court has all of them. Sponza's arcades are as dry as before. No cost shows (254 frames a second in rain at Medium). Intel's crowns are half sky, so it is thinner rain under them and not a dry place. The test machines' pictures show it on Metal and on RADV too: streaks all over the open court, almost none under the trees beside it. Both reviewers wrote that they saw no difference, having compared the pictures' mean levels, which the mist decides. Sponza's arcades are dry on RADV. The A18 Pro's reviewer reported streaks under the vaults from a camera that stands in the open court. The disc was halved (to 75 cm) so that rain comes in under a roof's edge by no more than that. Looked at again, both reviewers agree it is thinner under the trees (about half on the A18 Pro, a fifth on the BC-250). Sponza's side aisle is dry on both. The A18 Pro's reviewer wrote that streaks crossed the whole aisle; the picture sent with it shows none on its floor, its vault or its wall, only in the court between the columns. |
-| J14. The demo quit on the Iris Xe at High | Once: 6 frames a second, four stalls, one frame of 347 ms, then gone with no line in the log. Not reproduced: the same path (Low, Medium, High at "The ruins") held on the same machine in a later run (22, 16 and 10 frames a second, exit code 0). So did a fresh start at High. Left open as one occurrence. |
-| J15. What the demo starts at | Measured (12 December), and it is not the plants. On the A18 Pro and the Iris Xe the frame goes to pixels. A quarter of them (FSR 1 at Performance) is worth 37 to 38% in the jungle and 72 to 76% in Sponza. Sun shadows off is worth 12 to 27%, ambient occlusion off 12 to 16%, and all three together about double. Sponza, with no plants, is the slower scene on both at the same settings (18 against 23 on the A18 Pro, 15 against 22 on the Iris Xe). The main thread is 2 to 5 ms throughout. So Low is the right scatter detail there and no scatter detail is the answer. What those GPUs want is fewer pixels, which is the upscaler row of "Hardware-recommended presets" (release blockers). It is to be set from a measurement on the machine and not from the kind of GPU. The BC-250 is the other way: 91 frames a second at Low, where shadows are the largest single cost and pixels the smallest; it should start at Medium. Two things in the numbers are not understood. On the RTX 3050 Ti under DX12 a quarter of the pixels changes nothing (39.5 to 38.7), which is not a frame bound by pixels or by the main thread as measured. And the Iris Xe with all three off has 26 stalled frames where the base has none. |
-| J16. GPU memory after a visit to the Classroom | 483 MiB more on the A18 Pro on coming back (2,952 to 3,435); half a gigabyte less on the Iris Xe. The same fault as W28. |
-| J17. A scene starts on another lens than its first camera | Found 12 December from the test machines' numbers. Jungle Ruins starts in Fly at "The ruins" with the scene's 50 degrees, and the camera of that name is 37. The rule draws 12,903 copies through the one and 16,169 through the other, which read as the rule depending on what a session had done before. It does not. `state` and `measure` now carry `view` (position, heading, field of view, mode). Whether a scene should start on its first camera's lens is open. |
-| J18. Plants come and go with where one looks | Open. **Seen in a window** (12 December): plants appear and disappear with the look direction and the position. Not reproduced or measured; the test machines' pictures were taken standing still. Set aside for a later pass on the whole scene. |
-| J19. Walking makes the machine stall | Open. **Seen in a window** (12 December), on an RTX 4090: the frame stalls while walking. The rule chooses again what is drawn as the view moves, and each copy drawn is an entity (J11); what the stall is made of has not been measured. Set aside with J18. |
+| F1. Light under the canopy | Open. The canopy's shade takes the sky's light off the floor; nothing puts back the light the leaves send down, bounced and through them, so the shaded floor is grey where a forest's is green and brown. |
+| F2. Grass under the canopy | Open. The shade is the ground's; the grass on it is lit as under an open sky. |
+| F3. The far forest | Open. Past the terrain's 300 m the view meets the atmosphere's own ground, a pale band at the horizon from the high camera. No impostors for far trees. |
+| F4. The stream takes its time | As meant: water let in at the source reaches the ford in about 90 seconds, and the pond after that. Before then the ford's camera shows a dry bed. |
+| F5. Water under the canopy | Open. The stream reflects the sky's light where the canopy is over it, so it reads pale where it ought to be dark. Water that fills has no mirror. |
+| F6. Levels change at once | Open, as in Jungle Ruins: no cross-fade between a plant's levels. |
+| F7. Entities are the limit | Open, as in Jungle Ruins: one entity for each mesh of each copy drawn. The Forest places 62,319 copies. |
+| F8. Seen on one GPU | Open. Pictures on the RTX 4090 under Vulkan only. |
+| F9. Plants that come and go, stalls while walking | Seen in Jungle Ruins (12 December), not yet looked for in the Forest. |
 
-## Sponza: set aside until Jungle Ruins has had its first pass
+## Sponza: set aside
 
-Decided 11 December: Jungle Ruins comes first; these are picked up after it.
+Decided 11 December: the forest demo comes first; these are picked up after it.
 Each is what the test machines reported on its own GPUs, or what is still unbuilt.
 
 | Issue | State |
@@ -266,13 +249,13 @@ Each is what the test machines reported on its own GPUs, or what is still unbuil
 These are known not to have been exercised, separate from the defects above.
 
 - Weather has been seen on NVIDIA under Vulkan and DX12, Iris Xe, RADV and
-  Metal. The roof test works in Sponza on all of them and not under Jungle
-  Ruins' trees on any (J13).
+  Metal. The roof test works in Sponza on all of them; under the Forest's
+  trees it has not been tried on any.
 - The Range has run on the RTX 4090 under Vulkan, offscreen, and nowhere
   else; nobody has looked at it in a window.
-- Nobody has watched Jungle Ruins while walking through it: the test machines moved
-  the camera in stills, so whether frames hitch as cells come in, and how
-  plants look as their level changes, is known from the development machine only.
+- Nobody has watched the Forest on the test machines: whether frames hitch
+  as cells come in, and how plants look as their level changes, is known
+  from the development machine only.
 - The Iris Xe has no walk and no Ultra measured; nothing has Ultra but
   the BC-250 and the RTX 4090.
 - Water has been seen on the RTX 4090 under Vulkan only.
@@ -558,7 +541,6 @@ alone did not settle. None is changed yet.
 | remaining-work.md | Effects: "no scene switches on" | The Graphics menu has lens rows and the Proving Ground has decals. |
 | remaining-work.md | The package is "not rebuilt since packs" | `xtask` has `--link-packs` and a commit cites a test build. |
 | remaining-work.md | BC-250: "unknown until available" | Its results are in the tables above that line. |
-| remaining-work.md | J13 "Done" | J7 says the roof test "does not keep the rain out". |
 | remaining-work.md | "Nothing here is started" (requested 2026-12-06) | A Solari row under it is marked done. |
 | remaining-work.md | Whether frame-generation pictures of the Range exist | Two rows disagree. |
 | foundation-and-benchmark.md | Section 4 "VRAM budgets", section 5 "in progress" | `gpu_memory/` is built. |

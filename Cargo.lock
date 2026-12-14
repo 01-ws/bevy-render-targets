@@ -1716,8 +1716,12 @@ dependencies = [
  "bevy",
  "bevy_cortao",
  "bevy_render_packs",
+ "bevy_render_scatter",
+ "bevy_terrain",
  "bevy_textures",
  "bevy_upscalers",
+ "bevy_vegetation",
+ "bevy_water2",
  "naga",
  "objc2-metal 0.3.2",
  "pollster",
@@ -1941,6 +1945,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_terrain"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_textures",
+]
+
+[[package]]
 name = "bevy_text"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2147,6 +2159,14 @@ dependencies = [
  "indexmap",
  "serde",
  "thread_local",
+]
+
+[[package]]
+name = "bevy_vegetation"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_textures",
 ]
 
 [[package]]

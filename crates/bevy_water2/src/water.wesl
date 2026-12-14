@@ -27,8 +27,9 @@ struct WaterUniform {
     /// xy: the flow (world X and Z), m/s. z: the larger ripples' size, m.
     /// w: how steep the ripples are.
     flow: vec4<f32>,
-    /// x: foam, 0 to 1. y: rain, 0 to 1. z: 1 while there is a mirror
-    /// picture. w: how far ripples push the mirror picture about.
+    /// x: foam, 0 to 1. y: rain, 0 to 1. z: 0 with no mirror picture, 1
+    /// with one, 2 with one that has the sky drawn in it. w: how far ripples
+    /// push the mirror picture about.
     look: vec4<f32>,
     /// rgb: the colour of the water's own body, what it scatters back.
     /// a: how far one sees into it, in metres.
@@ -618,6 +619,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let tilt = slope + clamp(sea.slope, vec2<f32>(-0.3), vec2<f32>(0.3));
         at += vec2<f32>(tilt.x, -tilt.y) * water.look.w / (1.0 + distance * 0.04);
         mirrored = textureSampleLevel(mirror_texture, ripple_sampler, clamp(at, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        // With the sky drawn in it (look.z 2), the picture is whole: the sky
+        // is drawn with no coverage, but it is there.
+        if water.look.z > 1.5 {
+            mirrored.a = 1.0;
+        }
         mirrored.a = clamp(mirrored.a, 0.0, 1.0) * (1.0 - foam);
     }
     // Where the mirror has the scene, the sky's light is not also reflected.

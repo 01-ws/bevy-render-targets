@@ -74,7 +74,7 @@
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
-    camera::visibility::NoFrustumCulling,
+    camera::visibility::{NoFrustumCulling, RenderLayers},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
@@ -92,7 +92,7 @@ pub mod rings;
 pub mod swell;
 pub mod under;
 
-pub use bed::{Bed, NotBed};
+pub use bed::{Bed, BedGiven, NotBed};
 pub use fill::{Filled, Fills, Spring};
 pub use mirror::{MirrorCamera, WaterViewer};
 pub use rings::{Rings, Splash, Stirs};
@@ -109,12 +109,14 @@ impl Plugin for WaterPlugin {
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .add_plugins(MaterialPlugin::<WhiteWaterMaterial>::default())
             .add_message::<Splash>()
+            .init_resource::<WaterLayer>()
             .add_systems(Startup, make_ripples)
             .add_systems(
                 Update,
                 (
                     build,
                     bed::survey,
+                    bed::hand_given,
                     fill::run,
                     mirror::maintain,
                     swell::float,
@@ -124,6 +126,21 @@ impl Plugin for WaterPlugin {
                     .chain()
                     .in_set(WaterSystems),
             );
+    }
+}
+
+/// The render layer the water is drawn on. A mirror stands under the water
+/// ([`mirror`]) and must not see the water's own underside, which would
+/// cover all it is there to show, so the water has a layer of its own: the
+/// [`WaterViewer`] is given it, the mirror is not. Another camera that should
+/// see water needs it in its `RenderLayers` too. Layer 9 unless the app
+/// inserts its own.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaterLayer(pub usize);
+
+impl Default for WaterLayer {
+    fn default() -> Self {
+        Self(9)
     }
 }
 
@@ -263,8 +280,9 @@ pub(crate) struct WaterUniform {
     /// xy: the flow (world X and Z), m/s. z: the larger ripples' size, m.
     /// w: how steep the ripples are.
     flow: Vec4,
-    /// x: foam, 0 to 1. y: rain, 0 to 1. z: 1 while there is a mirror
-    /// picture. w: how far ripples push the mirror picture about.
+    /// x: foam, 0 to 1. y: rain, 0 to 1. z: 0 with no mirror picture, 1
+    /// with one, 2 with one that has the sky drawn in it. w: how far ripples
+    /// push the mirror picture about.
     look: Vec4,
     /// rgb: the colour of the water's own body. a: how far one sees into
     /// it, in metres.
@@ -322,9 +340,22 @@ pub struct WaterSurface {
 }
 
 impl WaterSurface {
-    pub(crate) fn set_mirror(&mut self, picture: Option<Handle<Image>>) {
-        self.uniform.look.z = if picture.is_some() { 1.0 } else { 0.0 };
+    /// The mirror picture, and whether the sky is drawn in it (Bevy's
+    /// atmosphere draws it with no coverage, so the shader cannot tell it
+    /// from nothing by the picture alone).
+    pub(crate) fn set_mirror(&mut self, picture: Option<Handle<Image>>, sky: bool) {
+        self.uniform.look.z = match (&picture, sky) {
+            (None, _) => 0.0,
+            (Some(_), false) => 1.0,
+            (Some(_), true) => 2.0,
+        };
         self.mirror = picture;
+    }
+
+    /// What [`Self::set_mirror`] was last given: the picture, and whether
+    /// the sky is in it.
+    pub(crate) fn mirror_of(&self) -> (Option<&Handle<Image>>, bool) {
+        (self.mirror.as_ref(), self.uniform.look.z > 1.5)
     }
 
     /// What the sheet's settings say, leaving what the plugin has found
@@ -332,6 +363,7 @@ impl WaterSurface {
     fn set_water(&mut self, water: &Water) {
         let kept = self.uniform;
         self.uniform = uniform(water, kept.look.z > 0.5);
+        self.uniform.look.z = kept.look.z;
         self.uniform.sheet.z = kept.sheet.z;
         self.uniform.grid = kept.grid;
         self.uniform.rings = kept.rings;
@@ -687,6 +719,7 @@ fn build(
     >,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<WaterMaterial>>,
+    layer: Res<WaterLayer>,
 ) {
     let Some(ripples) = ripples else {
         return;
@@ -728,6 +761,7 @@ fn build(
                     // The shader moves the sheet out of the flat box its
                     // mesh has.
                     NoFrustumCulling,
+                    RenderLayers::layer(layer.0),
                     Rings::default(),
                     Built {
                         shape,
@@ -975,7 +1009,7 @@ mod tests {
         };
         let bed = Bed::empty(Vec2::new(3.0, 4.0), Vec2::splat(10.0), 0.3, 0.5);
         surface.set_bed(Some(&bed), Some(Handle::default()));
-        surface.set_mirror(Some(Handle::default()));
+        surface.set_mirror(Some(Handle::default()), false);
         surface.set_water(&Water { rain: 1.0, ..water });
         assert_eq!(surface.uniform.look.y, 1.0);
         assert_eq!(surface.uniform.look.z, 1.0);

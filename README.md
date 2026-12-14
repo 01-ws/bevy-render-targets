@@ -35,6 +35,8 @@ asset, and how each is handled.
 | [`bevy_render_packs`](crates/bevy_render_packs/README.md) | Scene packs: a scene as a folder with a manifest, found at run time ([docs/packs.md](docs/packs.md)). |
 | [`bevy_render_weather`](crates/bevy_render_weather/README.md) | Weather: rain, wet surfaces, fog, cloud cover, the sun's and sky's light, wind and lightning from one state ([docs/weather.md](docs/weather.md)). |
 | [`bevy_textures`](crates/bevy_textures/README.md) | How textures are laid over surfaces: any `StandardMaterial` without its repeat (cells that shift and turn their own copy), at sizes that grow with distance, with a wander in brightness, in the main pass and the prepass alike. |
+| [`bevy_terrain`](crates/bevy_terrain/README.md) | Ground made while the game runs: a heightfield from noise and hand-laid shapes (hills, a flat, a stream's course, a path, a rim), up to eight layers laid by slope, height and the shapes' marks and blended by their height maps, chunks at four levels of detail, and the shade of a canopy ([docs/terrain.md](docs/terrain.md)). |
+| [`bevy_vegetation`](crates/bevy_vegetation/README.md) | Trees and grass grown while the game runs: broadleaved trees by space colonisation, conifers in whorls, tufts of grass, at four levels of detail, with leaf cards cut from a texture atlas and swaying in the wind ([docs/vegetation.md](docs/vegetation.md)). |
 | [`bevy_water2`](crates/bevy_water2/README.md) | Water: a sheet that lies level or carries a swell, eases its waves over a shore, foams, floats things, takes rings and wakes, fills a space from a spring, and mirrors the scene ([docs/water.md](docs/water.md)). |
 | [`bevy_render_geometry_cache`](crates/bevy_render_geometry_cache/README.md) | Geometry caches: plays a mesh that is a different mesh every frame, such as a simulated flood ([docs/geometry-cache.md](docs/geometry-cache.md)). |
 | [`bevy_render_scatter`](crates/bevy_render_scatter/README.md) | Scatter: a scene's whole placement of a few meshes many times (a forest, grass). One rule decides as the game runs what of it to draw, from each copy's size on screen: its level of detail, how many, which cells. One detail setting, reported with every measurement ([docs/scatter.md](docs/scatter.md)). |
@@ -103,6 +105,8 @@ denoised scaler.
 | Layers | Parts of a scene switched in and out while it runs (Sponza's curtains, ivy, cypress, candles, high water) | Validated on the same. |
 | [Weather](docs/weather.md) | `bevy_render_weather`: rain kept out from under roofs, wet surfaces, mist, cloud, lightning, from one state | Implemented. Run on NVIDIA under Vulkan and on Metal; other backends are being checked. |
 | Texturing of surfaces | `bevy_textures`: cells (hex tiling), sizes that grow with distance, and a wander in brightness, for every map of a material; a pack's `[[material]]` asks for it with `textured` | Implemented. Run on NVIDIA under Vulkan; other backends are in testing. |
+| [Terrain](docs/terrain.md) | `bevy_terrain`: a heightfield from noise and hand-laid shapes, layers laid by rules and blended by height, chunks at four levels of detail, a canopy's shade on the ground; a pack's `[terrain]` | Implemented. Run on NVIDIA under Vulkan |
+| [Vegetation](docs/vegetation.md) | `bevy_vegetation`: broadleaved trees, conifers and grass grown from their branching, four levels of detail, wind; placed by `bevy_render_scatter`'s growth rules; a pack's `[[species]]` and `[[growth]]` | Implemented. Run on NVIDIA under Vulkan |
 | [Water](docs/water.md) | `bevy_water2`: a swell that moves the surface, its height for the game, floating things, a shore, foam, rings and wakes, water that fills a space, flow, depth, rain rings, a planar reflection and the view from under it | Implemented. Run on NVIDIA under Vulkan; other backends are in testing. |
 | [Animated files](docs/animation.md) | A pack's glTF animation played by Bevy's own animation player | Implemented. Run on NVIDIA under Vulkan. |
 | [Geometry caches](docs/geometry-cache.md) | `bevy_render_geometry_cache`: a simulated mesh sequence played from a compact file (a 5.5 GB fluid simulation as published is 592 MB as played) | Implemented. Run on NVIDIA under Vulkan. |
@@ -151,11 +155,11 @@ manifest. The names are under [Locking targets out](#locking-targets-out).
 
 ## Getting started
 
-Everything needed to build and run is in this repository, with two demos:
-the Proving Ground (MIT) and the Harbour (MIT, with CC0 materials from
-ambientCG). The demo downloads the Classroom and Sponza from
-their publishers when asked. The Bistro and Jungle Ruins are packs put into
-`packs/` by hand ([docs/packs.md](docs/packs.md)). The vendor SDKs are
+Everything needed to build and run is in this repository, with three demos:
+the Proving Ground (MIT), the Harbour and the Forest (MIT, with CC0
+materials from ambientCG). The demo downloads the Classroom and Sponza from
+their publishers when asked. The Bistro is a pack put into `packs/` by hand
+([docs/packs.md](docs/packs.md)). The vendor SDKs are
 not in the repository. On Windows x64 the demo's default build provisions
 the pinned FSR 4 and XeSS runtimes; DLSS is downloaded by the `dlss` feature.
 
@@ -284,7 +288,7 @@ kept from one run to the next.
 | Proving Ground | Two yards made by script. The Gallery, every kind of surface side by side ([docs/gallery.md](docs/gallery.md)); and the Range, things that move at speeds one can name: charts on carts, a fence, thin posts and wires, a fan, lights in the dark, glass, sparks, a flag ([docs/range.md](docs/range.md)) | With the demo (made by a script in this repository, MIT) |
 | Harbour | A beach, a pier, a jetty and a basin, made by script, on water computed while it runs: a swell that eases over the shore, things that float, a launch that leaves a wake, and a basin that fills and drains ([docs/harbour.md](docs/harbour.md)) | With the demo |
 | Bistro | A Paris street corner and the dining room behind its windows, by day and by night | As a pack, installed by hand for now |
-| Jungle Ruins | Intel's stepped pyramid in a river forest: terrain, all 8.67 million of its scattered plants with the detail chosen as it runs, and the weather over it | As a pack, installed by hand for now |
+| Forest | A valley the engine makes as it runs: ground from noise and hand-laid shapes, spruces and broadleaved trees grown from their branching, grass and boulders placed by rules, a stream that runs down its bed and a pond that mirrors the trees ([docs/forest.md](docs/forest.md)) | With the demo |
 | Sponza | Intel's Sponza with four of its add-ons as layers (curtains, ivy, a cypress, ten thousand candles) and the engine's own water in the court: standing as High water, or let in to run over the floor as Flood. Intel's explosion is planned, not built | As a pack, downloaded from Intel |
 
 In a scene, a menu bar at the top (General, Scene, Graphics, Display, Debug)
@@ -373,6 +377,9 @@ And the notes on what a scene is made of and how the demo is driven:
 - [Scene packs](docs/packs.md)
 - [The Range](docs/range.md): the Proving Ground's yard of things that move
 - [Scatter](docs/scatter.md)
+- [Terrain](docs/terrain.md)
+- [Vegetation](docs/vegetation.md)
+- [The Forest](docs/forest.md): the terrain and vegetation demo
 - [Weather](docs/weather.md)
 - [Water](docs/water.md)
 - [The Harbour](docs/harbour.md): the water demo

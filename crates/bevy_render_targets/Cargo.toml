@@ -13,6 +13,10 @@ bevy = "0.20.1"
 bevy_cortao = { path = "../bevy_cortao" }
 bevy_render_packs = { path = "../bevy_render_packs", optional = true }
 bevy_textures = { path = "../bevy_textures", optional = true }
+bevy_terrain = { path = "../bevy_terrain", optional = true }
+bevy_vegetation = { path = "../bevy_vegetation", optional = true }
+bevy_render_scatter = { path = "../bevy_render_scatter", optional = true }
+bevy_water2 = { path = "../bevy_water2", optional = true }
 bevy_upscalers = { path = "../bevy_upscalers", optional = true, default-features = false, features = ["fsr", "ui"] }
 # The GPU memory budget (src/gpu_memory/query.rs) is read through wgpu-hal:
 # wgpu 30 has no safe API for it. The backends named per target below are the
@@ -36,9 +40,18 @@ objc2-metal = "0.3"
 default = []
 # What a scene pack's manifest says beyond its files, made into the scene
 # (src/dress.rs): lamps, decals, material extras, a camera's effects. Area
-# lights need Bevy's lookup tables for them, and how a material's textures
-# are laid is bevy_textures'.
-packs = ["dep:bevy_render_packs", "dep:bevy_textures", "bevy/area_light_luts"]
+# lights need Bevy's lookup tables for them, how a material's textures are
+# laid is bevy_textures', and ground and what grows on it are bevy_terrain's,
+# bevy_vegetation's and the scatter crate's; water over it is bevy_water2's.
+packs = [
+    "dep:bevy_render_packs",
+    "dep:bevy_textures",
+    "dep:bevy_terrain",
+    "dep:bevy_vegetation",
+    "dep:bevy_render_scatter",
+    "dep:bevy_water2",
+    "bevy/area_light_luts",
+]
 # FSR 3.1 + (optionally) DLSS through our own upscaler crate.
 upscaling = ["dep:bevy_upscalers"]
 # Statically linked DXC, so FSR's subgroup shaders compile on DX12 (FXC

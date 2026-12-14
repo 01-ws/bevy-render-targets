@@ -222,7 +222,7 @@ took beyond it). Besides:
 | --- | --- |
 | `settings` | Every `bistro.set` key and what it is set to |
 | `camera`, `camera_name` | The static camera last gone to. The view may have left it since: see `view` |
-| `view` | Where the view is and through what lens: `position`, `yaw_deg`, `pitch_deg`, `fov_degrees`, `mode` (`static`, `walk`, `fly`). Every scene starts in `fly`, at its first camera's place but with the scene's field of view and not that camera's own (Jungle Ruins: 50 degrees, where "The ruins" is 37). What a scene draws follows the lens, so go to a camera by name before a measurement that is to be compared with another |
+| `view` | Where the view is and through what lens: `position`, `yaw_deg`, `pitch_deg`, `fov_degrees`, `mode` (`static`, `walk`, `fly`). Every scene starts in `fly`, at its first camera's place but with the scene's field of view and not that camera's own. What a scene draws follows the lens, so go to a camera by name before a measurement that is to be compared with another |
 | `quality_held` | The quality the gate holds the camera at, when the one asked for does not fit |
 | `window` | `fullscreen` or `windowed` |
 | `exposure_ev100` | The camera's exposure |

@@ -1,9 +1,9 @@
 # Packs that are not hosted yet
 
-Two packs are not in this repository and are not hosted anywhere yet: the
-Bistro and Jungle Ruins. This folder holds their small files (manifest, title
-picture, credits). The large files are made by scripts from their publishers'
-downloads.
+One pack is not in this repository and is not hosted anywhere yet: the
+Bistro. This folder holds its small files (manifest, title picture,
+credits). The large files are made by a script from its publisher's
+download.
 
 The demo looks for an installed pack in `packs/<id>/`, which Git ignores
 ([docs/packs.md](../../docs/packs.md)). A pack that is not there is not
@@ -12,7 +12,6 @@ listed. The Proving Ground, the Classroom and Sponza need none of this.
 | What | Where the demo expects it | Small files here | Large files made by |
 | --- | --- | --- | --- |
 | Bistro | `packs/bistro/` | `bistro/` | `scripts/fetch_bistro.ps1` |
-| Jungle Ruins | `packs/jungle-ruins/` | `jungle-ruins/` | `scripts/jungle-ruins/` |
 
 The manifests here are the ones to edit. A copy in `packs/<id>/` is an
 installed copy.
@@ -31,26 +30,6 @@ result is about 2 GB.
 
 The script wrote to `assets\bistro` until 13 December 2026. It has not been
 run since it was pointed at `packs\bistro`.
-
-## Jungle Ruins
-
-The source is Intel's Jungle Ruins 1.0.1b, from the Intel Sample Library
-(`jungle-ruins/credits_license.txt`). Each script's first lines give its
-command. They were run by hand, in this order:
-
-1. `extract_jungle.py`: takes the Blender library and the textures out of
-   Intel's archive.
-2. `jungle_scene.py` (inside Blender): `terrain.glb` and `ruins.glb`.
-3. `jungle_dump.py` (inside Blender): every placed copy, as arrays.
-4. `jungle_prototypes.py` (inside Blender): `protos/*.glb`, with their levels
-   of detail.
-5. `jungle_tables.py`: `scatter/*.scatter`.
-6. `fix_glb.py`: puts right what Blender's exporter writes for the
-   materials.
-
-Put the results and the small files from `scripts/packs/jungle-ruins` into
-`packs/jungle-ruins/`. The result is about 1 GB. No single command runs the
-six steps, and they have not been run again from a clean download.
 
 ## One file for a host
 

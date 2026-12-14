@@ -27,10 +27,11 @@ dist/Bistro/bistro_demo.exe --benchmark          # one camera tour, result in th
 
 - **Assets** are in `assets/`. All but the Proving Ground are third-party
   work under their own licences ([assets/README.md](assets/README.md)). The
-  Proving Ground is the one demo whose files are here. The Classroom and
-  Sponza have their manifests here, and the demo downloads their files from
-  their publishers. The Bistro and Jungle Ruins are packs in repositories of
-  their own ([docs/packs.md](docs/packs.md)) and carry their own licence
+  Proving Ground, the Harbour and the Forest are the demos whose files are
+  here (the Harbour's and the Forest's materials are ambientCG's, CC0). The
+  Classroom and Sponza have their manifests here, and the demo downloads
+  their files from their publishers. The Bistro is a pack in a repository
+  of its own ([docs/packs.md](docs/packs.md)) and carries its own licence
   files. The Bistro is CC BY 4.0, which asks for changes to be stated: after a change to
   `scripts/prepare_bistro.js` or `crates/bistro_texprep`, update
   `ATTRIBUTION.md` in the Bistro's pack (`bevy-brt-demo-bistro`).

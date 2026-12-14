@@ -14,7 +14,8 @@ import bevy_pbr::{
     },
     decal::clustered::apply_decals,
 };
-import bevy_textures::laying::{Reading, readings, reading_count, brightness, turned_tangent, distance_to};
+import bevy_textures::lay::{Reading, turned_tangent, distance_to};
+import bevy_textures::laying::{laid_readings, laid_count, laid_brightness};
 
 /// What Bevy makes of the material at one reading.
 fn read_at(in: VertexOutput, is_front: bool, reading: Reading) -> PbrInput {
@@ -27,8 +28,8 @@ fn read_at(in: VertexOutput, is_front: bool, reading: Reading) -> PbrInput {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    let list = readings(in.uv, distance_to(in.world_position.xyz));
-    let count = reading_count();
+    let list = laid_readings(in.uv, distance_to(in.world_position.xyz));
+    let count = laid_count();
 
     var pbr_input = read_at(in, is_front, list[0]);
     var base_color = pbr_input.material.base_color * list[0].share;
@@ -67,7 +68,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.clearcoat_N = normalize(clearcoat_normal);
 }
 
-    let shade = brightness(in.world_position.xyz);
+    let shade = laid_brightness(in.world_position.xyz);
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade, pbr_input.material.base_color.a);
 
     pbr_input.material.base_color = alpha_discard(

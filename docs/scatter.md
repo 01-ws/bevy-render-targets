@@ -7,7 +7,8 @@ down, and decides as the game runs what of it to draw, from where the camera
 is. Nothing is chosen for a camera or a GPU when the files are made.
 
 It draws nothing itself. Each copy that is drawn is an ordinary entity with
-a `Mesh3d` and a `StandardMaterial`, and Bevy does the rest: it draws
+a `Mesh3d` and a material (a glTF file's `StandardMaterial`, or any material
+the game makes its parts with), and Bevy does the rest: it draws
 entities that share a mesh and a material together as instances and culls
 them on the GPU.
 
@@ -20,9 +21,32 @@ app.insert_resource(ScatterDetail::HIGH);
 commands.spawn((Camera3d::default(), ScatterViewer));
 commands.spawn(Scatter {
     table: asset_server.load("forest.scatter"),
-    prototypes: asset_server.load("trees.glb"),
+    prototypes: Some(asset_server.load("trees.glb")),
 });
 ```
+
+## Where the copies come from
+
+- **A file.** A `.scatter` table (below) holds every copy the scene's author
+  put down, and the named meshes of a glTF file are its kinds, each with its
+  levels of detail.
+- **Growth.** A `GrowthRule` says how a kind grows: how many to a square
+  metre at most, how far apart, how large, how far it leans, how much it
+  lies with the ground, and the radius it keeps clear round itself. `grow`
+  places the copies of every rule over an area, asking the game for each
+  place how high the ground is, which way it faces, and how well the kind
+  does there (0 on a path, 1 in a clearing). Rules are grown largest
+  footprint first, and a copy with a footprint keeps every later one out of
+  it: no tree grows in another's trunk. The same seed places the same
+  copies on every machine. `ScatterTable::from_copies` makes the table.
+- **Parts made in code.** `ScatterParts<M>` gives each kind its levels as
+  meshes and materials of any material `M`, in place of a glTF file
+  (`ScatterMaterialPlugin<M>` adds the systems for it). The Forest's plants
+  are `bevy_vegetation`'s, drawn with its swaying material
+  ([vegetation.md](vegetation.md)); a pack says where they grow with
+  `[[growth]]` ([packs.md](packs.md)).
+
+Either way the rule below decides what is drawn.
 
 ## The rule
 
@@ -74,8 +98,8 @@ puts both into every `measure` and `state` (`scatter.detail`,
 - At most 24,000 entities are spawned in a frame, the nearest first; the
   rest wait a frame.
 
-Walking fifty metres through Jungle Ruins at Medium on an RTX 4090: no
-frame over 3 ms, none counted as a stall.
+Walking fifty metres at Medium through a converted scene of 8.67 million
+copies (below) on an RTX 4090: no frame over 3 ms, none counted as a stall.
 
 ## The file
 
@@ -107,32 +131,23 @@ prototypes are the named meshes of a glTF file; a level names one.
 - **Levels change at once.** There is no cross-fade between two levels of a
   run; Bevy's `VisibilityRange` would give one at the cost of both levels in
   the world.
-- **Nothing sways.**
+- **Swaying is the material's.** A copy sways if its material does:
+  `bevy_vegetation`'s plants do, a glTF file's meshes do not.
 
-## Making the files: Jungle Ruins
+## Measured
 
-Intel's scene is 8,674,676 copies of 53 meshes in USD point instancers, over
-a terrain four kilometres across (the forests reach eight). It was made for
-path tracing: a tree is a third of a million triangles, and there are no
-levels of detail.
+The numbers here were taken on a converted scene of 8,674,676 copies of 53
+meshes over a terrain four kilometres across: Intel's Jungle Ruins, made for
+path tracing (a tree a third of a million triangles, no levels of detail),
+with every mesh given its levels by one rule, a third of the triangles at
+each step. The scene was dropped on 13 December, when the Forest replaced
+it; what they say of the crate stands.
 
-The pack carries **all of the copies**, in eleven tables (277 MB), and
-every mesh with its levels made by one rule, the same for each
-(`scripts/jungle-ruins/`):
+On an RTX 4090 at 1600x900, offscreen, clear sky, from the scene's authored
+view (a 37 degree lens, where the rule asks for most) and from high over
+it:
 
-| Script | What it does |
-| --- | --- |
-| `jungle_dump.py` | Reads every point instancer once (in Blender, for USD) and keeps the copies as arrays. |
-| `jungle_prototypes.py` | For each mesh the instancers name, level 0 is the mesh as modelled. Each level after it has a third of the triangles of the one before (edge collapse; where a leaf card cannot go below its two triangles, cards are dropped and the rest enlarged). No level drops more than half the cards. A level of more than 150 thousand triangles is not kept (Bevy holds every mesh of a file in GPU memory, and a tree as modelled is one only a camera inside its crown would call for). Textures are scaled to 2048 pixels for a mesh over four metres and 1024 for the rest. |
-| `jungle_tables.py` | Sorts every copy into cells. The one number it chooses is the side of a cell: four times the middle copy's bounding radius, as a power of two from 4 to 32 metres. |
-| `fix_glb.py` | Puts right what Blender's exporter writes for leaves (a cut-out written as blended, translucency written as glass, everything double-sided). |
-| `jungle_scene.py`, `extract_jungle.py` | The ground, the pyramid and the banyan; and the list of what the library holds. |
-
-Measured on an RTX 4090 at 1600x900, offscreen, clear sky, from the authored
-view ("The ruins", a 37 degree lens, where the rule asks for most) and from
-the top of the pyramid:
-
-| Detail | The ruins | From the top | Triangles, entities (the ruins) |
+| Detail | The authored view | From high | Triangles, entities (the authored view) |
 | --- | --- | --- | --- |
 | Low | 357 fps | 379 fps | 7.5 million, 28 thousand (scale 0.64) |
 | Medium | 290 fps | 330 fps | 19.5 million, 57 thousand (scale 0.64) |
@@ -141,8 +156,8 @@ the top of the pyramid:
 
 Rain at Medium: 242. GPU memory 3.0 to 3.7 GB.
 
-The test machines, 12 December, at 1600x900 in a window, frames a second at "The
-ruins" (and from the top of the pyramid):
+The test machines, 12 December, at 1600x900 in a window, frames a second at
+the authored view (and from high over it):
 
 | GPU | Low | Medium | High | Ultra |
 | --- | --- | --- | --- | --- |
@@ -155,27 +170,20 @@ ruins" (and from the top of the pyramid):
 What they say:
 
 - **The rule draws the same thing everywhere.** At Low every machine has
-  16,169 copies and 7,468,961 triangles at "The ruins"; no frame was counted
+  16,169 copies and 7,468,961 triangles at the authored view; no frame was counted
   as a stall on any of them, and each waits on its GPU (the main thread is 3
   to 9 ms).
-- **On the two smallest GPUs the rule does not reach what costs.** From the
-  top at Low the A18 Pro draws 3.0 million triangles where "The ruins" has
-  7.5, and gains two frames a second (the Iris Xe: one). What the frame goes
+- **On the two smallest GPUs the rule does not reach what costs.** From
+  high at Low the A18 Pro draws 3.0 million triangles where the authored view
+  has 7.5, and gains two frames a second (the Iris Xe: one). What the frame goes
   to there is not the triangles and copies this rule decides. It was
   measured the same day: pixels. A quarter of them is worth 37% on the A18
   Pro and 38% on the Iris Xe, shadows and ambient occlusion 12 to 27% each,
   and Sponza, which has no plants, is the slower scene on both. A small GPU
-  wants fewer pixels before it wants fewer plants
-  ([remaining-work.md](remaining-work.md), J15).
+  wants fewer pixels before it wants fewer plants.
 - **Where to start is not a matter of whose memory the GPU uses.** The demo
   starts at Low on a GPU that shares the system's memory. The BC-250 is one
   and holds 60 at Medium; the A18 Pro and the Iris Xe are two more and hold
   30 at nothing.
 - **Iris Xe at High**: 6 frames a second, four stalls, a frame of 347 ms,
   and then the demo quit with no line in its log.
-
-The pack's first pass (11 December) chose 100 thousand copies and their
-meshes by hand, from the authored view alone: 57 million triangles whatever
-the GPU, 100 frames a second on the RTX 4090, and 9 on an RTX 3050 Ti, 16 on
-an AMD BC-250, 6 on an Apple A18 Pro, 4 on Iris Xe, each of them waiting on
-its GPU. That is what this replaced.

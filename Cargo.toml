@@ -7,6 +7,8 @@ members = [
     "crates/bevy_render_weather",
     "crates/bevy_water2",
     "crates/bevy_textures",
+    "crates/bevy_terrain",
+    "crates/bevy_vegetation",
     "crates/bevy_render_geometry_cache",
     "crates/bevy_render_scatter",
     "crates/bistro_demo",

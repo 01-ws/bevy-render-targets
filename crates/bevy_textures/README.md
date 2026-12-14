@@ -27,4 +27,10 @@ Measured on a sand texture that repeats every 3.5 m, seen from 30 m above:
 the picture matched itself, shifted by one repeat, at 0.58 as the material
 came; at 0.01 with cells.
 
+Bevy makes no mip levels for a JPEG or a PNG. `with_mips` makes them on the
+CPU, in linear light for colour; `with_mips_keeping_coverage` makes them for
+a cut-out (leaves, grass) so that each level is as much leaf as the full
+size, and a far crown does not thin; `stacked` makes a texture array with
+its levels. `WantMips` gives an image its levels as it loads.
+
 It builds against unpatched Bevy and needs nothing else of this repository.

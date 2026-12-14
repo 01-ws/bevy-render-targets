@@ -324,6 +324,10 @@ fn track_scene(
     mut scene: ResMut<SceneReady>,
     pending: Query<(), With<SceneLightsPending>>,
     roots: Query<Has<SceneInstanced>, With<WorldAssetRoot>>,
+    landscapes: Query<
+        Has<bevy_render_targets::landscape::Planted>,
+        With<bevy_render_targets::landscape::Landscape>,
+    >,
     selected: Option<Res<crate::scenes::SelectedScene>>,
 ) {
     if scene.ready {
@@ -334,8 +338,10 @@ fn track_scene(
         scene.ready = true;
         return;
     }
-    scene.roots = roots.iter().count();
-    scene.instanced = roots.iter().filter(|instanced| *instanced).count();
+    // Ground the engine makes is placed once what grows on it is.
+    scene.roots = roots.iter().count() + landscapes.iter().count();
+    scene.instanced = roots.iter().filter(|instanced| *instanced).count()
+        + landscapes.iter().filter(|planted| *planted).count();
     scene.lights_pending = pending.iter().count();
     scene.ready = scene.roots > 0 && scene.instanced == scene.roots && scene.lights_pending == 0;
 }

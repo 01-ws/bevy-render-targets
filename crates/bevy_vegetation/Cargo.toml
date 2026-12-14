@@ -1,0 +1,15 @@
+[package]
+name = "bevy_vegetation"
+version = "0.1.0"
+edition = "2024"
+description = "Plants for Bevy, grown in code: spruces and broadleaved trees from their branching, tufts of grass, at several levels of detail, from leaf, needle and bark textures; swaying in the wind, in their shadows too."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "vegetation", "trees", "foliage", "procedural"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"
+bevy_textures = { path = "../bevy_textures" }

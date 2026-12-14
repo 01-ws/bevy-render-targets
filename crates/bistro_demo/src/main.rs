@@ -373,6 +373,7 @@ fn main() -> AppExit {
                 scenes::rise_water,
                 scenes::rain_on_water,
                 scenes::turn_springs,
+                scenes::blow_with_the_weather,
             )
                 .after(bevy_render_weather::WeatherSystems)
                 .before(bevy_water2::WaterSystems),
@@ -1432,7 +1433,10 @@ pub(crate) fn spawn_demo_pipeline(
             RenderLayers::from_layers(&[0, clouds::CLOUD_LAYER, RAIN_LAYER]),
             bevy_render_weather::WeatherCamera,
             bevy_render_scatter::ScatterViewer,
-            bevy_water2::WaterViewer,
+            (
+                bevy_water2::WaterViewer,
+                bevy_render_targets::landscape::TerrainViewer,
+            ),
             Projection::Perspective(PerspectiveProjection {
                 fov: definition.fov_degrees.to_radians(),
                 near: 0.1,

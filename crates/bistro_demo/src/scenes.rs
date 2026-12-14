@@ -1200,6 +1200,17 @@ pub fn rise_water(
     }
 }
 
+/// The plants sway in the weather's wind.
+pub fn blow_with_the_weather(
+    weather: Res<bevy_render_weather::Weather>,
+    mut wind: ResMut<bevy_render_targets::landscape::Wind>,
+) {
+    let now = weather.wind();
+    if wind.velocity.distance(now) > 0.01 {
+        wind.velocity = now;
+    }
+}
+
 /// It rains on the water as hard as the weather says.
 pub fn rain_on_water(
     weather: Res<bevy_render_weather::Weather>,
@@ -1287,7 +1298,7 @@ pub fn apply_layers(
                 commands.spawn((
                     bevy_render_scatter::Scatter {
                         table: asset_server.load(&scatter.table),
-                        prototypes: asset_server.load(&scatter.prototypes),
+                        prototypes: Some(asset_server.load(&scatter.prototypes)),
                     },
                     SceneRoot,
                     SceneLayer(index),
@@ -1600,7 +1611,7 @@ pub fn spawn_scene(build: &mut SceneBuild, scene: SceneId) -> SceneDefinition {
                 build.commands.spawn((
                     bevy_render_scatter::Scatter {
                         table: build.asset_server.load(&entry.table),
-                        prototypes: build.asset_server.load(&entry.prototypes),
+                        prototypes: Some(build.asset_server.load(&entry.prototypes)),
                     },
                     SceneRoot,
                 ));
@@ -1626,6 +1637,12 @@ pub fn spawn_scene(build: &mut SceneBuild, scene: SceneId) -> SceneDefinition {
                 if let Some(fills) = water_fills(sheet) {
                     build.commands.entity(water).insert(fills);
                 }
+                if let Some(over) = sheet.above_ground {
+                    build
+                        .commands
+                        .entity(water)
+                        .insert(bevy_render_targets::landscape::AboveGround(over));
+                }
             }
         }
     }
@@ -1650,6 +1667,12 @@ pub fn spawn_scene(build: &mut SceneBuild, scene: SceneId) -> SceneDefinition {
     build
         .commands
         .insert_resource(SceneFloats(pack.manifest.floats.clone()));
+    // Ground the engine makes, and what grows on it.
+    if let Some(ground) =
+        bevy_render_targets::landscape::spawn_landscape(build.commands, build.asset_server, &pack)
+    {
+        build.commands.entity(ground).insert(SceneRoot);
+    }
     dress(build, &pack);
     if pack.manifest.profile == BISTRO_PROFILE {
         build.commands.insert_resource(LayerFiles::default());

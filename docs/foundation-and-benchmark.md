@@ -200,8 +200,8 @@ what Bistro does not:
 
 - a simple scene that loads fast, for quick checks: the Classroom and
   Sponza (in, with six layers), both downloaded from their publishers;
-- dense foliage, alpha, weather and effects: Jungle Ruins, Intel's sample
-  scene (in; what it lacks is in [remaining-work.md](remaining-work.md));
+- dense foliage, alpha, weather and effects: the Forest, grown by the
+  engine as it runs (in; [forest.md](forest.md));
 - a synthetic AO and edge test scene with known answers (not built);
 - an interior that is heavy on indirect light, for ray tracing (the
   Classroom is the interior there is; it has not been set up for this).

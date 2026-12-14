@@ -20,22 +20,30 @@
 //!   oblique clip plane), so the picture begins there.
 //!
 //! The picture is half the viewer's size each way, in the scene's own light
-//! (no tone mapping, the viewer's exposure, its fog and its sky light).
-//! Where it has nothing (the sky), the surface shows the sky's light as any
-//! glossy surface does.
+//! (no tone mapping, the viewer's exposure, its fog and its sky light). Where
+//! the viewer has Bevy's atmosphere, so does the mirror, and the sky is in
+//! the picture: a pond under an open sky is that sky's blue, not the paler
+//! average of the sky light. Where the picture has nothing (a scene with no
+//! sky drawn), the surface shows the sky's light as any glossy surface does.
+//!
+//! The mirror does not see the water itself. From under the surface it
+//! would see the surface's underside, and that would cover everything it is
+//! there to show (at a glance across a pond, all of it). The water is drawn
+//! on its own layer ([`WaterLayer`]); the viewer is given that layer, and the
+//! mirror sees every layer the viewer sees but that one.
 //!
 //! What it costs: the scene is drawn again, with a second set of the sun's
 //! shadow cascades. [`Water::reflect`] is the switch.
 
 use bevy::{
-    camera::{Exposure, Hdr, RenderTarget},
+    camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
-    pbr::DistanceFog,
+    pbr::{AtmosphereSettings, DistanceFog},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
 };
 
-use crate::{Water, WaterMaterial};
+use crate::{Water, WaterLayer, WaterMaterial};
 
 /// The camera whose view the water mirrors: the player's. One at a time.
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -107,7 +115,12 @@ pub(crate) fn maintain(
             Option<&Exposure>,
             Option<&EnvironmentMapLight>,
             Option<Ref<DistanceFog>>,
+            Option<Ref<AtmosphereSettings>>,
         ),
+        (With<WaterViewer>, Without<MirrorCamera>),
+    >,
+    viewer_layers: Query<
+        (Entity, Option<&RenderLayers>),
         (With<WaterViewer>, Without<MirrorCamera>),
     >,
     waters: Query<(
@@ -128,13 +141,29 @@ pub(crate) fn maintain(
             &mut RenderTarget,
             Option<&EnvironmentMapLight>,
             Has<DistanceFog>,
+            Has<AtmosphereSettings>,
+            Option<&RenderLayers>,
         ),
         Without<WaterViewer>,
     >,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<WaterMaterial>>,
+    layer: Res<WaterLayer>,
 ) {
     let viewer = viewers.single().ok();
+
+    // The viewer sees the water's layer; a mirror sees what the viewer sees
+    // but that.
+    let seen = match viewer_layers.single() {
+        Ok((entity, layers)) => {
+            let layers = layers.cloned().unwrap_or_default();
+            if !layers.intersects(&RenderLayers::layer(layer.0)) {
+                commands.entity(entity).insert(layers.clone().with(layer.0));
+            }
+            layers.without(layer.0)
+        }
+        Err(_) => RenderLayers::default().without(layer.0),
+    };
 
     // A mirror whose water is gone, or no longer reflects, goes too.
     for (mirror, of, ..) in &mirrors {
@@ -150,7 +179,7 @@ pub(crate) fn maintain(
     for (entity, water, place, material, fills) in &waters {
         let mirror = mirrors.iter_mut().find(|(_, of, ..)| of.water == entity);
         // Water that fills a space has no one level to mirror the scene in.
-        let Some((eye, projection, camera, exposure, sky, fog)) =
+        let Some((eye, projection, camera, exposure, sky, fog, atmosphere)) =
             viewer.as_ref().filter(|_| water.reflect && !fills)
         else {
             if materials
@@ -158,7 +187,7 @@ pub(crate) fn maintain(
                 .is_some_and(|material| material.extension.mirror.is_some())
                 && let Some(mut material) = materials.get_mut(&material.0)
             {
-                material.extension.set_mirror(None);
+                material.extension.set_mirror(None, false);
             }
             continue;
         };
@@ -187,6 +216,8 @@ pub(crate) fn maintain(
             mut target,
             mirror_sky,
             mirror_fog,
+            mirror_atmosphere,
+            mirror_layers,
         )) = mirror
         else {
             // No mirror yet: one from the next frame on.
@@ -211,9 +242,13 @@ pub(crate) fn maintain(
                 exposure.copied().unwrap_or_default(),
                 Projection::Perspective(perspective.clone()),
                 view.map_or(Transform::IDENTITY, |(transform, _)| transform),
+                seen.clone(),
             ));
             continue;
         };
+        if mirror_layers != Some(&seen) {
+            commands.entity(mirror).insert(seen.clone());
+        }
         // The viewer went under the water: nothing to mirror.
         let Some((wanted, plane)) = view else {
             if mirror_camera.is_active {
@@ -222,7 +257,7 @@ pub(crate) fn maintain(
             if let Some(mut material) = materials.get_mut(&material.0)
                 && material.extension.mirror.is_some()
             {
-                material.extension.set_mirror(None);
+                material.extension.set_mirror(None, false);
             }
             continue;
         };
@@ -255,12 +290,13 @@ pub(crate) fn maintain(
                 handle
             }
         };
+        let sky_drawn = atmosphere.is_some() && mirror_atmosphere;
         if materials
             .get(&material.0)
-            .is_some_and(|material| material.extension.mirror.as_ref() != Some(&picture))
+            .is_some_and(|material| material.extension.mirror_of() != (Some(&picture), sky_drawn))
             && let Some(mut material) = materials.get_mut(&material.0)
         {
-            material.extension.set_mirror(Some(picture));
+            material.extension.set_mirror(Some(picture), sky_drawn);
         }
 
         // The mirror sees by the viewer's sky light and through its fog:
@@ -288,6 +324,18 @@ pub(crate) fn maintain(
             }
             None if mirror_fog => {
                 commands.entity(mirror).remove::<DistanceFog>();
+            }
+            _ => {}
+        }
+        // And under the viewer's sky.
+        match atmosphere {
+            Some(atmosphere) if atmosphere.is_changed() || !mirror_atmosphere => {
+                commands
+                    .entity(mirror)
+                    .insert(AtmosphereSettings::clone(atmosphere));
+            }
+            None if mirror_atmosphere => {
+                commands.entity(mirror).remove::<AtmosphereSettings>();
             }
             _ => {}
         }

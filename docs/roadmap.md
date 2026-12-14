@@ -36,7 +36,7 @@ Vulkan, DirectX 12 and Metal.
 | Denoising | SVGF, DLSS Ray Reconstruction, MetalFX denoiser |
 | Scenes (since 11 December) | Scene packs downloaded from their publishers, layers, scatter, geometry caches, baked animation |
 | Environment (since 11 December) | Weather, water |
-| Validation | The demo and the five demos in its main menu (Proving Ground, Classroom, Bistro, Sponza, Jungle Ruins), its launcher, its benchmark and its dev API |
+| Validation | The demo and the six demos in its main menu (Proving Ground, Harbour, Forest, Classroom, Bistro, Sponza), its launcher, its benchmark and its dev API |
 
 AO, upscaling and lighting are selected per camera through `RenderFeatures`.
 The application can withhold any target at run time through

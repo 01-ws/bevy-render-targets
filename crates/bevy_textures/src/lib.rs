@@ -31,6 +31,13 @@
 //!   distance, so the surface has shapes the eye can see from anywhere.
 //! - **[`Wander`]** ([`wander`]): brightness that drifts over metres.
 //!
+//! And for any texture: its mip levels ([`mips`]), which Bevy does not
+//! make for a PNG or a JPEG, and texture arrays with them.
+//!
+//! The laying is in shader functions any material can call with settings
+//! of its own (`bevy_textures::lay`): bevy_terrain's ground lays each of its
+//! layers with them.
+//!
 //! Each is on its own and any may be left out. Every map the material has
 //! is laid the same way (colour, normals, roughness and the rest): Bevy's
 //! own code reads them, once for each reading the techniques ask for, which
@@ -56,10 +63,12 @@ use bevy::{
 };
 
 pub mod cells;
+pub mod mips;
 pub mod scales;
 pub mod wander;
 
 pub use cells::Cells;
+pub use mips::{WantMips, stacked, with_mips, with_mips_keeping_coverage};
 pub use scales::Scales;
 pub use wander::Wander;
 
@@ -68,14 +77,18 @@ pub struct TexturesPlugin;
 
 impl Plugin for TexturesPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "lay.wesl");
         load_shader_library!(app, "laying.wesl");
         embedded_asset!(app, "textures.wesl");
         embedded_asset!(app, "textures_prepass.wesl");
         app.add_plugins(MaterialPlugin::<TexturedMaterial>::default())
             .init_resource::<Copies>()
+            .init_resource::<WantMips>()
             .add_systems(
                 Update,
-                (lay, follow, restore).chain().in_set(TexturesSystems),
+                (mips::give_mips, lay, follow, restore)
+                    .chain()
+                    .in_set(TexturesSystems),
             );
     }
 }
@@ -166,6 +179,14 @@ impl From<Textured> for LayingUniform {
             wander: Wander::uniform(textured.wander),
         }
     }
+}
+
+/// What a shader that lays its own textures with `bevy_textures::lay` is
+/// given for `textured`: its cells, its scales and its wander, as the
+/// functions there take them.
+pub fn laying_uniform(textured: Textured) -> [Vec4; 3] {
+    let uniform = LayingUniform::from(textured);
+    [uniform.cells, uniform.scales, uniform.wander]
 }
 
 /// The part of [`TexturedMaterial`] that lays the textures.

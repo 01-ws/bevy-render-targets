@@ -39,6 +39,11 @@ pub const DEEP: f32 = 100.0;
 const QUIET: f32 = 0.4;
 const LONGEST_WAIT: f32 = 2.0;
 
+/// On a [`Water`] whose [`Bed`] is given and not looked for: a game that
+/// knows its ground (a heightfield) puts the bed there itself.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct BedGiven;
+
 /// Keeps a mesh, and what hangs under it, out of the [`Bed`]: something that
 /// moves, or that the water passes under.
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -260,7 +265,7 @@ pub(crate) fn survey(
             Option<&Fills>,
             Option<&Bed>,
         ),
-        With<Built>,
+        (With<Built>, Without<BedGiven>),
     >,
     scene: Query<(Entity, &Mesh3d, &GlobalTransform), Without<Water>>,
     parents: Query<&ChildOf>,
@@ -339,6 +344,31 @@ pub(crate) fn survey(
             material.extension.set_bed(Some(&surveyed), Some(picture));
         }
         commands.entity(entity).insert(surveyed);
+    }
+}
+
+/// Hands a given bed ([`BedGiven`]) to the shader, as the survey does a bed
+/// it reads, so a shore made by the game is drawn as one: its depth, its
+/// foam, its waves easing. Water that fills takes its bed in
+/// [`fill`](crate::fill).
+#[allow(clippy::type_complexity)]
+pub(crate) fn hand_given(
+    beds: Query<
+        (&Bed, &MeshMaterial3d<WaterMaterial>),
+        (
+            With<BedGiven>,
+            Without<Fills>,
+            Or<(Changed<Bed>, Changed<MeshMaterial3d<WaterMaterial>>)>,
+        ),
+    >,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+) {
+    for (bed, material) in &beds {
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            let picture = images.add(bed.image());
+            material.extension.set_bed(Some(bed), Some(picture));
+        }
     }
 }
 

@@ -13,6 +13,7 @@ file lists them, with the notice files that carry their texts.
 | Bevy 0.20.1, wgpu 30 and the other Rust crates | mostly MIT OR Apache-2.0; see "Rust crates" | no (cargo fetches them); four patched copies in `patches/` | compiled in |
 | The Classroom (Christophe Seux's Blender demo), the bundled scene pack | CC0 1.0 | yes, `assets/packs/classroom` | yes |
 | Five materials from ambientCG, on the surfaces of the Harbour demo | CC0 1.0 | yes, at a reduced size, in `assets/packs/harbour/harbour.glb` | yes |
+| Ten materials from ambientCG, the ground, bark, leaves, needles and grass of the Forest demo | CC0 1.0 | yes, at a reduced size, in `assets/packs/forest/textures` | yes |
 | Prefiltered environment maps (DGriffin91/bevy_bistro_scene) | Apache-2.0 | yes, `assets/environment_maps` | yes |
 | San Giuseppe Bridge HDRI (Poly Haven), prefiltered | CC0 | yes, `assets/environment_maps` | yes |
 | AMD FSR SDK 2.4 (FSR 4 runtime) | AMD's SDK licence | **no** | yes, if supplied |
@@ -130,6 +131,18 @@ The shader was written for Bevy from the published method; its grid of
 triangles is the one of Mikkelsen's reference code, which is distributed
 under the MIT licence (Copyright (c) 2022 mmikk):
 <https://github.com/mmikk/hextile-demo>. No file of it is vendored here.
+
+## Space colonisation (public algorithm)
+
+The broadleaved trees of `crates/bevy_vegetation` grow their branches by
+the method of:
+
+- Adam Runions, Brendan Lane, Przemyslaw Prusinkiewicz, "Modeling Trees with
+  a Space Colonization Algorithm", Eurographics Workshop on Natural
+  Phenomena, 2007.
+
+The code was written here from the published method. No code of the
+authors' is used.
 
 ## NVIDIA HBAO (public algorithm)
 
@@ -281,6 +294,15 @@ size; `scripts/harbour/make_harbour.py` takes them from ambientCG's own
 archives, each held against its size and SHA-256.
 [`assets/packs/harbour/ATTRIBUTION.md`](assets/packs/harbour/ATTRIBUTION.md)
 has the links.
+
+The Forest demo's ground, bark, leaves, needles and grass are ambientCG's
+too, **CC0 1.0**: Ground 078, Ground 037, Rock 064, Ground 076, Gravel 042,
+Bark 001, Bark 006, Leaf Set 024, Leaf Set 019 and Foliage 001. Their maps
+are in `assets/packs/forest/textures` at a reduced size;
+`scripts/forest/make_forest.py` takes them from ambientCG's own archives,
+each held against its size and SHA-256.
+[`assets/packs/forest/ATTRIBUTION.md`](assets/packs/forest/ATTRIBUTION.md)
+has the links and what each is on.
 
 ## DGriffin91/bevy_bistro_scene
 

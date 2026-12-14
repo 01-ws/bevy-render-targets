@@ -15,7 +15,9 @@ Ground comes with it: two yards made by script, the Range (things that move,
 [docs/range.md](../../docs/range.md)) and the Gallery (surfaces side by
 side, [docs/gallery.md](../../docs/gallery.md)). The Classroom and Sponza
 are downloaded from their publishers by the main menu's Download button. The
-Bistro and Jungle Ruins are packs of their own, put into `packs/` by hand.
+Harbour and the Forest come with it, made by the engine from their
+manifests and ambientCG's materials. The Bistro is a pack of its own, put
+into `packs/` by hand.
 All of them are tiles in the strip along the foot of the main menu.
 
 The name is from when the Bistro was its only demo; it is to be renamed
@@ -34,7 +36,7 @@ Or `powershell -ExecutionPolicy Bypass -File scripts/run_bistro.ps1`, which
 sets the same variables and launches the build.
 
 `--scene <pack id>` starts in a scene (`proving-ground`, `harbour`,
-`classroom`, `bistro`, `sponza`, `jungle-ruins`); without it the demo starts
+`forest`, `classroom`, `bistro`, `sponza`); without it the demo starts
 on its main menu, with no scene.
 
 ## Controls and settings

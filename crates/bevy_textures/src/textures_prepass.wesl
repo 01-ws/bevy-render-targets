@@ -18,7 +18,8 @@ import bevy_pbr::{
     },
     prepass::io as prepass_io,
 };
-import bevy_textures::laying::{readings, reading_count, turned_tangent, distance_to};
+import bevy_textures::lay::{turned_tangent, distance_to};
+import bevy_textures::laying::{laid_readings, laid_count};
 
 @if(PREPASS_FRAGMENT)
 @fragment
@@ -54,8 +55,8 @@ fn fragment(
 @if(VERTEX_UVS) {
 @if(VERTEX_TANGENTS) {
 @if(STANDARD_MATERIAL_NORMAL_MAP) {
-        let list = readings(in.uv, distance_to(in.world_position.xyz));
-        let count = reading_count();
+        let list = laid_readings(in.uv, distance_to(in.world_position.xyz));
+        let count = laid_count();
         var sum = vec3<f32>(0.0);
         for (var index = 0; index < count; index = index + 1) {
             let reading = list[index];

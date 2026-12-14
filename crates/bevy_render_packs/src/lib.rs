@@ -34,7 +34,10 @@
 //! `docs/packs.md` has the manifest's fields.
 
 pub mod install;
+pub mod landscape;
 pub mod optimize;
+
+pub use landscape::{GroundLayer, GroundShape, GrowthSpec, RockSpec, SpeciesSpec, TerrainSpec};
 pub mod pak;
 
 use std::path::{Path, PathBuf};
@@ -132,6 +135,17 @@ pub struct Manifest {
     /// Where water is let into a sheet that fills, or out of it.
     #[serde(default, rename = "spring")]
     pub springs: Vec<Spring>,
+    /// Ground the engine makes ([`landscape`]).
+    pub terrain: Option<TerrainSpec>,
+    /// Plants the engine grows.
+    #[serde(default, rename = "species")]
+    pub species: Vec<SpeciesSpec>,
+    /// Boulders the engine makes.
+    #[serde(default, rename = "rock")]
+    pub rocks: Vec<RockSpec>,
+    /// Where the plants and boulders grow.
+    #[serde(default, rename = "growth")]
+    pub growth: Vec<GrowthSpec>,
     /// Geometry caches: meshes that are a different mesh every frame (a
     /// simulated flood, a collapse).
     #[serde(default, rename = "sequence")]
@@ -348,6 +362,11 @@ pub struct WaterSheet {
     /// For water that fills: the height it stands at when the scene opens.
     /// Without one it starts dry.
     pub filled_to: Option<f32>,
+    /// Over ground the engine makes (`[terrain]`): the height of its level
+    /// is this many metres over the ground at its centre, and `centre`'s
+    /// height is not used. A pond in a hollow is so deep however the hills
+    /// came out.
+    pub above_ground: Option<f32>,
 }
 
 /// Lets water into a [`WaterSheet`] that fills, where it is; with a rate
@@ -1063,6 +1082,10 @@ impl Pack {
                 water: Vec::new(),
                 floats: Vec::new(),
                 springs: Vec::new(),
+                terrain: None,
+                species: Vec::new(),
+                rocks: Vec::new(),
+                growth: Vec::new(),
                 sequences: Vec::new(),
                 scatters: Vec::new(),
                 lights: Vec::new(),
@@ -1169,8 +1192,8 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     {
         return Err("page.picture: a picture inside the pack".into());
     }
-    if manifest.profile.is_empty() && manifest.files.is_empty() {
-        return Err("no [[file]]: the pack has no scene".into());
+    if manifest.profile.is_empty() && manifest.files.is_empty() && manifest.terrain.is_none() {
+        return Err("no [[file]] and no [terrain]: the pack has no scene".into());
     }
     for file in &manifest.files {
         if !safe_relative(&file.path) {
@@ -1228,6 +1251,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     for (index, water) in manifest.water.iter().enumerate() {
         let at = |what: &str| format!("water {}: {what}", index + 1);
         let filled_to = water.filled_to.unwrap_or(0.0);
+        let above_ground = water.above_ground.unwrap_or(0.0);
         let numbers = water
             .centre
             .iter()
@@ -1245,6 +1269,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 &water.chop,
                 &water.cell,
                 &filled_to,
+                &above_ground,
             ]);
         if !numbers.clone().all(|number| number.is_finite()) {
             return Err(at("a number that is not one"));
@@ -1312,6 +1337,12 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             return Err(at("there is no [[water]] for it to float on"));
         }
     }
+    landscape::check(
+        manifest.terrain.as_ref(),
+        &manifest.species,
+        &manifest.rocks,
+        &manifest.growth,
+    )?;
     for (index, spring) in manifest.springs.iter().enumerate() {
         let at = |what: &str| format!("spring {}: {what}", index + 1);
         let numbers = spring.position.iter().chain([
