@@ -215,6 +215,23 @@ no memory of the last session. Every run starts from the defaults, and from
 what the command line and the `BISTRO_*` variables say. The launcher does not
 remember a GPU or an API either; it asks every time.
 
+**Each demo starts its camera from the defaults.** A demo makes a new camera,
+and the camera's settings are its own: anti-aliasing and the upscaler, its
+quality, frame generation, ambient occlusion and its rows and sliders,
+lighting, the denoiser, ReSTIR, bloom, and the lens rows, which follow each
+scene's own look. The window, vsync, the FPS limit, the shadow and detail
+rows and the reflection resolution are not the camera's, and stay as set
+until the demo is closed.
+
+Both rules are there for measurement. A benchmark, a capture plan and a
+comparison between two machines start from a state that is known, and two
+runs of the same demo can be set side by side. They are the demo's rules,
+not the crates'. `bevy_render_targets` keeps no settings and writes nothing
+to disk: a camera runs what its `RenderFeatures` say, and a game that keeps
+its player's choices through every level and from one session to the next
+gives each new camera those choices. The README's "Add it to your app"
+shows how.
+
 The **performance overlay (top left)** replaces the original Bistro help
 overlay. It shows smoothed FPS, frame time in milliseconds, and an 88-frame
 frame-time graph: green at 60 FPS or better, yellow down to 30 FPS, red below

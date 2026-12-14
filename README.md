@@ -235,6 +235,27 @@ The plugin placement and the camera component are in
 [Selecting features](#selecting-features). To use only the upscalers, the
 `bevy_upscalers` crate has its own README and examples.
 
+**A player's settings are the game's.** The crates keep no settings of their
+own and write nothing to disk. What a camera runs is its `RenderFeatures`, a
+component the application spawns and changes. Settings that a player chooses
+once and keeps through every level, and from one session to the next, are
+for the game to build. Nothing in these crates stands in the way. The demo
+in this repository does the opposite on purpose (see [The demo](#the-demo)).
+That is a rule for a benchmark, and a game is not held to it.
+
+```rust
+// The player's choice, kept by the game, outlives the level's camera.
+#[derive(Resource, Clone, Default)]
+struct PlayerGraphics(RenderFeatures);
+
+// Each level's camera starts from it.
+commands.spawn((Camera3d::default(), player_graphics.0.clone()));
+```
+
+`RenderFeatures` derives `Clone` and `Reflect`, so a game can copy it from
+one camera to the next, or write it out and read it back with Bevy's
+reflection serializer.
+
 DLSS is the only feature that links a vendor library at build time. `build.rs`
 downloads the pinned SDK with `curl` and checks every file's SHA-256, or uses
 the checkout named by `DLSS_SDK`. It cannot be in a default feature set because
@@ -280,7 +301,12 @@ seven demos the strip is a carousel with an arrow at each end, and an
 **All demos** button opens a grid. "System" shows what this machine
 can run of the render targets, with the reason for each one it cannot. From
 a demo, the Esc menu's **Main menu** leaves it and comes back. Nothing is
-kept from one run to the next.
+kept from one run to the next, and each demo opens with its camera's render
+targets (anti-aliasing, ambient occlusion, lighting) at their defaults: a
+benchmark run, a capture or a comparison starts from a known state, so its
+numbers can be compared with another run's. That rule belongs to the demo,
+not to the crates. A game built on them keeps its player's settings as it
+likes ([A player's settings](#add-it-to-your-app)).
 
 | Demo | What it shows | Comes |
 | --- | --- | --- |
