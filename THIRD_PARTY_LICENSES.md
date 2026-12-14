@@ -115,6 +115,21 @@ or binaries are vendored by this repository.
 
 AMD FidelityFX SDK: <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>
 
+## Hex tiling (public algorithm)
+
+`crates/bevy_hex_tiling` draws a texture without its repeat by the method of:
+
+- Eric Heitz, Fabrice Neyret, "High-Performance By-Example Noise using a
+  Histogram-Preserving Blending Operator", Proceedings of the ACM on
+  Computer Graphics and Interactive Techniques 1(2), 2018.
+- Morten S. Mikkelsen, "Practical Real-Time Hex-Tiling", Journal of Computer
+  Graphics Techniques 11(3), 2022, <https://jcgt.org/published/0011/03/05/>.
+
+The shader was written for Bevy from the published method; its grid of
+triangles is the one of Mikkelsen's reference code, which is distributed
+under the MIT licence (Copyright (c) 2022 mmikk):
+<https://github.com/mmikk/hextile-demo>. No file of it is vendored here.
+
 ## NVIDIA HBAO (public algorithm)
 
 The HBAO AO target in `bevy_render_targets` is an independent WGSL port of

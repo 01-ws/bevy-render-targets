@@ -683,6 +683,55 @@ pub struct MaterialExtra {
     /// How it is laid over what is behind it, where a scene file can only
     /// say "blended".
     pub blend: Option<Blend>,
+    /// Its textures do not repeat: `untiled = {}` for the usual, or with
+    /// the fields of [`Untiled`].
+    pub untiled: Option<Untiled>,
+}
+
+/// A material whose textures do not repeat ([`MaterialExtra::untiled`]):
+/// the surface is laid with hexagonal cells that each shift and turn their
+/// own copy of the textures, and its brightness wanders over metres.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Untiled {
+    /// Cells to one repeat of the texture. 0: no cells, the brightness
+    /// wanders and that is all, which is what bricks and planks want.
+    #[serde(default = "Untiled::default_cells")]
+    pub cells: f32,
+    /// The most a cell's copy is turned, either way, in degrees.
+    #[serde(default = "Untiled::default_turn")]
+    pub turn_deg: f32,
+    /// How sharply one cell's copy gives way to the next, 1 and over.
+    #[serde(default = "Untiled::default_contrast")]
+    pub contrast: f32,
+    /// How much the brightness wanders, as a share either way, 0 to 1.
+    #[serde(default = "Untiled::default_variation")]
+    pub variation: f32,
+    /// How many metres across the wander's larger patches are.
+    #[serde(default = "Untiled::default_variation_metres")]
+    pub variation_metres: f32,
+}
+
+impl Untiled {
+    fn default_cells() -> f32 {
+        1.5
+    }
+
+    fn default_turn() -> f32 {
+        180.0
+    }
+
+    fn default_contrast() -> f32 {
+        4.0
+    }
+
+    fn default_variation() -> f32 {
+        0.1
+    }
+
+    fn default_variation_metres() -> f32 {
+        9.0
+    }
 }
 
 /// How a material that is not opaque is laid over what is behind it
@@ -1417,6 +1466,29 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         {
             return Err(at("diffuse_transmission: from 0 to 1"));
         }
+        if let Some(untiled) = material.untiled {
+            let numbers = [
+                untiled.cells,
+                untiled.turn_deg,
+                untiled.contrast,
+                untiled.variation,
+                untiled.variation_metres,
+            ];
+            if !numbers.iter().all(|number| number.is_finite()) {
+                return Err(at("untiled: a number that is not one"));
+            }
+            if untiled.cells < 0.0 || untiled.contrast < 1.0 || untiled.variation_metres <= 0.0 {
+                return Err(at(
+                    "untiled: cells from 0, contrast from 1, variation_metres above 0",
+                ));
+            }
+            if !(0.0..=180.0).contains(&untiled.turn_deg) {
+                return Err(at("untiled: turn_deg from 0 to 180"));
+            }
+            if !(0.0..=1.0).contains(&untiled.variation) {
+                return Err(at("untiled: variation from 0 to 1"));
+            }
+        }
     }
     if let Some(effects) = &manifest.effects {
         if effects
@@ -1927,9 +1999,33 @@ name = \"Paper\"
 diffuse_transmission = 0.6
 [[material]]
 name = \"Pane\"
-blend = \"multiply\"",
+blend = \"multiply\"
+[[material]]
+name = \"Sand\"
+untiled = {}
+[[material]]
+name = \"Bricks\"
+untiled = { cells = 0.0, variation = 0.15 }",
         ))
         .unwrap();
+        let sand = read
+            .materials
+            .iter()
+            .find(|material| material.name == "Sand")
+            .unwrap();
+        let untiled = sand.untiled.unwrap();
+        assert_eq!(
+            (untiled.cells, untiled.turn_deg, untiled.contrast),
+            (1.5, 180.0, 4.0)
+        );
+        let bricks = read
+            .materials
+            .iter()
+            .find(|material| material.name == "Bricks")
+            .unwrap();
+        assert_eq!(bricks.untiled.unwrap().cells, 0.0);
+        assert_eq!(bricks.untiled.unwrap().variation, 0.15);
+        assert!(read.materials[0].untiled.is_none());
         assert_eq!(read.lights.len(), 2);
         assert_eq!(read.lights[0].kind, LightKind::Area);
         assert_eq!(read.lights[0].range, 20.0);
@@ -1982,6 +2078,22 @@ name = \"Paper\"
 diffuse_transmission = 1.5"
             )
             .contains("from 0 to 1")
+        );
+        assert!(
+            wrong(
+                "[[material]]
+name = \"Sand\"
+untiled = { turn_deg = 270.0 }"
+            )
+            .contains("turn_deg")
+        );
+        assert!(
+            wrong(
+                "[[material]]
+name = \"Sand\"
+untiled = { contrast = 0.5 }"
+            )
+            .contains("contrast")
         );
         assert!(
             wrong(

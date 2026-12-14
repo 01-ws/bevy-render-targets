@@ -10,7 +10,10 @@ mesh, and the launch's course. Its sand, stone, wood, rock and rust are
 materials from [ambientCG](https://ambientcg.com) (CC0 1.0), which the
 script downloads, checks and puts into the file at a smaller size; the pack's
 [`ATTRIBUTION.md`](../assets/packs/harbour/ATTRIBUTION.md) names them. The
-banded posts and the gauges are measures, and the script draws them. In the
+banded posts and the gauges are measures, and the script draws them. The
+sand, the rock and the rust are laid so that they do not repeat
+(`bevy_hex_tiling`, asked for by `untiled` in the manifest), and the stone
+and the planks, which have courses to keep, by a wander in brightness alone. In the
 pack ([packs.md](packs.md)) the scene is one glTF file, `harbour.glb`, and
 the water, what floats and the springs are lines of the manifest. There is
 no code in the demo for it.

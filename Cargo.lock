@@ -1129,6 +1129,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_hex_tiling"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "bevy_image"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1715,6 +1722,7 @@ dependencies = [
  "ash",
  "bevy",
  "bevy_cortao",
+ "bevy_hex_tiling",
  "bevy_render_packs",
  "bevy_upscalers",
  "naga",

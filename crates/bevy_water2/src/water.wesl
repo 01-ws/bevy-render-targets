@@ -16,7 +16,7 @@ import bevy_pbr::render::{
     mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    mesh_view_bindings::{view, globals, lights},
+    mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler},
     view_transformations::{position_world_to_clip, position_world_to_view, depth_ndc_to_view_z},
 };
 
@@ -66,6 +66,9 @@ const DRY: f32 = 0.004;
 /// The most water, in metres, that what is seen through the surface is bent
 /// by.
 const BEND_MOST: f32 = 0.6;
+/// The depth of water, in metres, over which the surface comes in at its
+/// edge.
+const SOFT_EDGE: f32 = 0.035;
 /// rings.rs: how many rings a sheet keeps and how long one lasts, in
 /// seconds. The clock they are timed by starts again every hour.
 const RINGS: i32 = 32;
@@ -632,5 +635,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out.color = vec4<f32>(out.color.rgb + body + caustics + glow + mirrored.rgb * mirrored.a * fresnel, out.color.a);
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+
+    // The water has no edge to it. Where it runs out over ground, the last
+    // few centimetres of it give way to the ground as it is drawn without
+    // water (the picture Bevy keeps for seeing through things), so there is
+    // no line where the sheet meets the sand, and none where it meets a
+    // wall. The band is wider far off, where a few centimetres are less
+    // than a pixel.
+@if(DEPTH_PREPASS) {
+    if is_front {
+        let there = smoothstep(0.0, SOFT_EDGE + distance * 0.0015, deep);
+        let dry = textureSampleLevel(
+            view_transmission_texture,
+            view_transmission_sampler,
+            in.position.xy / vec2<f32>(textureDimensions(view_transmission_texture)),
+            0.0,
+        );
+        out.color = vec4<f32>(mix(dry.rgb, out.color.rgb, there), out.color.a);
+    }
+}
     return out;
 }

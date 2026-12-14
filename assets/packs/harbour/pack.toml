@@ -10,7 +10,7 @@
 format = 1
 id = "harbour"
 name = "Harbour"
-version = "0.1.0"
+version = "0.2.0"
 summary = "A beach, a pier and a jetty on a sea with a swell, a launch that leaves a wake, and a basin that fills: water computed while it runs."
 card = "card.jpg"
 license = "MIT AND CC0-1.0"
@@ -172,6 +172,36 @@ stirs = 0.5
 node = "Pontoon"
 size = [3.0, 10.0]
 lag = 0.6
+
+# ---- What the scene file cannot say of its materials.
+
+# Sand and rock have no lines to keep: their textures are laid in cells that
+# each shift and turn their own copy, so no stretch of beach is like the
+# next, and their brightness wanders over metres.
+[[material]]
+name = "sand"
+untiled = { cells = 1.4, variation = 0.12, variation_metres = 11.0 }
+
+[[material]]
+name = "rock"
+untiled = { cells = 1.5, variation = 0.1, variation_metres = 4.0 }
+
+[[material]]
+name = "iron"
+untiled = { cells = 2.0, variation = 0.1, variation_metres = 3.0 }
+
+# Stone blocks and planks have courses that have to meet: the wander alone.
+[[material]]
+name = "stone"
+untiled = { cells = 0.0, variation = 0.14, variation_metres = 6.0 }
+
+[[material]]
+name = "planks"
+untiled = { cells = 0.0, variation = 0.12, variation_metres = 3.0 }
+
+[[material]]
+name = "pile"
+untiled = { cells = 0.0, variation = 0.12, variation_metres = 3.0 }
 
 # ---- Cameras. The first is where the demo opens.
 

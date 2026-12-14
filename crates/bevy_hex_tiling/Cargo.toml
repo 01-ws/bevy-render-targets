@@ -1,0 +1,14 @@
+[package]
+name = "bevy_hex_tiling"
+version = "0.1.0"
+edition = "2024"
+description = "Textures that do not repeat, for Bevy: any StandardMaterial drawn through hexagonal cells that each shift and turn their own copy of its textures, with a slow wander in brightness over metres."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "texture", "tiling", "terrain", "rendering"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"
