@@ -526,12 +526,30 @@ pub fn render_creation() -> bevy::render::settings::RenderCreation {
     bevy_upscalers::render_creation(wgpu_settings())
 }
 
-/// Bevy's `WgpuSettings` with this crate's [`memory_hints`].
+/// Bevy's `WgpuSettings` with this crate's [`memory_hints`], and the limits of a
+/// smaller device where `BEVY_RENDER_TARGETS_MAX_SAMPLERS` asks for them.
 pub fn wgpu_settings() -> bevy::render::settings::WgpuSettings {
     bevy::render::settings::WgpuSettings {
         memory_hints: memory_hints(),
+        constrained_limits: constrained_limits(),
         ..default()
     }
+}
+
+/// `BEVY_RENDER_TARGETS_MAX_SAMPLERS=16`: the device is held to that many
+/// samplers in a shader stage, as Apple's Metal GPUs are, whatever this GPU
+/// allows. Every other limit is the GPU's own. For reproducing, on any machine,
+/// a pipeline that asks for more samplers than such a device has.
+fn constrained_limits() -> Option<bevy::render::settings::WgpuLimits> {
+    let samplers: u32 = std::env::var("BEVY_RENDER_TARGETS_MAX_SAMPLERS")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(bevy::render::settings::WgpuLimits {
+        max_samplers_per_shader_stage: samplers,
+        ..bevy::render::settings::WgpuLimits::unlimited()
+    })
 }
 
 /// How wgpu sizes the device memory blocks it sub-allocates from.

@@ -20,7 +20,6 @@ bevy = { version = "0.20.1", features = [
     "ktx2",
     "zstd_rust",
     "basis-universal",
-    "pbr_transmission_textures",
     "webp",
     # The Classroom's GLB embeds JPEG textures.
     "jpeg",
