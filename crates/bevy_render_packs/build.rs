@@ -2,8 +2,11 @@
 //! (`brt-publisher.toml` at the workspace's root, or `BRT_PUBLISHER_CONFIG`),
 //! when the build has one: the generations of the distribution key a build
 //! carries (each masked, so no key sits in the binary as it is), the signer's
-//! public key, and the catalog's address. Without the configuration nothing
-//! is built in, and sealed packs list without opening.
+//! public key, and the catalog's address. Without the configuration, a
+//! keyring (`brt-keyring.toml` beside it, or `BRT_KEYRING`; `brt-pack keyring`
+//! writes one) gives the same without the secret: for machines that build
+//! but do not publish. Without either nothing is built in, and sealed packs
+//! list without opening.
 
 use std::path::PathBuf;
 
@@ -16,6 +19,11 @@ fn main() {
     let config = std::env::var_os("BRT_PUBLISHER_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.join("../../brt-publisher.toml"));
+    let keyring = std::env::var_os("BRT_KEYRING")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("../../brt-keyring.toml"));
+    println!("cargo:rerun-if-env-changed=BRT_KEYRING");
+    println!("cargo:rerun-if-changed={}", keyring.display());
     println!("cargo:rerun-if-env-changed=BRT_PUBLISHER_CONFIG");
     println!("cargo:rerun-if-env-changed=BRT_CATALOG_URL");
     println!("cargo:rerun-if-changed={}", config.display());
@@ -26,8 +34,12 @@ fn main() {
     let mut catalog = std::env::var("BRT_CATALOG_URL")
         .ok()
         .filter(|url| !url.is_empty());
-    if let Ok(text) = std::fs::read_to_string(&config) {
-        match ring(&text) {
+    let found = std::fs::read_to_string(&config)
+        .map(|text| (ring(&text), config.clone()))
+        .or_else(|_| std::fs::read_to_string(&keyring).map(|text| (from_keyring(&text), keyring.clone())));
+    if let Ok((parsed, from)) = found {
+        let config = from;
+        match parsed {
             Ok((ring, public, base_url)) => {
                 for (id, key) in ring {
                     let mut mask = [0u8; 32];
@@ -59,6 +71,30 @@ fn main() {
 }
 
 type Ring = (Vec<(String, [u8; 32])>, String, String);
+
+/// A keyring file: the keys, the signer and the catalog's address, as they are.
+fn from_keyring(text: &str) -> Result<Ring, String> {
+    let table: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
+    let keyring = table.get("keyring").and_then(|v| v.as_table()).ok_or("no [keyring]")?;
+    let signer = keyring.get("signer").and_then(|v| v.as_str()).ok_or("no signer")?.to_string();
+    let catalog = keyring.get("catalog_url").and_then(|v| v.as_str()).unwrap_or_default();
+    // The catalog's address names the file; the ring carries the folder it is in.
+    let base = catalog.strip_suffix("/catalog.json").unwrap_or(catalog).to_string();
+    let mut ring = Vec::new();
+    for key in keyring.get("key").and_then(|v| v.as_array()).ok_or("no [[keyring.key]]")? {
+        let id = key.get("id").and_then(|v| v.as_str()).ok_or("a key without an id")?;
+        let hex = key.get("key").and_then(|v| v.as_str()).ok_or("a key without its key")?;
+        if hex.len() != 64 {
+            return Err(format!("key `{id}` is not 32 bytes in hex"));
+        }
+        let mut bytes = [0u8; 32];
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).map_err(|_| format!("key `{id}` is not hex"))?;
+        }
+        ring.push((id.to_string(), bytes));
+    }
+    Ok((ring, signer, base))
+}
 
 /// The keys a build carries, the signer's public key and the CDN's address.
 fn ring(text: &str) -> Result<Ring, String> {

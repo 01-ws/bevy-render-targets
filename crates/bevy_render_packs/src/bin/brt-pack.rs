@@ -18,6 +18,7 @@
 //! brt-pack apply <old.pak> <update.brtpatch> [<out.pak>]
 //!                                              apply an update (no key needed)
 //! brt-pack catalog <catalog.json>              what a catalog lists, and whether it holds
+//! brt-pack keyring <out.toml>                  what a build needs to open the packs, without the secret
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -176,6 +177,16 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let out = rest.first().map_or(old.as_str(), String::as_str);
             let header = patch::apply(Path::new(old), Path::new(update), Path::new(out))?;
             println!("{out}: {} {} -> {}", header.id, header.from_version, header.to_version);
+            Ok(())
+        }
+        [command, out] if command == "keyring" => {
+            let publisher = publisher()?;
+            std::fs::write(out, publisher.keyring_text()?).map_err(|error| format!("{out}: {error}"))?;
+            println!(
+                "{out}: {} key generation(s), signer {}, for builds on other machines (move it as you would a password)",
+                publisher.build_keyring()?.len(),
+                publisher.public_key()?
+            );
             Ok(())
         }
         [command, file] if command == "catalog" => {

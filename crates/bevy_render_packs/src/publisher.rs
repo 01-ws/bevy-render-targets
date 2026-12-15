@@ -284,6 +284,36 @@ impl Publisher {
         (first..=last).map(|generation| self.distribution(generation)).collect()
     }
 
+    /// What a build needs to open the publisher's packs, without the secret
+    /// they come from: the keys of [`Publisher::build_keyring`], the signer's
+    /// public key and the catalog's address, as `brt-keyring.toml`. A machine
+    /// that builds the application (another OS, a build server) gets this
+    /// file instead of the configuration; it holds what every build carries
+    /// anyway, and cannot seal or sign.
+    pub fn keyring_text(&self) -> Result<String, String> {
+        let mut text = String::new();
+        text.push_str("# What a build needs to open the publisher's sealed packs (bevy_render_packs::publisher).\n");
+        text.push_str("# No secret it can seal or sign with; still, keep it out of every repository.\n\n");
+        text.push_str("[keyring]\n");
+        text.push_str(&format!("signer = \"{}\"
+", self.public_key()?));
+        let catalog = if self.publish.base_url.is_empty() {
+            String::new()
+        } else {
+            format!("{}/catalog.json", self.publish.base_url.trim_end_matches('/'))
+        };
+        text.push_str(&format!("catalog_url = \"{catalog}\"
+"));
+        for key in self.build_keyring()? {
+            text.push_str(&format!("
+[[keyring.key]]
+id = \"{}\"
+key = \"{}\"
+", key.id, hex(&key.key)));
+        }
+        Ok(text)
+    }
+
     /// Whether a pack sealed under `generation` should be sealed again: it is
     /// about to fall out of what builds carry.
     pub fn stale(&self, generation: u32) -> bool {

@@ -196,7 +196,16 @@ brt-pack apply <old.pak> <update.brtpatch> [<out.pak>]
 brt-pack list <file.pak>                       what it says of itself and who signed it
 brt-pack check <file.pak>                      open it and read every file
 brt-pack catalog <catalog.json>                what a catalog lists, and whether it holds
+brt-pack keyring <out.toml>                    what a build needs to open the packs, without the secret
 ```
+
+A machine that builds the application but does not publish (another OS, a
+build server) gets `brt-keyring.toml` (from `brt-pack keyring`) instead of
+the configuration: the generations of the distribution key a build carries,
+the signer's public key and the catalog's address, which every official build
+holds anyway. The build script reads it beside the workspace's root, or where
+`BRT_KEYRING` names. Git ignores it too; move it as you would a password, and
+make a new one when the key rotates.
 
 ### Publishing, the catalog and updates
 
