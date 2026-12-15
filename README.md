@@ -312,7 +312,8 @@ and writes `dist/brt-demo` (`dist/brt-demo.app` on macOS, signed ad hoc;
 | `LICENSE`, `THIRD_PARTY_LICENSES.md`, `README.txt` | Licences and a short player readme |
 
 `--no-build` packages what `target/dist` already has; `--clean` empties the
-output folder first. The package has not been built since the scenes became
+output folder first; `--zip` also writes `dist/brt-demo-<os>-<arch>.zip`, the
+package as players download it. The package has not been built since the scenes became
 packs.
 
 Under git, the large asset files are Git LFS objects (`.gitattributes`): run

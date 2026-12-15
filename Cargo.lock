@@ -7756,6 +7756,7 @@ dependencies = [
  "flip-rs",
  "png",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

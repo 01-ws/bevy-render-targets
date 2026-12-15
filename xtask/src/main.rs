@@ -5,6 +5,7 @@
 //! cargo xtask dist --no-build      package what target/dist already has
 //! cargo xtask dist --link-packs    also link the packs installed in this tree into the package
 //! cargo xtask dist --clean         empty the output folder first
+//! cargo xtask dist --zip           also write dist/brt-demo-<os>-<arch>.zip, the package as players get it
 //! cargo xtask dist --out <dir>     package somewhere else
 //! cargo xtask dist --ffx-sdk <dir> --xess-sdk <dir>
 //!                                  take the FSR 4 and XeSS runtimes from extracted SDKs
@@ -123,6 +124,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
     let mut build = true;
     let mut clean = false;
     let mut link_packs = false;
+    let mut zip = false;
     let mut out = root
         .join("dist")
         .join(if BUNDLE { "brt-demo.app" } else { "brt-demo" });
@@ -137,6 +139,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
             "--no-build" => build = false,
             "--clean" => clean = true,
             "--link-packs" => link_packs = true,
+            "--zip" => zip = true,
             "--out" => out = PathBuf::from(args.next().ok_or("--out <dir>")?),
             option @ ("--ffx-sdk" | "--xess-sdk") => {
                 let sdk = if option == "--ffx-sdk" {
@@ -296,7 +299,89 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         out.display(),
         size as f64 / (1u64 << 30) as f64
     );
+    if zip {
+        if !linked.is_empty() {
+            return Err("--zip with --link-packs: a package for players carries no linked packs".into());
+        }
+        let os = match std::env::consts::OS {
+            "macos" => "macos",
+            other => other,
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        let archive = out
+            .parent()
+            .ok_or("no folder above the package")?
+            .join(format!("brt-demo-{os}-{arch}.zip"));
+        let written = zip_package(&out, &archive)?;
+        println!(
+            "Zipped {} ({:.2} GB, {written} files)",
+            archive.display(),
+            std::fs::metadata(&archive).map_or(0, |m| m.len()) as f64 / (1u64 << 30) as f64
+        );
+    }
     Ok(())
+}
+
+/// `package` as a zip at `archive`, its folder at the top (`brt-demo/...`,
+/// `brt-demo.app/...`), deflated, executables marked as such for Unix. Skips
+/// `packs/` (installed scenes are not part of a package). Returns the number
+/// of files.
+fn zip_package(package: &Path, archive: &Path) -> Result<usize, String> {
+    use std::io::Write;
+    let top = package
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the package folder has no name")?
+        .to_string();
+    let file = std::fs::File::create(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let mut count = 0usize;
+    let mut stack = vec![package.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|entry| entry.ok())
+            .collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(package)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative == "packs" || relative == "Contents/Resources/packs" {
+                continue;
+            }
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let name = format!("{top}/{relative}");
+            let executable = relative.ends_with(".exe")
+                || relative.ends_with(".dylib")
+                || (!relative.contains('.') && !relative.ends_with("LICENSE"))
+                || relative.contains("Contents/MacOS/");
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .large_file(std::fs::metadata(&path).map_or(false, |m| m.len() >= u32::MAX as u64))
+                .unix_permissions(if executable { 0o755 } else { 0o644 });
+            writer.start_file(name, options).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            count += 1;
+        }
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(count)
 }
 
 /// Whether the package is a macOS application bundle.
