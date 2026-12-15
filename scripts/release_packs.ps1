@@ -20,7 +20,10 @@ param(
     [string]$Clone = "",
     [switch]$WhatIf
 )
-$ErrorActionPreference = "Stop"
+# Not "Stop": Windows PowerShell turns git's notices on stderr into errors. Failures are
+# checked where they matter (Assert-Git; the REST calls throw).
+$ErrorActionPreference = "Continue"
+function Assert-Git([string]$what) { if ($LASTEXITCODE -ne 0) { throw "git: $what failed" } }
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 if (-not $Clone) { $Clone = Join-Path (Split-Path $root -Parent) $Repo }
@@ -58,7 +61,7 @@ if (-not (Invoke-GitHub GET "/repos/$full")) {
     }
 }
 if (-not (Test-Path (Join-Path $Clone ".git"))) {
-    Invoke-Step "clone $full into $Clone" { git clone --quiet "git@github.com:$full.git" $Clone }
+    Invoke-Step "clone $full into $Clone" { git clone --quiet "git@github.com:$full.git" $Clone 2>&1 | Out-Null; Assert-Git "clone" }
 }
 if ($WhatIf -and -not (Test-Path $Clone)) { $catalog.packs | ForEach-Object { Write-Host "would release $($_.id)-v$($_.version)" }; return }
 git -C $Clone config user.name $name
@@ -117,8 +120,8 @@ foreach ($pack in $catalog.packs) {
     if (-not (git -C $Clone tag --list $tag)) { git -C $Clone tag $tag }
 }
 Invoke-Step "push main and the tags" {
-    git -C $Clone push --quiet origin main
-    git -C $Clone push --quiet origin --tags
+    git -C $Clone push --quiet origin main 2>&1 | Out-Null; Assert-Git "push main"
+    git -C $Clone push --quiet origin --tags 2>&1 | Out-Null; Assert-Git "push the tags"
 }
 
 # 2. The releases: each pack's sealed file and the update from the version before.
@@ -127,6 +130,14 @@ foreach ($pack in $catalog.packs) {
     $folder = Join-Path $Out "packs\$($pack.id)\$($pack.version)"
     $assets = @(Get-ChildItem $folder -File | Where-Object { $_.Extension -in ".pak", ".brtpatch" })
     $release = Invoke-GitHub GET "/repos/$full/releases/tags/$tag"
+    # An upload that was cut off leaves an asset that is not "uploaded": it goes, and is sent again.
+    if ($release) {
+        foreach ($broken in @($release.assets | Where-Object { $_.state -ne "uploaded" })) {
+            Invoke-GitHub DELETE "/repos/$full/releases/assets/$($broken.id)" | Out-Null
+            Write-Host "  removed an unfinished upload of $($broken.name)"
+        }
+        $release = Invoke-GitHub GET "/repos/$full/releases/tags/$tag"
+    }
     $missing = @($assets | Where-Object { -not $release -or $release.assets.name -notcontains $_.Name })
     if ($release -and -not $missing.Count) { Write-Host "$tag is released already"; continue }
     Invoke-Step "release $tag ($($missing.Count) file(s), $("{0:N0}" -f (($missing | Measure-Object Length -Sum).Sum / 1MB)) MB)" {
@@ -143,7 +154,7 @@ foreach ($pack in $catalog.packs) {
             try {
                 $url = "https://uploads.github.com/repos/$full/releases/$($release.id)/assets?name=$($asset.Name)"
                 & curl.exe --fail --silent --show-error -X POST -H "@$($auth.FullName)" `
-                    -H "Content-Type: application/octet-stream" --data-binary "@$($asset.FullName)" $url | Out-Null
+                    -H "Content-Type: application/octet-stream" --upload-file "$($asset.FullName)" $url | Out-Null
                 if ($LASTEXITCODE -ne 0) { throw "uploading $($asset.Name) failed" }
                 Write-Host "  uploaded $($asset.Name)"
             } finally { Remove-Item $auth -Force }
@@ -158,6 +169,6 @@ git -C $Clone diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
     Invoke-Step "commit and push the catalog (sequence $($catalog.sequence))" {
         git -C $Clone commit --quiet -m "Catalog $($catalog.sequence)"
-        git -C $Clone push --quiet origin main
+        git -C $Clone push --quiet origin main 2>&1 | Out-Null; Assert-Git "push the catalog"
     }
 }
