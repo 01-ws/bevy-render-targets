@@ -123,6 +123,10 @@ pub fn install(
     options: &Options,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf, String> {
+    // A pack from the publisher's catalog: a sealed pack, or its update.
+    if let Some(listed) = &pack.catalog {
+        return crate::catalog::install(listed, root, progress);
+    }
     let manifest = &pack.manifest;
     let target = crate::installed_dir(root).join(&manifest.id);
     let fetch = target.join(FETCH_DIR);
@@ -318,7 +322,7 @@ fn obtain(
 
 /// Downloads `url` to `part` with curl, going on from what `part` already
 /// has.
-fn download(
+pub(crate) fn download(
     url: &str,
     part: &Path,
     size: u64,

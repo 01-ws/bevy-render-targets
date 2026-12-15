@@ -125,45 +125,129 @@ better than deflate on scene buffers, are the next steps.
 A pak is a ZIP anyone can open, which is what a community pack wants:
 people build them, pass them on and look inside. A publisher's own packs
 (the official demos, its artists' work) are **sealed** instead
-(`bevy_render_packs::sealed`):
+(`bevy_render_packs::sealed`, format 3):
 
-- every file is encrypted (ChaCha20-Poly1305) under a key made for that
-  pack, and the files' names are in an encrypted index that also holds each
-  file's SHA-256, checked as the file is read;
-- the pack's key is wrapped with a **distribution key**, which the
-  publisher's builds carry: compiled in from `BRT_SEAL_KEY` when they are
-  built, never in the source. A build without it lists nothing of the pack
-  and says why ("an official pack: it opens in the publisher's build");
-- the manifest, the wrapped key and the index are **signed** (Ed25519). A
-  pack is official when its signer is one of `sealed::OFFICIAL_SIGNERS`;
+- **every file is encrypted** (ChaCha20-Poly1305) under a key of its own,
+  after it is compressed (zstd) where that pays; the files' names, keys,
+  sizes and SHA-256s are in an index encrypted under the pack's key, a new
+  one every time the pack is sealed. A file is checked against its SHA-256
+  as it is read. Two files with the same content are stored once;
+- **the pack's key is wrapped** with a generation of the publisher's
+  distribution key. Builds carry the last few generations, built in (each
+  masked) from the publisher's configuration when they are built, never in
+  the source; a debug build also takes one from `BRT_SEAL_KEY`. A build
+  without the key lists the pack and says why ("an official pack: it opens
+  in the publisher's build");
+- **the manifest, the seal and the index are signed** (Ed25519). A pack is
+  official when its signer is one of `sealed::OFFICIAL_SIGNERS`;
   `BRT_TRUSTED_SIGNERS` (public keys in hex, separated by commas) adds
   signers a machine trusts. A changed byte fails the signature or the file;
-- it is **read where it lies**: a sealed `<id>.pak` in the folder of
+- **it is read where it lies**: a sealed `<id>.pak` in the folder of
   installed packs is opened when the application starts and its files are
-  served to `packs://<id>/...` out of the file, decrypted in memory. It is
-  not unpacked, so it does not take its size twice. The manifest stays in
-  the clear, for the menus.
-
-```
-brt-pack keygen <folder> [<key id>]       a signing key and a distribution key (keep both out of every repository)
-brt-pack seal <pack folder> <out.pak> <signing key file> <distribution key file>
-brt-pack list <file.pak>                  what it says of itself and who signed it
-brt-pack check <file.pak>                 open it (with BRT_SEAL_KEY) and read every file
-```
-
-The public half of the publisher's signing key goes into
-`sealed::OFFICIAL_SIGNERS`; there is none yet. A working folder of the same
-id installed beside a sealed pack is the one shown.
-
-| Beach House 0.1.0 | Files | As a folder | Sealed | Sealing | Loading the scene |
-| --- | --- | --- | --- | --- | --- |
-| RTX 4090 machine | 197 | 1,303 MB | 1,303 MB | 2.5 s | 17.9 s (13 s from the folder) |
+  served to `packs://<id>/...` out of the file, decrypted in memory. Nothing
+  is unpacked to disk. The manifest stays in the clear, for the menus;
+- **it is sealed again cheaply**: a file keeps its key and ciphertext while
+  its content is the same, so sealing a pack again copies every file that did
+  not change from the last seal as it is, without reading it back. Only what
+  changed is compressed and encrypted, and an update carries only that.
 
 What it is not: secret from someone who takes the distribution key out of
 a build, or the pictures out of the GPU. It keeps a downloaded pack from
-being unzipped and its files reused, as a benchmark's packs are, and it
-says whose a pack is. A sealed pack cannot hold a geometry cache's
-sequence, which is streamed from disk.
+being unzipped and its files reused, and it says whose a pack is. A sealed
+pack cannot hold a geometry cache's sequence, which is streamed from disk.
+
+### The publisher
+
+One file holds a publisher's identity: `brt-publisher.toml` at the
+workspace's root (or `BRT_PUBLISHER_CONFIG`), which git ignores
+(`bevy_render_packs::publisher`). Its one secret derives everything else:
+the signing key, and generation `g` of the distribution key
+(`<name>-g<g>`). With rotation on (the default) the generation moves on every
+`days` (90) from `start`; builds carry the last `keep` (4) generations and the
+next one, and a pack sealed under the oldest of them is sealed again at the
+next publication (only its key is wrapped anew; its files are copied).
+
+```toml
+[identity]
+name = "official"
+secret = "<64 hex digits>"      # never committed; keep a copy somewhere safe
+
+[rotation]
+enabled = true
+start = "2026-12-15"
+days = 90
+keep = 4
+
+[publish]
+packs = "packs"                 # the pack folders that are published
+out = "dist/cdn"                # what goes on the CDN
+base_url = "https://cdn.example.com/brt"   # where the catalog is served; file:// for a folder
+github = "01-ws"                # optional: released on GitHub instead (below)
+repo = "bevy-render-targets-demos"
+```
+
+```
+brt-pack init [<name>]                         the configuration, with a new secret; prints the public key
+brt-pack publish [<id> ...]                    seal what changed, make updates, sign the catalog
+brt-pack seal <pack folder> <out.pak> [--previous <old.pak>]
+brt-pack unseal <file.pak> <folder>            a sealed pack as a folder again, to change it
+brt-pack diff <old.pak> <new.pak> <out.brtpatch>
+brt-pack apply <old.pak> <update.brtpatch> [<out.pak>]
+brt-pack list <file.pak>                       what it says of itself and who signed it
+brt-pack check <file.pak>                      open it and read every file
+brt-pack catalog <catalog.json>                what a catalog lists, and whether it holds
+```
+
+### Publishing, the catalog and updates
+
+`brt-pack publish` goes through the pack folders. A pack that did not change
+(its manifest and every file's SHA-256, remembered by size and time so
+unchanged files are not read) keeps its publication. One that changed is
+sealed again from its last publication, with the next version written into
+its manifest when its own version did not move on, and an **update** from
+the version before: the new pack as runs of bytes the old one has and the
+bytes it does not (`bevy_render_packs::patch`). Applying an update needs no
+key; it copies runs and checks the result's SHA-256 before it replaces the
+installed pack. Then the **catalog** is signed: every official pack, its
+version, size, SHA-256 and address, its menu entry (manifest and pictures),
+and its update. It counts up, so an older catalog is not taken for a newer
+one.
+
+```
+dist/cdn/catalog.json
+dist/cdn/packs/<id>/<version>/<id>.pak, <id>-<from>-<to>.brtpatch, pack.toml, card.jpg, picture.jpg
+```
+
+That folder can be served as it is from a CDN. Or, with `github` set, the
+packs are released on GitHub, in one public repository (`repo`): each pack's
+manifest and pictures in its folder `<id>/`, tagged `<id>-v<version>`; its
+sealed file and its update as the assets of that tag's release (GitHub takes
+files up to 2 GB there, with no limit on a release's total); and
+`catalog.json` at the top, which `base_url` then points at
+(`https://raw.githubusercontent.com/<github>/<repo>/main`). The catalog names
+the release and raw addresses, and a player's machine needs no git: the
+demo downloads over https as before. `scripts/release_packs.ps1 -Org <github>`
+creates the repository if need be, pushes the folders and tags, creates the
+releases that are missing, and pushes the catalog last, once everything it
+names is released. Git pushes over SSH; the repository and the releases are
+made through GitHub's REST API, with a classic token of the publishing account
+(`public_repo` only) in `GH_TOKEN`.
+
+The application fetches the catalog from `[publish] base_url` (built in) or
+`BRT_CATALOG_URL` when it starts, and keeps the last one that held in
+`packs/.catalog/`. A listed pack that is not installed is in the main menu
+to download, with its picture and size; one installed in an older version
+is there to update (by its update, or whole when there is none from the
+installed version). Downloads resume, and are checked before they are put in
+place. A working folder of the same id installed beside a sealed pack is the
+one shown.
+
+| 17 official packs (RTX 4090 machine) | Files | As folders | Sealed | Time |
+| --- | ---: | ---: | ---: | ---: |
+| First publication | 1,642 | 14,208 MB | 13,170 MB | 52 s |
+| Published again, nothing changed | | | | under 1 s |
+| Beach House, one 0.5 MB file changed | 202 (200 copied) | | 1,264 MB | 2 s; update 0.2 MB |
+| Beach House downloaded from a `file://` catalog and checked | | | 1,264 MB | 2 s |
 
 ## Layers
 

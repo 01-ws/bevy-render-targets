@@ -34,11 +34,15 @@
 //! `docs/packs.md` has the manifest's fields.
 
 pub mod install;
+pub mod keyderive;
 pub mod landscape;
 pub mod optimize;
 
 pub use landscape::{GroundLayer, GroundShape, GrowthSpec, RockSpec, SpeciesSpec, TerrainSpec};
 pub mod pak;
+pub mod patch;
+pub mod catalog;
+pub mod publisher;
 pub mod sealed;
 
 use std::path::{Path, PathBuf};
@@ -1746,6 +1750,9 @@ pub struct Pack {
     /// Open, if it is a sealed pack ([`sealed`]): its files are read out of
     /// it, and `dir` is the pack's file.
     pub sealed: Option<std::sync::Arc<sealed::Sealed>>,
+    /// The publisher's catalog's entry, when the pack is to be downloaded or
+    /// updated from it ([`catalog`]).
+    pub catalog: Option<catalog::Listed>,
 }
 
 impl Pack {
@@ -1820,12 +1827,17 @@ impl Pack {
             dir: PathBuf::new(),
             folder: id.into(),
             sealed: None,
+            catalog: None,
         }
     }
 }
 
-/// Reads and checks the manifest in `dir`.
+/// Reads and checks the manifest in `dir`; or, when `dir` is a sealed
+/// pack's file, opens it ([`read_sealed`]).
 pub fn read(dir: &Path, origin: Origin) -> Result<Pack, String> {
+    if dir.is_file() && sealed::is_sealed(dir) {
+        return read_sealed(dir, &sealed::distribution_keys());
+    }
     let path = dir.join(MANIFEST);
     let text =
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1870,6 +1882,24 @@ pub fn read(dir: &Path, origin: Origin) -> Result<Pack, String> {
         dir: dir.to_path_buf(),
         folder,
         sealed: None,
+        catalog: None,
+    })
+}
+
+/// Opens the sealed pack at `path` with `keys` and serves its files to the
+/// asset server.
+pub fn read_sealed(path: &Path, keys: &[sealed::DistributionKey]) -> Result<Pack, String> {
+    let open = std::sync::Arc::new(sealed::mount(path, keys)?);
+    sealed::serve(open.clone());
+    Ok(Pack {
+        manifest: open.public.manifest.clone(),
+        origin: Origin::Installed,
+        state: State::Ready,
+        reduced_to: None,
+        dir: path.to_path_buf(),
+        folder: open.public.manifest.id.clone(),
+        sealed: Some(open),
+        catalog: None,
     })
 }
 
@@ -1892,20 +1922,8 @@ fn scan_sealed(installed: &Path, problems: &mut Vec<String>) -> Vec<Pack> {
     let keys = sealed::distribution_keys();
     let mut packs = Vec::new();
     for path in paks {
-        match sealed::mount(&path, &keys) {
-            Ok(open) => {
-                let open = std::sync::Arc::new(open);
-                sealed::serve(open.clone());
-                packs.push(Pack {
-                    manifest: open.public.manifest.clone(),
-                    origin: Origin::Installed,
-                    state: State::Ready,
-                    reduced_to: None,
-                    dir: path.clone(),
-                    folder: open.public.manifest.id.clone(),
-                    sealed: Some(open),
-                });
-            }
+        match read_sealed(&path, &keys) {
+            Ok(pack) => packs.push(pack),
             Err(problem) => problems.push(problem),
         }
     }
@@ -2588,6 +2606,9 @@ pub fn scan(root: &Path) -> (Vec<Pack>, Vec<String>) {
             }
         }
     }
+    // What the publisher's catalog lists that is not here, or is here in an
+    // older version.
+    catalog::merge(root, &mut packs, &mut problems);
     packs.sort_by(|a, b| {
         (a.origin != Origin::Bundled, &a.manifest.name)
             .cmp(&(b.origin != Origin::Bundled, &b.manifest.name))

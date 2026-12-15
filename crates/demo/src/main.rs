@@ -117,6 +117,12 @@ fn main() -> AppExit {
         }
     }
     scenes::set_debug(cli.debug());
+    // The publisher's catalog: the official packs there are to download, and
+    // updates to those installed. Without one (no address, or offline) the
+    // last catalog that held is used.
+    if let Err(error) = bevy_render_packs::catalog::refresh(&root) {
+        eprintln!("warning: the pack catalog: {error}");
+    }
     for problem in scenes::discover(&root) {
         eprintln!("warning: {problem}");
     }

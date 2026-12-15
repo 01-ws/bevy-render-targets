@@ -1,34 +1,206 @@
-//! `brt-pack`: packs as single files (`bevy_render_packs::pak`).
+//! `brt-pack`: packs as single files (`bevy_render_packs::pak`), and the
+//! publisher's sealed packs, updates and catalog.
 //!
 //! ```text
-//! brt-pack make <pack folder> [<out.pak>]   a pak of the pack in the folder (default: <id>.pak here)
-//! brt-pack list <file.pak>                  what a pak says of itself
-//! brt-pack check <file.pak>                 read all of it and hold every file against its checksum
-//! brt-pack unpack <file.pak> <packs folder> install it: <packs folder>/<id>
-//! brt-pack keygen <folder> [<key id>]       a publisher's signing key and a distribution key
-//! brt-pack seal <pack folder> <out.pak> <signing key file> <distribution key file>
-//!                                           an official pack: encrypted, signed, read in place
-//! ```
+//! brt-pack make <pack folder> [<out.pak>]      a pak of the pack in the folder (default: <id>.pak here)
+//! brt-pack list <file.pak>                     what a pak or a sealed pack says of itself
+//! brt-pack check <file.pak | folder>           read all of it and hold every file against its checksum
+//! brt-pack unpack <file.pak> <packs folder>    install a pak: <packs folder>/<id>
 //!
-//! Keep the key files out of every repository. The signing key's public half
-//! goes into `sealed::OFFICIAL_SIGNERS` (or `BRT_TRUSTED_SIGNERS`); the
-//! distribution key into the publisher's builds as `BRT_SEAL_KEY` when they
-//! are built.
+//! The publisher (its configuration: brt-publisher.toml here, or --config <file>):
+//! brt-pack init [<name>]                       a configuration with a new secret (never committed)
+//! brt-pack publish [<id> ...]                  seal what changed, make updates, sign the catalog
+//! brt-pack seal <pack folder> <out.pak> [--previous <old.pak>]
+//!                                              one sealed pack, copying what did not change from the old one
+//! brt-pack unseal <file.pak> <folder>          a sealed pack as a folder again, to change it
+//! brt-pack diff <old.pak> <new.pak> <out.brtpatch>
+//!                                              the update from one seal of a pack to the next
+//! brt-pack apply <old.pak> <update.brtpatch> [<out.pak>]
+//!                                              apply an update (no key needed)
+//! brt-pack catalog <catalog.json>              what a catalog lists, and whether it holds
+//! ```
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bevy_render_packs::{pak, sealed};
+use bevy_render_packs::publisher::Publisher;
+use bevy_render_packs::{catalog, pak, patch, sealed};
 
 fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    let usage = "brt-pack make <pack folder> [<out.pak>] | list <file.pak> | check <file.pak> | \
-                 unpack <file.pak> <packs folder> | keygen <folder> [<key id>] | \
-                 seal <pack folder> <out.pak> <signing key file> <distribution key file>";
-    match args {
+/// Takes `--config <file>` out of the arguments; the configuration's path.
+fn config_path(args: &mut Vec<String>) -> PathBuf {
+    if let Some(at) = args.iter().position(|arg| arg == "--config")
+        && at + 1 < args.len()
+    {
+        let path = PathBuf::from(args.remove(at + 1));
+        args.remove(at);
+        return path;
+    }
+    Publisher::path_in(Path::new("."))
+}
+
+/// Every generation of the publisher's distribution key up to the next one:
+/// the publisher can open any pack it sealed.
+fn publisher_keys(publisher: &Publisher) -> Result<Vec<sealed::DistributionKey>, String> {
+    (0..=publisher.generation() + 1)
+        .map(|generation| publisher.distribution(generation))
+        .collect()
+}
+
+/// A sealed pack opened with the publisher's keys, trusting its own signer.
+fn open_own(path: &Path, publisher: &Publisher) -> Result<sealed::Sealed, String> {
+    let own = *publisher.signer()?.verifying_key().as_bytes();
+    sealed::mount_as(path, &publisher_keys(publisher)?, &[own])
+}
+
+fn run(mut args: Vec<String>) -> Result<(), String> {
+    let config = config_path(&mut args);
+    let usage = "brt-pack make <pack folder> [<out.pak>] | list <file.pak> | check <file.pak | folder> | \
+                 unpack <file.pak> <packs folder> | init [<name>] | publish [<id> ...] | \
+                 seal <pack folder> <out.pak> [--previous <old.pak>] | unseal <file.pak> <folder> | \
+                 diff <old.pak> <new.pak> <out.brtpatch> | apply <old.pak> <update.brtpatch> [<out.pak>] | \
+                 catalog <catalog.json>  (publisher commands take --config <file>)";
+    let publisher = || Publisher::load(&config);
+    match args.as_slice() {
+        [command, rest @ ..] if command == "init" && rest.len() <= 1 => {
+            if config.exists() {
+                return Err(format!("{}: there already; not replaced", config.display()));
+            }
+            let name = rest.first().map_or("official", String::as_str);
+            let new = Publisher::generate(name)?;
+            std::fs::write(&config, new.text()?)
+                .map_err(|error| format!("{}: {error}", config.display()))?;
+            println!(
+                "{}: publisher `{name}`, key generation {} now, rotating every {} days\n\
+                 public key {}\n\
+                 Put the public key into sealed::OFFICIAL_SIGNERS. Keep a copy of the file somewhere safe;\n\
+                 never commit it.",
+                config.display(),
+                new.generation(),
+                new.rotation.days,
+                new.public_key()?
+            );
+            Ok(())
+        }
+        [command, ids @ ..] if command == "publish" => {
+            let done = catalog::publish(&config, ids, &mut |line| {
+                if !line.starts_with("  ") || line.starts_with("  version") {
+                    eprintln!("{line}");
+                }
+            })?;
+            for one in &done {
+                match &one.written {
+                    Some(written) => println!(
+                        "{} {}: {} ({} files; {} copied as they were, {} sealed afresh ({}); {}{})",
+                        one.id,
+                        one.version,
+                        one.what,
+                        written.files,
+                        written.reused,
+                        written.written,
+                        megabytes(written.written_bytes),
+                        megabytes(written.sealed),
+                        one.update_size
+                            .map(|size| format!(", update {}", megabytes(size)))
+                            .unwrap_or_default()
+                    ),
+                    None => println!("{} {}: {}", one.id, one.version, one.what),
+                }
+            }
+            Ok(())
+        }
+        [command, folder, out, rest @ ..] if command == "seal" => {
+            let publisher = publisher()?;
+            let previous = match rest {
+                [] => None,
+                [flag, old] if flag == "--previous" => Some(open_own(Path::new(old), &publisher)?),
+                _ => return Err(usage.into()),
+            };
+            let key = publisher.distribution(publisher.generation())?;
+            let mut files = 0usize;
+            let written = sealed::seal(
+                Path::new(folder),
+                Path::new(out),
+                &publisher.signer()?,
+                &key,
+                previous.as_ref(),
+                &mut sealed::HashCache::default(),
+                &mut |_| {
+                    files += 1;
+                    if files.is_multiple_of(200) {
+                        eprintln!("  {files} files");
+                    }
+                },
+            )?;
+            println!(
+                "{}: {} {}, {} files, {} sealed as {}, key `{}`; {} copied from the previous seal",
+                written.path.display(),
+                written.id,
+                written.version,
+                written.files,
+                megabytes(written.bytes),
+                megabytes(written.sealed),
+                key.id,
+                written.reused
+            );
+            Ok(())
+        }
+        [command, file, folder] if command == "unseal" => {
+            let open = open_own(Path::new(file), &publisher()?)?;
+            let files = sealed::unseal(&open, Path::new(folder), &mut |_| {})?;
+            println!("{}: {files} files and the manifest", folder);
+            Ok(())
+        }
+        [command, old, new, out] if command == "diff" => {
+            let publisher = publisher()?;
+            let made = patch::make(
+                &open_own(Path::new(old), &publisher)?,
+                &open_own(Path::new(new), &publisher)?,
+                Path::new(out),
+            )?;
+            println!(
+                "{out}: {} {} -> {}, {} (of {}; {} kept from the old pack)",
+                made.header.id,
+                made.header.from_version,
+                made.header.to_version,
+                megabytes(made.size),
+                megabytes(made.header.to_size),
+                megabytes(made.kept)
+            );
+            Ok(())
+        }
+        [command, old, update, rest @ ..] if command == "apply" && rest.len() <= 1 => {
+            let out = rest.first().map_or(old.as_str(), String::as_str);
+            let header = patch::apply(Path::new(old), Path::new(update), Path::new(out))?;
+            println!("{out}: {} {} -> {}", header.id, header.from_version, header.to_version);
+            Ok(())
+        }
+        [command, file] if command == "catalog" => {
+            let bytes = std::fs::read(file).map_err(|error| format!("{file}: {error}"))?;
+            let listed = catalog::verify(&bytes, false)?;
+            let trusted = catalog::verify(&bytes, true).is_ok();
+            println!(
+                "{file}: sequence {}, {} packs, signed by {}{}",
+                listed.sequence,
+                listed.packs.len(),
+                listed.publisher,
+                if trusted { " (trusted)" } else { " (not trusted by this build)" }
+            );
+            for pack in &listed.packs {
+                println!(
+                    "  {} {} ({}): {}, {} update(s)",
+                    pack.id,
+                    pack.version,
+                    pack.name,
+                    megabytes(pack.size),
+                    pack.updates.len()
+                );
+            }
+            Ok(())
+        }
         [command, folder, rest @ ..] if command == "make" && rest.len() <= 1 => {
             let folder = Path::new(folder);
             let out = match rest.first() {
@@ -45,7 +217,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut files = 0usize;
             let written = pak::write(folder, &out, &mut |_| {
                 files += 1;
-                if files % 200 == 0 {
+                if files.is_multiple_of(200) {
                     eprintln!("  {files} files");
                 }
             })?;
@@ -59,56 +231,6 @@ fn run(args: &[String]) -> Result<(), String> {
                 megabytes(written.packed),
                 written.packed as f64 / written.bytes.max(1) as f64 * 100.0,
                 written.hash
-            );
-            Ok(())
-        }
-        [command, folder, rest @ ..] if command == "keygen" && rest.len() <= 1 => {
-            let folder = Path::new(folder);
-            let id = rest.first().map_or("official-1", String::as_str);
-            let signing = folder.join("publisher.key");
-            let distribution = folder.join(format!("{id}.seal.key"));
-            for path in [&signing, &distribution] {
-                if path.exists() {
-                    return Err(format!("{}: there already; not replaced", path.display()));
-                }
-            }
-            std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-            let (secret, public) = sealed::generate_signer()?;
-            std::fs::write(&signing, format!("{secret}\n"))
-                .map_err(|error| format!("{}: {error}", signing.display()))?;
-            let key = sealed::DistributionKey::generate(id)?;
-            std::fs::write(&distribution, format!("{}\n", key.text()))
-                .map_err(|error| format!("{}: {error}", distribution.display()))?;
-            println!(
-                "signing key       {}\npublic half       {public}\ndistribution key  {} ({id})\n\
-                 Keep both files out of every repository.",
-                signing.display(),
-                distribution.display()
-            );
-            Ok(())
-        }
-        [command, folder, out, signing, distribution] if command == "seal" => {
-            let read = |path: &String| {
-                std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))
-            };
-            let signer = sealed::signer_from_hex(&read(signing)?)?;
-            let key = sealed::DistributionKey::parse(&read(distribution)?)?;
-            let mut files = 0usize;
-            let written = sealed::seal(Path::new(folder), Path::new(out), &signer, &key, &mut |_| {
-                files += 1;
-                if files % 200 == 0 {
-                    eprintln!("  {files} files");
-                }
-            })?;
-            println!(
-                "{}: {} {}, {} files, {} sealed as {}, key `{}`",
-                written.path.display(),
-                written.id,
-                written.version,
-                written.files,
-                megabytes(written.bytes),
-                megabytes(written.sealed),
-                key.id
             );
             Ok(())
         }
@@ -126,15 +248,20 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command, file] if command == "check" && sealed::is_sealed(Path::new(file)) => {
-            let open = sealed::mount(Path::new(file), &sealed::distribution_keys())?;
+            // This build's keys; or the publisher's, where its configuration is.
+            let open = match publisher() {
+                Ok(publisher) => open_own(Path::new(file), &publisher)?,
+                Err(_) => sealed::mount(Path::new(file), &sealed::distribution_keys())?,
+            };
             let paths: Vec<String> = open.paths().cloned().collect();
             for path in &paths {
                 open.read(path)?;
             }
             println!(
-                "{} {}: sealed; all {} files open and are what was sealed",
+                "{} {}: sealed (key `{}`); all {} files open and are what was sealed",
                 open.public.manifest.id,
                 open.public.manifest.version,
+                open.public.key_id,
                 paths.len()
             );
             Ok(())
@@ -186,7 +313,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");

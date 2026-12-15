@@ -25,3 +25,15 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 chacha20poly1305 = "0.10"
 ed25519-dalek = "2"
 getrandom = "0.4"
+# Sealed packs v3: files compressed (zstd, pure Rust) before they are encrypted; keys derived
+# from the publisher's one secret (BLAKE3); keys and plaintext wiped from memory after use.
+ruzstd = "0.9"
+blake3 = "1"
+zeroize = "1"
+
+# The build script builds in the publisher's keys (build.rs, src/keyderive.rs).
+[build-dependencies]
+blake3 = "1"
+toml = "1"
+ed25519-dalek = "2"
+getrandom = "0.4"

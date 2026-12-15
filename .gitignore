@@ -19,3 +19,7 @@ screenshot*.png
 /scripts/plans/*.jsonl
 /scripts/plans/*/
 /captures/
+
+# The publisher's identity and key rotation (crates/bevy_render_packs/src/publisher.rs):
+# its secret seals and signs the official packs. Never committed.
+/brt-publisher.toml
