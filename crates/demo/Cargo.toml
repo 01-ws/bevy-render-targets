@@ -41,6 +41,12 @@ toml = "1"
 # Only for the `trace` feature: puts wgpu's own profiling scopes into the trace.
 profiling = { version = "1", optional = true, features = ["profile-with-tracing"] }
 
+# Linux: the system's fonts (`system_font_discovery`) come through fontconfig, which is
+# opened when the demo starts instead of linked when it is built, so a build needs no
+# fontconfig development headers (fontconfig-devel, libfontconfig-dev).
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.11", default-features = false, features = ["fontconfig-dlopen"] }
+
 [features]
 # Vendor-neutral default: FSR 3.1 + static DXC (so FSR also works on DX12).
 # DLSS is opt in; it is not needed on AMD/Intel and pulls in the NVIDIA SDK.
