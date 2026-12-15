@@ -1,7 +1,7 @@
 //! Ambient occlusion against an answer that is known.
 //!
 //! Every other check of the four techniques is a picture someone looked at, or a comparison with
-//! a ray-traced picture of the Bistro. Here the scene is one whose occlusion can be written down:
+//! a ray-traced picture of a scene. Here the scene is one whose occlusion can be written down:
 //! a folded screen, sides at right angles to each other. A point on a side, `e` from the crease,
 //! has the other side of that crease in a share `(1 - e / sqrt(e² + L²)) / 2` of the light it
 //! would have in the open (cosine-weighted; `L` is how far across a side is), and nothing else in

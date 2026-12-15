@@ -34,9 +34,9 @@ Vulkan, DirectX 12 and Metal.
 | Upscaling and frame generation | FSR 1, FSR 3.1, FSR 4, DLSS, XeSS, MetalFX, TAA |
 | Lighting | Bevy's raster path, Solari |
 | Denoising | SVGF, DLSS Ray Reconstruction, MetalFX denoiser |
-| Scenes (since 11 December) | Scene packs downloaded from their publishers, layers, scatter, geometry caches, baked animation |
+| Scenes (since 11 December) | Scene packs (official packs are signed and installed into `packs/`), layers, scatter, geometry caches, baked animation |
 | Environment (since 11 December) | Weather, water |
-| Validation | The demo and the six demos in its main menu (Proving Ground, Harbour, Forest, Classroom, Bistro, Sponza), its launcher, its benchmark and its dev API |
+| Validation | The demo, the packs in its main menu (installed into `packs/`) and the Proving Ground it ships with (listed with `--debug` or `BRT_DEBUG=1`), its launcher, its benchmark and its dev API |
 
 AO, upscaling and lighting are selected per camera through `RenderFeatures`.
 The application can withhold any target at run time through
@@ -81,6 +81,6 @@ benchmark and fidelity suite.
   by a rule in a library crate, with one named setting that every measurement
   reports ([scatter.md](scatter.md)).
 - The demo exists to validate the targets, not as a game. Its controls and
-  known limits are in [docs/bistro.md](bistro.md). Its demos are packs
+  known limits are in [docs/demo.md](demo.md). Its demos are packs
   ([packs.md](packs.md)), and it is driven without a person through its dev
   API ([dev-api.md](dev-api.md)).

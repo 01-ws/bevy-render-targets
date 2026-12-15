@@ -67,8 +67,7 @@ output resolution, as with the other temporal techniques.
 `find_dll` (`crates/bevy_upscalers/src/runtime_dll.rs`) looks for
 `amd_fidelityfx_upscaler_dx12.dll` in this order:
 
-1. `BEVY_RENDER_TARGETS_FSR4_DLL`, if it names an existing file (the older
-   name `CORTAO_FSR4_DLL` still works, with a deprecation warning);
+1. `BEVY_RENDER_TARGETS_FSR4_DLL`, if it names an existing file;
 2. the executable's own directory;
 3. the current directory;
 4. `$CARGO_MANIFEST_DIR/target/runtime`, which is what `cargo run` finds after
@@ -98,7 +97,7 @@ therefore fails instead of passing without FSR 4.
 
 ### Provisioned at build time
 
-The `fsr4` feature of `bevy_render_targets` (and so of `bistro_demo`, where it
+The `fsr4` feature of `bevy_render_targets` (and so of `demo`, where it
 is on by default) turns on `bevy_upscalers/auto-install`. On Windows x64 the
 build script of `bevy_upscalers` then downloads the FSR SDK 2.4.0 tag archive
 from AMD's GitHub repository (about 250 MB) and takes only the two DLLs out of
@@ -319,7 +318,8 @@ upscaler is marked broken, and the next frame renders full resolution.
 
 ## Validation
 
-Two runs, both Bistro on the same machine (i9-12900H, 16 GB, Windows 11), both
+Two runs, both on a large dense test scene (since removed) and the same machine
+(i9-12900H, 16 GB, Windows 11), both
 with AO off and the Quality preset, one fresh process per cell.
 
 The 2026-12-04 matrix, 1920x1200 fullscreen, frame generation off, 45 s per

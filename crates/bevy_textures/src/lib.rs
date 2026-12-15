@@ -30,12 +30,16 @@
 //! - **[`Scales`]** ([`scales`]): the texture at sizes that grow with
 //!   distance, so the surface has shapes the eye can see from anywhere.
 //! - **[`Wander`]** ([`wander`]): brightness that drifts over metres.
+//! - **[`DetailNormal`]** ([`detail`]): a second normal map laid over the
+//!   surface from the world, every few metres, as engines give large rocks
+//!   and buildings their fine relief. A component of its own, with or
+//!   without [`Textured`].
 //!
 //! And for any texture: its mip levels ([`mips`]), which Bevy does not
 //! make for a PNG or a JPEG, and texture arrays with them.
 //!
 //! The laying is in shader functions any material can call with settings
-//! of its own (`bevy_textures::lay`): bevy_terrain's ground lays each of its
+//! of its own (`bevy_textures::lay`): bevy_terrain2's ground lays each of its
 //! layers with them.
 //!
 //! Each is on its own and any may be left out. Every map the material has
@@ -63,11 +67,13 @@ use bevy::{
 };
 
 pub mod cells;
+pub mod detail;
 pub mod mips;
 pub mod scales;
 pub mod wander;
 
 pub use cells::Cells;
+pub use detail::DetailNormal;
 pub use mips::{WantMips, stacked, with_mips, with_mips_keeping_coverage};
 pub use scales::Scales;
 pub use wander::Wander;
@@ -110,6 +116,15 @@ pub struct Textured {
     pub scales: Option<Scales>,
     /// With brightness that drifts over metres ([`wander`]).
     pub wander: Option<Wander>,
+}
+
+impl Textured {
+    /// No technique: what an entity with only a [`DetailNormal`] is laid by.
+    pub const NONE: Self = Self {
+        cells: None,
+        scales: None,
+        wander: None,
+    };
 }
 
 impl Default for Textured {
@@ -169,6 +184,9 @@ struct LayingUniform {
     scales: Vec4,
     /// x: how much the brightness wanders. y: over how many metres.
     wander: Vec4,
+    /// The detail normal ([`DetailNormal::uniform`]): x repeats a metre, 0
+    /// is none; y its strength; z 1 if its green is down.
+    detail: Vec4,
 }
 
 impl From<Textured> for LayingUniform {
@@ -177,6 +195,7 @@ impl From<Textured> for LayingUniform {
             cells: Cells::uniform(textured.cells),
             scales: Scales::uniform(textured.scales),
             wander: Wander::uniform(textured.wander),
+            detail: Vec4::ZERO,
         }
     }
 }
@@ -194,13 +213,29 @@ pub fn laying_uniform(textured: Textured) -> [Vec4; 3] {
 pub struct Laying {
     #[uniform(100)]
     uniform: LayingUniform,
+    /// The detail normal map, if there is one ([`DetailNormal`]).
+    #[texture(101)]
+    #[sampler(102)]
+    detail: Option<Handle<Image>>,
+}
+
+impl Laying {
+    /// The laying of `textured`, with `detail` over it.
+    pub fn new(textured: Textured, detail: Option<&DetailNormal>) -> Self {
+        let mut uniform = LayingUniform::from(textured);
+        uniform.detail = DetailNormal::uniform(detail);
+        Self {
+            uniform,
+            detail: detail
+                .filter(|_| uniform.detail.x > 0.0)
+                .map(|detail| detail.texture.clone()),
+        }
+    }
 }
 
 impl From<Textured> for Laying {
     fn from(textured: Textured) -> Self {
-        Self {
-            uniform: textured.into(),
-        }
+        Self::new(textured, None)
     }
 }
 
@@ -221,43 +256,66 @@ impl MaterialExtension for Laying {
 #[derive(Component, Clone, Debug)]
 pub struct TexturedFrom(pub Handle<StandardMaterial>);
 
-/// The copies made: one for each material and setting, shared by every
-/// entity that has both.
+/// The copies made: one for each material, setting and detail, shared by
+/// every entity that has all three.
 #[derive(Resource, Default)]
-struct Copies(HashMap<(AssetId<StandardMaterial>, [u32; 12]), Handle<TexturedMaterial>>);
+struct Copies(HashMap<CopyKey, Handle<TexturedMaterial>>);
 
-/// Gives every [`Textured`] entity its copy of its material, and a new one
-/// when its settings change.
+type CopyKey = (
+    AssetId<StandardMaterial>,
+    [u32; 12],
+    Option<(AssetId<Image>, [u32; 3])>,
+);
+
+/// Gives every entity with [`Textured`] or [`DetailNormal`] its copy of its
+/// material, and a new one when either changes.
 #[allow(clippy::type_complexity)]
 fn lay(
     mut commands: Commands,
     mut copies: ResMut<Copies>,
-    new: Query<(Entity, &Textured, &MeshMaterial3d<StandardMaterial>)>,
-    changed: Query<(Entity, &Textured, &TexturedFrom), Changed<Textured>>,
+    new: Query<
+        (
+            Entity,
+            Option<&Textured>,
+            Option<&DetailNormal>,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        Or<(With<Textured>, With<DetailNormal>)>,
+    >,
+    changed: Query<
+        (Entity, Option<&Textured>, Option<&DetailNormal>, &TexturedFrom),
+        Or<(Changed<Textured>, Changed<DetailNormal>)>,
+    >,
     standard: Res<Assets<StandardMaterial>>,
     mut textured_materials: ResMut<Assets<TexturedMaterial>>,
 ) {
     let wanted = new
         .iter()
-        .map(|(entity, textured, material)| (entity, *textured, material.0.clone()))
+        .map(|(entity, textured, detail, material)| {
+            (entity, textured.copied(), detail.cloned(), material.0.clone())
+        })
         .chain(
             changed
                 .iter()
                 .filter(|(entity, ..)| !new.contains(*entity))
-                .map(|(entity, textured, from)| (entity, *textured, from.0.clone())),
-        );
-    for (entity, textured, from) in wanted {
+                .map(|(entity, textured, detail, from)| {
+                    (entity, textured.copied(), detail.cloned(), from.0.clone())
+                }),
+        )
+        .collect::<Vec<_>>();
+    for (entity, textured, detail, from) in wanted {
         // A material that has not arrived yet is copied when it has.
         let Some(base) = standard.get(&from) else {
             continue;
         };
+        let textured = textured.unwrap_or(Textured::NONE);
         let copy = copies
             .0
-            .entry((from.id(), textured.key()))
+            .entry((from.id(), textured.key(), DetailNormal::key(detail.as_ref())))
             .or_insert_with(|| {
                 textured_materials.add(TexturedMaterial {
                     base: base.clone(),
-                    extension: textured.into(),
+                    extension: Laying::new(textured, detail.as_ref()),
                 })
             })
             .clone();
@@ -281,7 +339,7 @@ fn follow(
                 let Some(base) = standard.get(*id) else {
                     continue;
                 };
-                for ((from, _), copy) in &copies.0 {
+                for ((from, ..), copy) in &copies.0 {
                     if from == id
                         && let Some(mut material) = textured_materials.get_mut(copy)
                     {
@@ -290,20 +348,24 @@ fn follow(
                 }
             }
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
-                copies.0.retain(|(from, _), _| from != id);
+                copies.0.retain(|(from, ..), _| from != id);
             }
             _ => {}
         }
     }
 }
 
-/// Gives an entity its own material back when [`Textured`] is taken off it.
+/// Gives an entity its own material back when [`Textured`] or
+/// [`DetailNormal`] is taken off it. One that still has the other is laid
+/// again by it ([`lay`]) on the next update.
 fn restore(
     mut commands: Commands,
-    mut taken_off: RemovedComponents<Textured>,
+    mut textured_off: RemovedComponents<Textured>,
+    mut detail_off: RemovedComponents<DetailNormal>,
     had: Query<&TexturedFrom>,
 ) {
-    for entity in taken_off.read() {
+    let taken_off: Vec<Entity> = textured_off.read().chain(detail_off.read()).collect();
+    for entity in taken_off {
         if let Ok(from) = had.get(entity) {
             commands
                 .entity(entity)
@@ -399,6 +461,63 @@ mod tests {
                 .map(|material| material.0.id()),
             Some(sand.id())
         );
+    }
+
+    #[test]
+    fn a_detail_normal_alone_lays_the_material_and_goes_with_it() {
+        let mut app = app();
+        app.init_asset::<Image>();
+        let stone = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+        let rock = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let detail = DetailNormal {
+            texture: stone.clone(),
+            metres: 4.0,
+            strength: 1.5,
+            green_down: true,
+        };
+        let cliff = app
+            .world_mut()
+            .spawn((MeshMaterial3d(rock.clone()), detail.clone()))
+            .id();
+        let boulder = app
+            .world_mut()
+            .spawn((MeshMaterial3d(rock.clone()), detail.clone(), Textured::wander_only()))
+            .id();
+        app.update();
+        let copy_of = |app: &App, entity| {
+            app.world()
+                .get::<MeshMaterial3d<TexturedMaterial>>(entity)
+                .map(|material| material.0.clone())
+                .expect("a copy")
+        };
+        let made = app.world().resource::<Assets<TexturedMaterial>>();
+        let laid = &made.get(&copy_of(&app, cliff)).unwrap().extension;
+        assert_eq!(laid.uniform.detail, Vec4::new(0.25, 1.5, 1.0, 0.0));
+        assert_eq!(laid.uniform.cells.x, 0.0);
+        assert_eq!(laid.detail.as_ref().map(Handle::id), Some(stone.id()));
+        // With Textured as well, both are in the one copy.
+        let both = &made.get(&copy_of(&app, boulder)).unwrap().extension;
+        assert_eq!(both.uniform.detail.x, 0.25);
+        assert!(both.uniform.wander.x > 0.0);
+
+        // Taken off, the material is its own; the boulder keeps its laying.
+        app.world_mut().entity_mut(cliff).remove::<DetailNormal>();
+        app.world_mut().entity_mut(boulder).remove::<DetailNormal>();
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(cliff)
+                .map(|material| material.0.id()),
+            Some(rock.id())
+        );
+        let made = app.world().resource::<Assets<TexturedMaterial>>();
+        let boulder_now = &made.get(&copy_of(&app, boulder)).unwrap().extension;
+        assert_eq!(boulder_now.uniform.detail, Vec4::ZERO);
+        assert!(boulder_now.detail.is_none());
     }
 
     #[test]

@@ -39,13 +39,13 @@ Apple MetalFX, on Vulkan, DirectX 12 and Metal.
 | 0.1           | 0.20 | 30   | 3.1.4 | 310.9    |
 
 The crate is part of this workspace and is not published to a registry. The
-workspace [README](../../README.md#add-it-to-your-app) shows how to depend on it.
+workspace [README](../../README.md#add-it-to-your-project) shows how to depend on it.
 
 ## What has been tested
 
 Validation is recorded per backend in
-[docs/support_matrix.md](../../docs/support_matrix.md), with the numbers in
-[docs/perf-baseline-2026-12-05.md](../../docs/perf-baseline-2026-12-05.md).
+[docs/support_matrix.md](../../docs/support_matrix.md), with the numbers in each
+upscaler's own document ([docs/upscalers.md](../../docs/upscalers.md) lists them).
 
 ## Quick start
 
@@ -224,7 +224,7 @@ a game that does has to enable `dlss` in a `[target.'cfg(...)'.dependencies]` se
 
 ## Contributing
 
-See the workspace's [CONTRIBUTING.md](../../CONTRIBUTING.md).
+Not accepting contributions at this time ([CONTRIBUTING.md](../../CONTRIBUTING.md)).
 
 ## Licence
 

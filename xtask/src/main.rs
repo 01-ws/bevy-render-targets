@@ -17,15 +17,15 @@
 //!                                  screenshot (src/fidelity.rs, docs/capture-plan.md)
 //! ```
 //!
-//! The package is `dist/Bistro`: the launcher, the game, the vendor upscaler
+//! The package is `dist/brt-demo`: the launcher, the game, the vendor upscaler
 //! runtimes that are present, `assets/` and the license and readme files,
-//! nothing to run but the two executables. On macOS it is `dist/Bistro.app`,
+//! nothing to run but the two executables. On macOS it is `dist/brt-demo.app`,
 //! an application bundle whose executable is the launcher:
 //!
 //! ```text
-//! Bistro.app/Contents/Info.plist
-//! Bistro.app/Contents/MacOS/      launcher, bistro_demo
-//! Bistro.app/Contents/Resources/  launcher.toml, assets/, readme and licenses
+//! brt-demo.app/Contents/Info.plist
+//! brt-demo.app/Contents/MacOS/      launcher, demo
+//! brt-demo.app/Contents/Resources/  launcher.toml, assets/, readme and licenses
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -125,7 +125,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
     let mut link_packs = false;
     let mut out = root
         .join("dist")
-        .join(if BUNDLE { "Bistro.app" } else { "Bistro" });
+        .join(if BUNDLE { "brt-demo.app" } else { "brt-demo" });
     let mut identity: Option<String> = None;
     let mut sdks: Vec<(Sdk, PathBuf)> = [Sdk::FidelityFx, Sdk::Xess]
         .into_iter()
@@ -163,7 +163,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         // `full` compiles every target that exists on the platform; on macOS
         // it is left off because it pulls in DLSS, and DLSS pulls in Bevy's
         // raw Vulkan init, which does not build there.
-        let mut demo = vec!["build", "--profile", "dist", "-p", "bistro_demo"];
+        let mut demo = vec!["build", "--profile", "dist", "-p", "demo"];
         if cfg!(any(windows, target_os = "linux")) {
             demo.extend(["--features", "full"]);
         }
@@ -196,7 +196,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
 
-    for name in ["bistro_demo", "launcher"] {
+    for name in ["demo", "launcher"] {
         let file = format!("{name}{EXE}");
         let from = built.join(&file);
         if !from.is_file() {
@@ -255,7 +255,7 @@ fn dist(args: Vec<String>) -> Result<(), String> {
 
     copy_vc_runtime(&programs)?;
 
-    let files = root.join("crates/bistro_demo/dist");
+    let files = root.join("crates/demo/dist");
     for (from, to) in [
         (files.join("launcher.toml"), "launcher.toml"),
         (files.join("README.txt"), "README.txt"),
@@ -268,21 +268,14 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         copy(&from, &resources.join(to))?;
     }
 
-    // bistro_texprep's backups of the original textures and glTF stay out.
-    let copied = copy_tree(&root.join("assets"), &resources.join("assets"), &|path| {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        name.ends_with(".nomips") || name.ends_with(".gltf.original")
-    })?;
+    let copied = copy_tree(&root.join("assets"), &resources.join("assets"))?;
 
     if BUNDLE {
-        let version = package_version(&root.join("crates/bistro_demo/Cargo.toml"))?;
+        let version = package_version(&root.join("crates/demo/Cargo.toml"))?;
         let plist = out.join("Contents/Info.plist");
         std::fs::write(&plist, info_plist(&version))
             .map_err(|e| format!("{}: {e}", plist.display()))?;
-        sign_bundle(&out, &programs.join("bistro_demo"), identity.as_deref())?;
+        sign_bundle(&out, &programs.join("demo"), identity.as_deref())?;
     }
 
     let linked = if link_packs {
@@ -311,7 +304,7 @@ const BUNDLE: bool = cfg!(target_os = "macos");
 
 /// Identifies the app to macOS. Use your own reverse-DNS name before signing
 /// with a Developer ID.
-const BUNDLE_IDENTIFIER: &str = "org.cortao.Bistro";
+const BUNDLE_IDENTIFIER: &str = "ws.01.brt-demo";
 
 /// MetalFX, which the game links, is part of macOS 13 and later.
 const MINIMUM_MACOS: &str = "13.0";
@@ -336,9 +329,9 @@ fn info_plist(version: &str) -> String {
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Bistro</string>
+    <string>brt-demo</string>
     <key>CFBundleDisplayName</key>
-    <string>Bistro</string>
+    <string>brt-demo</string>
     <key>CFBundleIdentifier</key>
     <string>{BUNDLE_IDENTIFIER}</string>
     <key>CFBundleExecutable</key>
@@ -486,23 +479,19 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))
 }
 
-/// Copy `from` into `to`, skipping what `skip` names and files that are
-/// already there with the same size and an equal or newer time. Returns how
-/// many files were copied.
-fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<usize, String> {
+/// Copy `from` into `to`, skipping files that are already there with the same
+/// size and an equal or newer time. Returns how many files were copied.
+fn copy_tree(from: &Path, to: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let mut copied = 0;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if skip(&path) {
-            continue;
-        }
         let dest = to.join(entry.file_name());
         let meta = entry.metadata().map_err(|e| e.to_string())?;
         if meta.is_dir() {
-            copied += copy_tree(&path, &dest, skip)?;
+            copied += copy_tree(&path, &dest)?;
         } else if !up_to_date(&meta, &dest) {
             copy(&path, &dest)?;
             copied += 1;

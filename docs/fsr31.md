@@ -15,8 +15,8 @@ backend that can compile compute shaders.
 This note is about how that integration is built, what it costs, and what has
 and has not been validated. For the choice between upscalers, see
 [`upscalers.md`](upscalers.md). The platform grid is in
-[`support_matrix.md`](support_matrix.md). The numbers in this file come from
-[`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md).
+[`support_matrix.md`](support_matrix.md). The numbers in this file were measured
+on a large dense test scene that has since been removed from the project.
 
 ## What runs here
 
@@ -463,7 +463,7 @@ with no reset.
 
 ### Upscaling
 
-FSR 3.1 Quality, AO off, 1920x1200, Bistro, FPS (native in the same row):
+FSR 3.1 Quality, AO off, 1920x1200, the test scene, FPS (native in the same row):
 
 | GPU | Backend | Native | FSR 3.1 Quality |
 | --- | --- | ---: | ---: |
@@ -606,6 +606,5 @@ like-for-like rows.
 
 - [`upscalers.md`](upscalers.md): which upscaler to use and what it needs
 - [`support_matrix.md`](support_matrix.md): the platform grid and the Intel DX12 gate
-- [`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md): every number quoted here, with its raw data path
 - [`../patches/README.md`](../patches/README.md): the wgpu-hal and bevy_render patches frame generation needs
 - [`cortao.md`](cortao.md): the AO that runs before this, at render resolution

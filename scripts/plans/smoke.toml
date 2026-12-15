@@ -1,11 +1,11 @@
 # Quick check that capture plans work on this machine: one camera, native
 # resolution, one capture. About a minute after the scene has loaded.
 #
-#   $env:BISTRO_PLAN = "scripts/plans/smoke.toml"
-#   cargo run -p bistro_demo --release
+#   $env:BRT_PLAN = "scripts/plans/smoke.toml"
+#   cargo run -p demo --release
 #
 # Writes scripts/plans/smoke.jsonl and scripts/plans/smoke/smoke-cam0-native.png
-# (BISTRO_PLAN_OUT=<file.jsonl> puts both somewhere else). See docs/capture-plan.md.
+# (BRT_PLAN_OUT=<file.jsonl> puts both somewhere else). See docs/capture-plan.md.
 
 deterministic = true
 # Borderless fullscreen at the monitor's own size. Add `output = [w, h]`, the

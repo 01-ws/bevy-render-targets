@@ -141,7 +141,8 @@ at all, whatever is free at the moment: `Solari: not available. needs a GPU
 with at least 5.0 GB of memory; this one has 4.0 GB`. Where the line comes
 from: Solari's working set is about 1 GB at 1920x1200 and 1.8 GB at 4K. Its
 scene's acceleration structures are a few hundred MB. The rasterised scene
-is beside them (the Bistro: about 2.4 GB on the RTX 3050 Ti, 2.7-3.0 GB of
+is beside them (a large dense test scene, since removed: about 2.4 GB on the
+RTX 3050 Ti, 2.7-3.0 GB of
 the 4 GB in use once loaded). With the driver's own share, that is about
 4 GB at the least. A 4 GB GPU
 cannot hold it; a 6 GB GPU can at moderate sizes, and the budget gate decides
@@ -161,8 +162,8 @@ Solari rule off, to reproduce a failure.
   then one line per refused or not offered change with its reason (orange
   while there is one). It is not shown where the backend reports no budget.
 - The rows list only what fits. The line under Anti-aliasing or Lighting says
-  why a setting asked for at start-up (`BISTRO_UPSCALER`,
-  `BISTRO_LIGHTING`, ...) does not run.
+  why a setting asked for at start-up (`BRT_UPSCALER`,
+  `BRT_LIGHTING`, ...) does not run.
 - `U` and `L` skip what is locked; `Y` skips a quality that does not fit.
 - A capture plan sets a refused setting anyway and warns (`plan: quality
   Native AA: needs about ...; set anyway, the line records what runs`); a
@@ -192,7 +193,7 @@ Solari rule off, to reproduce a failure.
 
 ## Validating on a 4 GB RTX 3050 Ti
 
-Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
+Build `cargo build -p demo --release --features full`, run Vulkan at
 1920x1200 borderless as the menu fuzz did, with
 `RUST_LOG=info,bevy_render_targets=debug`.
 
@@ -201,21 +202,21 @@ Build `cargo build -p bistro_demo --release --features full`, run Vulkan at
    memory; this one has 3.9 GB` and `GPU memory (VK_EXT_memory_budget): ...`.
 2. Graphics menu: the first line reads `GPU memory: 2.x of 3.x GB used`. The
    Lighting row is not shown (Raster is all there is); with
-   `BISTRO_LIGHTING=solari` the line under Lighting reads `Solari: not
+   `BRT_LIGHTING=solari` the line under Lighting reads `Solari: not
    available. needs a GPU with at least 5.0 GB ...`, and the demo runs
    rasterised.
-3. `BISTRO_MENU_FUZZ=30,1,Lighting|Denoiser|Restir,immediate` (group h, which
+3. `BRT_MENU_FUZZ=30,1,Lighting|Denoiser|Restir,immediate` (group h, which
    quit before; `immediate` makes each press at once, as the menu did before
-   staging, docs/bistro.md "Applying settings"): no `OutOfMemory`, no invalid
+   staging, docs/demo.md "Applying settings"): no `OutOfMemory`, no invalid
    bind group, the run ends normally. Without `immediate` the presses are
    gathered and made together once they stop.
 4. Step the Anti-aliasing row through every upscaler and the quality row
-   through every quality (or `BISTRO_MENU_FUZZ=30,1,Upscaler|UpscalerQuality,immediate`,
+   through every quality (or `BRT_MENU_FUZZ=30,1,Upscaler|UpscalerQuality,immediate`,
    group a, 90 s). As memory fills, expect `INFO GPU memory: XeSS not
    offered: ...` and the like, the rows lose those entries, the menu line
    lists them in orange; no `XESS_RESULT_ERROR_UNKNOWN`, no `OutOfMemory`.
    When memory frees, `... fits again`.
-5. `BISTRO_UPSCALER=xess` at start-up with the scene loaded and others
+5. `BRT_UPSCALER=xess` at start-up with the scene loaded and others
    tight: the line under Anti-aliasing says `XeSS: not available. needs about ...` or
    XeSS runs; never -1000.
 6. A capture plan over the raster matrix (the memory slope plan): lines for

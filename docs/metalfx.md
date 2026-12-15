@@ -186,7 +186,8 @@ its lock name (`metalfx-denoiser`) and the reason it cannot run ("MetalFX does
 not run here: ..." off Apple, the runtime's own where macOS is older than 26).
 See [`solari-denoising.md`](solari-denoising.md).
 
-A18 Pro, 2816x1762, MetalFX Performance (1408x881), Courtyard view, Solari,
+A18 Pro, 2816x1762, MetalFX Performance (1408x881), one view of a large dense
+test scene (since removed), Solari,
 `dist` build:
 
 | Denoiser | ReSTIR | FPS | 1% low |
@@ -202,7 +203,8 @@ surface replacement for mirrors is not implemented.
 
 ## Measured on the A18 Pro
 
-Apple A18 Pro, Metal, 2816x1762, AO off, static camera 1, 10 s warm-up, 15 s
+Apple A18 Pro, Metal, 2816x1762, a large dense test scene (since removed), AO
+off, one static camera, 10 s warm-up, 15 s
 measured, all cells in one session (2026-12-05):
 
 | Cell | FPS | p99 ms |
@@ -227,9 +229,6 @@ measured, all cells in one session (2026-12-05):
   4000/1500/600. Working around it would cost two more full-screen passes, so
   it is left as is.
 
-Raw data: `%TEMP%\cortao-runs\mac-metalfx\` (bench.jsonl, stills, 24 tour
-shots).
-
 ## Limits
 
 - **No sharpness, no frame generation.** Neither is wired here.
@@ -243,7 +242,7 @@ shots).
 - **Apple and Metal only.** On every other target the module is not compiled
   and the status reads "Apple only (MetalFX on Metal)".
 - **No per-pass timings.** Apple GPUs have no timestamp queries inside passes,
-  so `BISTRO_GPU_TIMINGS` adds nothing for MetalFX; the cost is read from frame
+  so `BRT_GPU_TIMINGS` adds nothing for MetalFX; the cost is read from frame
   rates, not from a span (see [`remaining-work.md`](remaining-work.md)).
 - **No mirror replacement.** Primary surface replacement for mirrors is not
   implemented, as with DLSS RR.

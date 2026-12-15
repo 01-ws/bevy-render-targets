@@ -254,7 +254,7 @@ RenderFeatures {
 | Where | What |
 | --- | --- |
 | `RenderFeatures::solari_denoiser` | `SolariDenoiser::Svgf`, shown as `SVGF`, named `svgf` (`from_name` also takes `atrous`, `a-trous` and `wgsl`) |
-| Demo | `BISTRO_SOLARI_DENOISER=svgf`; the benchmark line reports `solari_denoiser` and `solari_denoiser_running` |
+| Demo | `BRT_SOLARI_DENOISER=svgf`; the benchmark line reports `solari_denoiser` and `solari_denoiser_running` |
 | Application lock | `RenderTargetPolicy` locks `RenderTarget::Denoiser(SolariDenoiser::Svgf)`, name `svgf`; a locked filter reports "disabled by the application" |
 | ReSTIR | `SolariDenoiser::default_restir()` is `false` for `Svgf`, because stills are as clean without it and it costs 63 ms a frame on the RX 6850M XT |
 | Upscaler | Left alone: `upscales()` is `false` and `effective_upscaler` returns the camera's own selection |
@@ -281,17 +281,17 @@ WGSL validates under naga with all capabilities.
 
 One setting of Solari's interacts with the filter. Without ReSTIR, `solari.rs`
 asks Solari for 32 direct light samples a pixel (`primary_di_samples`). With
-the Bistro's hundreds of lamps, 8 rarely included the sun. Sunlit ground got
-one very bright sample every twenty-odd frames, which the filter showed as
-speckles.
+hundreds of lamps in a large test scene (since removed), 8 rarely included the
+sun. Sunlit ground got one very bright sample every twenty-odd frames, which
+the filter showed as speckles.
 The 32 cost no rays and 0.3 FPS on the RX 6850M XT.
 
 ## Cost
 
 | GPU | API | View | Denoiser off | SVGF | SVGF at night |
 | --- | --- | --- | ---: | ---: | ---: |
-| RTX 3050 Ti, 4 GB | Vulkan | courtyard, still, full resolution | 32.3 FPS | 26.9 FPS | 16.8 FPS |
-| RX 6850M XT, 12 GB | Vulkan | courtyard, still, full resolution | 21.9 FPS | 21.5 FPS | 22.1 FPS |
+| RTX 3050 Ti, 4 GB | Vulkan | a still view of that scene, full resolution | 32.3 FPS | 26.9 FPS | 16.8 FPS |
+| RX 6850M XT, 12 GB | Vulkan | a still view of that scene, full resolution | 21.9 FPS | 21.5 FPS | 22.1 FPS |
 
 That is 6 ms a frame on the RTX 3050 Ti and under 1 ms on the RX 6850M XT, at
 1600x900, for the five dispatches and 69 MB of textures. The denoiser-off and
@@ -302,7 +302,7 @@ is 63 ms a frame on the RX 6850M XT (21.5 to 9.1 FPS). On the RTX 3050 Ti the
 comparison with SVGF on was not measured cleanly, and only the night row,
 16.8 FPS, has ReSTIR on.
 
-In motion, the 51 s camera tour with its day and night cycle, ReSTIR off:
+In motion, that scene's 51 s camera tour with its day and night cycle, ReSTIR off:
 
 | GPU | API | Output | Upscaler after the filter | FPS | p95 frame |
 | --- | --- | --- | --- | ---: | ---: |
@@ -378,7 +378,7 @@ The three denoisers are compared in
 [solari-denoising.md](solari-denoising.md), which also holds the ReSTIR
 measurements and the per-machine table. `docs/support_matrix.md` carries a row for DLSS Ray Reconstruction as
 a Solari denoiser and none yet for SVGF. The demo's controls and environment
-variables are in [bistro.md](bistro.md).
+variables are in [demo.md](demo.md).
 
 ## References
 

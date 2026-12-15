@@ -62,7 +62,7 @@ has to come out the same twice.
 - **The sky's light under cloud is a clear sky's, tinted.** Bevy's atmosphere
   knows no cloud. `cloud_tint` makes the sky's light white on average, but a
   glossy surface that mirrors the sky overhead still mirrors it blue (the
-  Classroom's desks, Sponza's wet floor).
+  polish of a desk, a wet floor).
 - **Nothing sways.** Foliage and cloth do not take the wind.
 - **No snow, hail or sand.**
 - **The look upwards for shelter needs the scene's meshes on the CPU.** A
@@ -72,16 +72,15 @@ has to come out the same twice.
 ## In the demo
 
 The Scene menu has a **Weather** row; a change takes eight seconds. The dev
-API takes `bistro.set weather=<clear|overcast|drizzle|rain|storm|fog>` and
+API takes `demo.set weather=<clear|overcast|drizzle|rain|storm|fog>` and
 makes it at once, the ground as wet as that weather leaves it; `state` reports
-`settings.weather`. In rain the picture never holds still, so `bistro.settle`
+`settings.weather`. In rain the picture never holds still, so `demo.settle`
 runs to the end of its time: wait a few seconds instead.
 
 The demo's sun is dimmed through the cloud shade it already had, so the
-street probe and the dining room's light follow the weather without knowing
-of it. Rain is drawn on its own render layer, which the street probe's
+sky light and a pack's `[probe]` capture follow the weather without knowing
+of it. Rain is drawn on its own render layer, which the probe's
 capture camera does not see.
 
 A pack says what is indoors: `indoors = true` on a `[[file]]`
-([`packs.md`](packs.md)). The Classroom's one file is, and the Bistro's dining
-room.
+([`packs.md`](packs.md)).

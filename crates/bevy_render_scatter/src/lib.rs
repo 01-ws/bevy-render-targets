@@ -19,7 +19,10 @@
 //!   show (so many triangles for each pixel it covers);
 //! - of copies too small on screen to tell apart, a share is drawn, and
 //!   below a least size none;
-//! - cells are placed and taken away as the camera moves.
+//! - cells are placed and taken away as the camera moves;
+//! - except that a kind whose author gave it a distance ([`Kind::whole_within`],
+//!   as Unreal's cull distances do) has every copy within it drawn, as its
+//!   author drew it.
 //!
 //! One setting scales the rule: [`ScatterDetail::LOW`] to
 //! [`ScatterDetail::ULTRA`]. [`ScatterStats`] says what it came to, so a
@@ -82,7 +85,7 @@ impl Plugin for ScatterPlugin {
                     .chain()
                     .in_set(ScatterSystems),
             )
-            .add_systems(Update, resolve.in_set(Stage::Resolve))
+            .add_systems(Update, (give_up_on_failed, resolve).in_set(Stage::Resolve))
             .add_systems(Update, count.in_set(Stage::Count))
             .add_plugins(ScatterMaterialPlugin::<StandardMaterial>::default());
     }
@@ -210,6 +213,31 @@ impl ScatterDetail {
         (share > 0).then_some(Choice {
             level: level as u8,
             share,
+            shadows: size >= self.shadow_pixels,
+        })
+    }
+
+    /// What is drawn of a copy of this size within its kind's
+    /// [`Kind::whole_within`]: every such copy, as its author placed it, at
+    /// the finest of its levels whose triangles its size can show (else its
+    /// coarsest), however small it is. The author's distance stands for the
+    /// share and the least size: small things the author meant to be seen
+    /// (grass, pebbles, the props of a market) are not left out for being
+    /// small. What all of them come to is still held to
+    /// [`ScatterDetail::most_entities`] and [`ScatterDetail::most_triangles`],
+    /// by drawing them whole over less of the distance.
+    pub fn whole(&self, size: f32, levels: &[Level]) -> Option<Choice> {
+        if levels.is_empty() || size.is_nan() {
+            return None;
+        }
+        let budget = self.triangles_per_pixel * std::f32::consts::FRAC_PI_4 * size * size;
+        let level = levels
+            .iter()
+            .position(|level| level.triangles as f32 <= budget)
+            .unwrap_or(levels.len() - 1);
+        Some(Choice {
+            level: level as u8,
+            share: SHARES,
             shadows: size >= self.shadow_pixels,
         })
     }
@@ -376,7 +404,9 @@ impl Default for ScatterStats {
     }
 }
 
-const MAGIC: &[u8; 8] = b"BRTSCAT2";
+const MAGIC: &[u8; 8] = b"BRTSCAT3";
+/// The format before kinds had [`Kind::whole_within`]; still read.
+const MAGIC_2: &[u8; 8] = b"BRTSCAT2";
 /// A copy in the file: position, rotation (a quaternion) and one scale.
 const COPY: usize = 32;
 /// Cells are swept in blocks of this many a side.
@@ -398,6 +428,14 @@ pub struct Kind {
     pub radius: f32,
     /// Its mesh, finest first.
     pub levels: Vec<Level>,
+    /// The distance, in metres, within which its author drew every copy:
+    /// Unreal's cull distance of a grass variety or a foliage type.
+    /// Within it every copy is drawn ([`ScatterDetail::whole`]), and beyond
+    /// it the rule decides as for any other kind. 0 is none (the rule
+    /// alone), infinity everywhere (a cull distance of 0 in Unreal: never
+    /// culled). Where all scatters together come to more than may be, the
+    /// distance is shortened for all alike.
+    pub whole_within: f32,
 }
 
 /// The copies of one kind in one cell.
@@ -442,6 +480,76 @@ pub struct ScatterTable {
     pub runs: Vec<Run>,
     pub copies: Vec<Placement>,
     blocks: Vec<Block>,
+    /// For each kind, how many copies it has and over how much ground.
+    spread: Vec<Spread>,
+}
+
+/// How many copies a kind has in a table, and the area (square metres) of
+/// the box their positions are in, seen from above.
+#[derive(Clone, Copy, Debug, Default)]
+struct Spread {
+    copies: u32,
+    area: f32,
+}
+
+/// What it costs to draw a kind whole within its author's distance, for
+/// [`whole_reaches`].
+#[derive(Clone, Copy, Debug)]
+struct WholeCost {
+    /// The author's distance (may be infinite).
+    within: f32,
+    copies: f64,
+    /// Copies a square metre.
+    density: f64,
+    /// Triangles and entities a copy.
+    triangles: f64,
+    entities: f64,
+}
+
+/// How far each kind is drawn whole, so that together they come to no
+/// more than `most_triangles` and `most_entities`: the budget is shared
+/// out fairly between the kinds (water-filling). A kind that needs less
+/// than an equal share is drawn whole over all of its author's distance;
+/// the rest share what is left, each over as much of its distance as its
+/// share pays for (copies a viewer has around it grow with the square of
+/// the distance). So a forest of heavy trees with no coarser levels cannot
+/// take the grass, the pebbles and the props of a market with it.
+fn whole_reaches(costs: &[WholeCost], most_triangles: f64, most_entities: f64) -> Vec<f32> {
+    let around = |cost: &WholeCost, reach: f64| {
+        (cost.density * std::f64::consts::PI * reach * reach).min(cost.copies)
+    };
+    let mut reaches: Vec<f32> = costs.iter().map(|cost| cost.within).collect();
+    for (budget, per) in [
+        (
+            most_triangles,
+            (|cost: &WholeCost| cost.triangles) as fn(&WholeCost) -> f64,
+        ),
+        (most_entities, |cost: &WholeCost| cost.entities),
+    ] {
+        let full: Vec<f64> = costs
+            .iter()
+            .map(|cost| around(cost, cost.within as f64) * per(cost))
+            .collect();
+        let mut order: Vec<usize> = (0..costs.len()).collect();
+        order.sort_by(|a, b| full[*a].total_cmp(&full[*b]));
+        let mut left = budget.max(0.0);
+        for (place, index) in order.iter().enumerate() {
+            let share = left / (order.len() - place) as f64;
+            let quota = full[*index].min(share);
+            left -= quota;
+            if full[*index] > quota {
+                let cost = &costs[*index];
+                let each = cost.density * std::f64::consts::PI * per(cost);
+                let reach = if each > 0.0 {
+                    (quota / each).sqrt() as f32
+                } else {
+                    cost.within
+                };
+                reaches[*index] = reaches[*index].min(reach);
+            }
+        }
+    }
+    reaches
 }
 
 /// Why a file is not a scatter table.
@@ -472,10 +580,11 @@ impl ScatterTable {
     /// Reads a `.scatter` file's bytes (little-endian):
     ///
     /// ```text
-    /// 8    "BRTSCAT2"
+    /// 8    "BRTSCAT3"
     /// f32  the side of a cell, in metres
     /// u32  kinds, u32 runs, u32 copies
     /// per kind:  u16 length of its name, the name (UTF-8), f32 radius,
+    ///            f32 whole within (metres; 0 none, infinity everywhere),
     ///            u16 levels, and per level, finest first:
     ///                u16 length of its mesh's name, the name, u32 triangles
     /// per run:   i32 cell x, i32 cell z, u32 kind, u32 first copy,
@@ -485,12 +594,15 @@ impl ScatterTable {
     /// ```
     ///
     /// A run is the copies of one kind in one cell; a copy's cell is its
-    /// position's x and z over the cell's side, rounded down.
+    /// position's x and z over the cell's side, rounded down. A
+    /// `"BRTSCAT2"` file is the same without "whole within" (0 for all).
     pub fn from_bytes(data: &[u8]) -> Result<Self, TableError> {
         let wrong = |what: &str| TableError::Format(what.into());
-        if data.len() < 24 || &data[..8] != MAGIC {
-            return Err(wrong("it does not begin with BRTSCAT2"));
-        }
+        let has_whole = match data.get(..8) {
+            Some(magic) if data.len() >= 24 && magic == MAGIC => true,
+            Some(magic) if data.len() >= 24 && magic == MAGIC_2 => false,
+            _ => return Err(wrong("it does not begin with BRTSCAT3 or BRTSCAT2")),
+        };
         let mut at: usize = 8;
         let mut take = |length: usize| -> Result<&[u8], TableError> {
             let end = at
@@ -525,6 +637,12 @@ impl ScatterTable {
             if !(radius.is_finite() && radius > 0.0) {
                 return Err(TableError::Format(format!("`{name}` has no size")));
             }
+            let whole_within = if has_whole { f32_of(take(4)?) } else { 0.0 };
+            if whole_within.is_nan() || whole_within < 0.0 {
+                return Err(TableError::Format(format!(
+                    "`{name}` is drawn whole within no distance"
+                )));
+            }
             let level_count = u16_of(take(2)?);
             if level_count == 0 || level_count > u8::MAX as usize {
                 return Err(TableError::Format(format!(
@@ -542,6 +660,7 @@ impl ScatterTable {
                 name,
                 radius,
                 levels,
+                whole_within,
             });
         }
         let mut listed = Vec::with_capacity(run_count.min(1 << 20));
@@ -662,12 +781,29 @@ impl ScatterTable {
                 }),
             }
         }
+        let mut spread = vec![Spread::default(); kinds.len()];
+        let mut bounds = vec![(Vec2::INFINITY, Vec2::NEG_INFINITY); kinds.len()];
+        for run in &runs {
+            spread[run.kind].copies += run.copies.len() as u32;
+            let (low, high) = &mut bounds[run.kind];
+            *low = low.min(run.min.xz());
+            *high = high.max(run.max.xz());
+        }
+        for (spread, (low, high)) in spread.iter_mut().zip(bounds) {
+            let size = (high - low).max(Vec2::ONE);
+            spread.area = if size.is_finite() {
+                size.x * size.y
+            } else {
+                1.0
+            };
+        }
         Self {
             cell_size,
             kinds,
             runs,
             copies,
             blocks,
+            spread,
         }
     }
 }
@@ -732,6 +868,12 @@ pub struct Placed {
     pub beyond: usize,
 }
 
+/// On a [`Scatter`] whose table or prototypes could not be loaded: why. It is given
+/// [`Placed`] with nothing in it as well, so that what waits for the scene to be placed does
+/// not wait for it forever (a table the reader refused once kept a scene loading for good).
+#[derive(Component, Clone, Debug)]
+pub struct ScatterFailed(pub String);
+
 /// A mesh of a level, with the material it is drawn with.
 type Part = (Handle<Mesh>, Handle<StandardMaterial>);
 
@@ -758,6 +900,9 @@ struct RunState {
     /// The size it was chosen at, when one choice was made for all its
     /// copies.
     size: f32,
+    /// Whether it was chosen whole, within its kind's
+    /// [`Kind::whole_within`].
+    whole: bool,
     copies: u32,
     entities: u32,
     triangles: u64,
@@ -771,9 +916,35 @@ const SETTLED: f32 = 0.12;
 /// The most entities spawned in a frame; the rest wait, nearest first.
 const SPAWNS_A_FRAME: usize = 24_000;
 
+/// A scatter whose table or prototypes failed to load is given up on, with the reason.
+fn give_up_on_failed(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    scatters: Query<(Entity, &Scatter), (Without<Resolved>, Without<ScatterFailed>)>,
+) {
+    for (entity, scatter) in &scatters {
+        let failed = |id: bevy::asset::UntypedAssetId| match asset_server.get_load_state(id) {
+            Some(bevy::asset::LoadState::Failed(error)) => Some(error.to_string()),
+            _ => None,
+        };
+        let reason = failed(scatter.table.id().untyped()).or_else(|| {
+            scatter
+                .prototypes
+                .as_ref()
+                .and_then(|prototypes| failed(prototypes.id().untyped()))
+        });
+        if let Some(reason) = reason {
+            error!("scatter: not placed, its files did not load: {reason}");
+            commands
+                .entity(entity)
+                .insert((ScatterFailed(reason), Placed::default()));
+        }
+    }
+}
+
 fn resolve(
     mut commands: Commands,
-    scatters: Query<(Entity, &Scatter), Without<Resolved>>,
+    scatters: Query<(Entity, &Scatter), (Without<Resolved>, Without<ScatterFailed>)>,
     tables: Res<Assets<ScatterTable>>,
     gltfs: Res<Assets<Gltf>>,
     gltf_meshes: Res<Assets<GltfMesh>>,
@@ -898,6 +1069,8 @@ struct Planned {
     distance: f32,
     run: usize,
     plan: Plan,
+    /// Chosen whole, within its kind's [`Kind::whole_within`].
+    whole: bool,
     signature: u64,
     entities: usize,
     triangles: u64,
@@ -909,6 +1082,8 @@ struct Sweep {
     /// The viewer, in the scatter's own space.
     eye: Vec3,
     fresh: bool,
+    /// Each kind's distance within which it is drawn whole (0 for none).
+    within: Vec<f32>,
     plans: Vec<Planned>,
     /// Runs in the world that are to be nothing.
     gone: Vec<usize>,
@@ -930,6 +1105,7 @@ fn place<M: Material>(
     tables: Res<Assets<ScatterTable>>,
     mut stats: ResMut<ScatterStats>,
     mut again: Local<bool>,
+    mut over_at: Local<Option<(f32, Vec3, f32)>>,
 ) {
     let Some((view, Projection::Perspective(perspective), camera)) = viewers.iter().next() else {
         return;
@@ -942,14 +1118,67 @@ fn place<M: Material>(
     // either goes through every cell afresh.
     let asked = *detail;
     let rescaled = std::mem::take(&mut *again);
-    if detail.is_changed() && !rescaled && stats.scale != 1.0 {
-        stats.bypass_change_detection().scale = 1.0;
+    if detail.is_changed() && !rescaled {
+        *over_at = None;
+        if stats.scale != 1.0 {
+            stats.bypass_change_detection().scale = 1.0;
+        }
     }
     let scale = stats.scale;
     let changed = detail.is_changed() || rescaled;
     let detail = asked.scaled(scale);
     let size_of = |kind: &Kind, scale: f32, distance: f32| {
         size_on_screen(kind.radius * scale, distance, focal)
+    };
+    // Kinds drawn whole within their authors' distances: each kind's
+    // distance, shortened where all of them together would come to more
+    // than may be ([`whole_reaches`]), and over less of it again where all
+    // must be scaled down (as many fewer copies as the rule's share gives
+    // elsewhere).
+    let mut reaches: HashMap<Entity, Vec<f32>> = HashMap::default();
+    {
+        let mut costs = Vec::new();
+        let mut owners = Vec::new();
+        for (entity, scatter, _, _, _, all_parts) in &scatters {
+            let Some(table) = tables.get(&scatter.table) else {
+                continue;
+            };
+            for (index, kind) in table.kinds.iter().enumerate() {
+                if kind.whole_within <= 0.0 {
+                    continue;
+                }
+                let spread = table.spread[index];
+                let coarsest = kind.levels.len().saturating_sub(1);
+                costs.push(WholeCost {
+                    within: kind.whole_within,
+                    copies: spread.copies as f64,
+                    density: spread.copies as f64 / spread.area.max(1.0) as f64,
+                    triangles: kind.levels.get(coarsest).map_or(0, |level| level.triangles) as f64,
+                    entities: all_parts
+                        .0
+                        .get(index)
+                        .and_then(|levels| levels.get(coarsest))
+                        .map_or(1, Vec::len) as f64,
+                });
+                owners.push((entity, index, table.kinds.len()));
+            }
+        }
+        let whole = whole_reaches(
+            &costs,
+            asked.most_triangles as f64,
+            asked.most_entities as f64,
+        );
+        for ((entity, index, kinds), reach) in owners.into_iter().zip(whole) {
+            reaches.entry(entity).or_insert_with(|| vec![0.0; kinds])[index] = reach;
+        }
+    }
+    let shorten = scale.sqrt();
+    let choose = |kind: &Kind, within: f32, size: f32, distance: f32| -> (Option<Choice>, bool) {
+        if within > 0.0 && distance <= within * shorten {
+            (detail.whole(size, &kind.levels), true)
+        } else {
+            (detail.choose(size, &kind.levels), false)
+        }
     };
 
     // First what every scatter would have, by the rule alone; then what
@@ -985,16 +1214,21 @@ fn place<M: Material>(
             .iter()
             .map(|kind| detail.least_size(&kind.levels))
             .fold(f32::INFINITY, f32::min);
+        // Nor is a block passed over within the reach of a kind drawn whole.
+        let within = reaches.remove(&entity).unwrap_or_default();
+        let within_of = |kind: usize| within.get(kind).copied().unwrap_or(0.0);
+        let whole_reach = within.iter().fold(0.0, |far: f32, reach| far.max(*reach)) * shorten;
         let mut sweep = Sweep {
             scatter: entity,
             eye,
             fresh,
+            within: within.clone(),
             plans: Vec::new(),
             gone: Vec::new(),
         };
         for (block_index, block) in table.blocks.iter().enumerate() {
             let distance = distance_to_box(eye, block.min, block.max);
-            if size_on_screen(block.radius, distance, focal) < least {
+            if size_on_screen(block.radius, distance, focal) < least && distance > whole_reach {
                 // (Afresh, every block is looked into: a sweep that was
                 // thrown away for a change of scale may have marked it.)
                 if std::mem::take(&mut resolved.live[block_index]) || fresh {
@@ -1020,6 +1254,7 @@ fn place<M: Material>(
                     distance,
                     run: index,
                     plan: Plan::Nothing,
+                    whole: false,
                     signature: 0,
                     entities: 0,
                     triangles: 0,
@@ -1030,9 +1265,13 @@ fn place<M: Material>(
                     planned.plan = Plan::Each;
                     for copy_index in run.copies.clone() {
                         let copy = &table.copies[copy_index];
-                        let size = size_of(kind, copy.scale, copy.translation.distance(eye));
-                        if let Some(choice) = detail.choose(size, &kind.levels)
-                            && kept(copy_index as u32, choice.share)
+                        let far = copy.translation.distance(eye);
+                        if let (Some(choice), _) = choose(
+                            kind,
+                            within_of(run.kind),
+                            size_of(kind, copy.scale, far),
+                            far,
+                        ) && kept(copy_index as u32, choice.share)
                         {
                             planned.signature = planned
                                 .signature
@@ -1047,11 +1286,15 @@ fn place<M: Material>(
                     continue;
                 }
                 let size = size_of(kind, run.scale, distance);
+                let (choice, whole) = choose(kind, within_of(run.kind), size, distance);
+                planned.whole = whole;
                 // What it has is kept while it is about the size it was
-                // chosen at: a run on a boundary does not flicker.
+                // chosen at: a run on a boundary does not flicker. (Not
+                // across its author's distance.)
                 let held = !fresh
                     && state.root.is_some()
                     && state.size > 0.0
+                    && state.whole == whole
                     && (size / state.size - 1.0).abs() < SETTLED;
                 if held {
                     planned.signature = state.signature;
@@ -1060,7 +1303,7 @@ fn place<M: Material>(
                     sweep.plans.push(planned);
                     continue;
                 }
-                match detail.choose(size, &kind.levels) {
+                match choice {
                     Some(choice) => {
                         let copies = run.copies.len() * choice.share as usize / SHARES as usize;
                         planned.plan = Plan::All(choice, size);
@@ -1096,10 +1339,22 @@ fn place<M: Material>(
     // and the cells are gone through afresh next frame.
     let over = (wanted_entities as f64 / detail.most_entities.max(1) as f64)
         .max(wanted_triangles as f64 / detail.most_triangles.max(1) as f64);
+    // Up again only where the next step up is not one that was over from
+    // this same view: what is drawn need not shrink in proportion to the
+    // scale (a share falls with its square, a kind drawn whole loses whole
+    // runs), and a scale that went back and forth would place nothing.
+    let here = view.translation();
+    let up = (scale / SCALE_STEP).min(1.0);
+    let up_was_over = over_at.is_some_and(|(at_scale, at, at_focal)| {
+        up >= at_scale * 0.999
+            && at.distance(here) <= STEP
+            && (at_focal / focal - 1.0).abs() <= 0.02
+    });
     let step = if over > OVER && scale > LEAST_SCALE {
+        *over_at = Some((scale, here, focal));
         Some(scale * SCALE_STEP)
-    } else if scale < 1.0 && over / (SCALE_STEP as f64) < 1.0 / OVER {
-        Some((scale / SCALE_STEP).min(1.0))
+    } else if scale < 1.0 && over / (SCALE_STEP as f64) < 1.0 / OVER && !up_was_over {
+        Some(up)
     } else {
         None
     };
@@ -1168,6 +1423,9 @@ fn place<M: Material>(
             }
         }
 
+        for planned in &sweep.plans {
+            resolved.runs[planned.run].whole = planned.whole;
+        }
         // What differs from what is there is placed, the nearest first, as
         // much as a frame may spawn; the rest waits for the next.
         let mut changes: Vec<Planned> = sweep
@@ -1192,6 +1450,7 @@ fn place<M: Material>(
             }
             let mut state = RunState {
                 signature: planned.signature,
+                whole: planned.whole,
                 ..default()
             };
             let (mut lit, mut unlit) = (Vec::new(), Vec::new());
@@ -1202,10 +1461,11 @@ fn place<M: Material>(
                         state.size = size;
                         Some(choice)
                     }
-                    Plan::Each => detail.choose(
-                        size_of(kind, copy.scale, copy.translation.distance(eye)),
-                        &kind.levels,
-                    ),
+                    Plan::Each => {
+                        let far = copy.translation.distance(eye);
+                        let within = sweep.within.get(run.kind).copied().unwrap_or(0.0);
+                        choose(kind, within, size_of(kind, copy.scale, far), far).0
+                    }
                     Plan::Nothing => None,
                 };
                 let Some(choice) = choice.filter(|choice| kept(copy_index as u32, choice.share))
@@ -1330,16 +1590,31 @@ mod tests {
         runs: &[(i32, i32, u32, u32, u32)],
         copies: &[[f32; 8]],
     ) -> Vec<u8> {
+        file_whole(cell, kinds, Some(&vec![0.0; kinds.len()]), runs, copies)
+    }
+
+    /// A file with each kind's "whole within"; `None` writes a BRTSCAT2
+    /// file, which has none.
+    fn file_whole(
+        cell: f32,
+        kinds: &[KindIn],
+        whole: Option<&[f32]>,
+        runs: &[(i32, i32, u32, u32, u32)],
+        copies: &[[f32; 8]],
+    ) -> Vec<u8> {
         let mut data = Vec::new();
-        data.extend(MAGIC);
+        data.extend(if whole.is_some() { MAGIC } else { MAGIC_2 });
         data.extend(cell.to_le_bytes());
         data.extend((kinds.len() as u32).to_le_bytes());
         data.extend((runs.len() as u32).to_le_bytes());
         data.extend((copies.len() as u32).to_le_bytes());
-        for (name, radius, levels) in kinds {
+        for (index, (name, radius, levels)) in kinds.iter().enumerate() {
             data.extend((name.len() as u16).to_le_bytes());
             data.extend(name.as_bytes());
             data.extend(radius.to_le_bytes());
+            if let Some(whole) = whole {
+                data.extend(whole[index].to_le_bytes());
+            }
             data.extend((levels.len() as u16).to_le_bytes());
             for (mesh, triangles) in *levels {
                 data.extend((mesh.len() as u16).to_le_bytes());
@@ -1383,6 +1658,7 @@ mod tests {
                     mesh: "spruce".into(),
                     triangles: 4000,
                 }],
+                whole_within: 0.0,
             },
             Kind {
                 name: "grass".into(),
@@ -1391,6 +1667,7 @@ mod tests {
                     mesh: "grass".into(),
                     triangles: 40,
                 }],
+                whole_within: 80.0,
             },
         ];
         let copy = |x: f32, z: f32| Placement {
@@ -1527,6 +1804,103 @@ mod tests {
     }
 
     #[test]
+    fn within_its_authors_distance_every_copy_is_drawn() {
+        let detail = ScatterDetail::MEDIUM;
+        let tree = levels(TREE);
+        let grass = levels(GRASS);
+        // However small: all of them, at the finest level the size can show.
+        for size in [2.0, 20.0, 110.0] {
+            let whole = detail.whole(size, &grass).unwrap();
+            assert_eq!(whole.share, SHARES, "{size}");
+            assert_eq!(whole.enlarged(), 1.0);
+        }
+        // Where the rule alone draws a share of them, or none.
+        assert!(detail.choose(110.0, &tree).unwrap().share < SHARES);
+        assert_eq!(detail.choose(3.0, &grass), None);
+        assert_eq!(detail.whole(110.0, &tree).unwrap().level, 2);
+        assert_eq!(detail.whole(8000.0, &tree).unwrap().level, 0);
+        assert!(detail.whole(8000.0, &tree).unwrap().shadows);
+        assert_eq!(detail.whole(f32::NAN, &tree), None);
+        assert_eq!(detail.whole(100.0, &[]), None);
+    }
+
+    #[test]
+    fn a_heavy_kind_cannot_take_the_whole_distance_of_the_others() {
+        // Grass: 2 a square metre, 80 triangles, within 80 m. Pines: 834
+        // over 500 m by 500 m, 40,000 triangles and no coarser level, within
+        // 350 m. Props: a few, everywhere.
+        let grass = WholeCost {
+            within: 80.0,
+            copies: 400_000.0,
+            density: 2.0,
+            triangles: 80.0,
+            entities: 1.0,
+        };
+        let pines = WholeCost {
+            within: 350.0,
+            copies: 834.0,
+            density: 834.0 / 250_000.0,
+            triangles: 40_000.0,
+            entities: 2.0,
+        };
+        let props = WholeCost {
+            within: f32::INFINITY,
+            copies: 70.0,
+            density: 70.0 / 10_000.0,
+            triangles: 10_000.0,
+            entities: 1.0,
+        };
+        let reaches = whole_reaches(&[grass, pines, props], 20e6, 160_000.0);
+        // All the grass and the props, as their authors drew them...
+        assert_eq!(reaches[0], 80.0);
+        assert_eq!(reaches[2], f32::INFINITY);
+        // ...and the pines over what is left.
+        let pines_drawn = 834.0f64
+            .min(pines.density * std::f64::consts::PI * (reaches[1] as f64).powi(2))
+            * 40_000.0;
+        assert!(reaches[1] < 350.0 && reaches[1] > 50.0, "{reaches:?}");
+        let grass_drawn = 2.0 * std::f64::consts::PI * 80.0f64.powi(2) * 80.0;
+        assert!(
+            pines_drawn + grass_drawn + 700_000.0 <= 20e6 * 1.001,
+            "{pines_drawn}"
+        );
+        // Where there is room for all, all are drawn over all their distance.
+        assert_eq!(
+            whole_reaches(&[grass, pines, props], 1e9, 1e9),
+            vec![80.0, 350.0, f32::INFINITY]
+        );
+        // And a budget of nothing draws nothing whole.
+        assert!(whole_reaches(&[grass], 0.0, 0.0)[0] == 0.0);
+    }
+
+    #[test]
+    fn a_table_says_how_far_its_kinds_are_drawn_whole() {
+        let copies = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]];
+        let runs = [(0, 0, 0, 0, 1)];
+        let whole = [80.0, f32::INFINITY];
+        let table = ScatterTable::from_bytes(&file_whole(
+            16.0,
+            &[GRASS, TREE],
+            Some(&whole),
+            &runs,
+            &copies,
+        ))
+        .unwrap();
+        assert_eq!(table.kinds[0].whole_within, 80.0);
+        assert_eq!(table.kinds[1].whole_within, f32::INFINITY);
+        // A BRTSCAT2 file has none: the rule alone.
+        let table =
+            ScatterTable::from_bytes(&file_whole(16.0, &[GRASS, TREE], None, &runs, &copies))
+                .unwrap();
+        assert!(table.kinds.iter().all(|kind| kind.whole_within == 0.0));
+        // Nor a distance that is not one.
+        for bad in [f32::NAN, -1.0] {
+            let data = file_whole(16.0, &[GRASS], Some(&[bad]), &runs, &copies);
+            assert!(ScatterTable::from_bytes(&data).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn more_detail_never_draws_less() {
         let presets = [
             ScatterDetail::LOW,
@@ -1586,5 +1960,41 @@ mod tests {
         assert_eq!(distance_to_box(Vec3::ONE, min, max), 0.0);
         assert_eq!(distance_to_box(Vec3::new(5.0, 1.0, 1.0), min, max), 3.0);
         assert_eq!(distance_to_box(Vec3::new(5.0, 6.0, 1.0), min, max), 5.0);
+    }
+    #[test]
+    fn a_table_that_does_not_load_is_given_up_on_not_waited_for() {
+        let folder = std::env::temp_dir().join(format!("scatter-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("bad.scatter"), b"BRTSCAT9 this is no table").unwrap();
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin {
+                file_path: folder.to_string_lossy().into_owned(),
+                ..default()
+            },
+        ))
+        .init_asset::<ScatterTable>()
+        .register_asset_loader(ScatterLoader)
+        .add_systems(Update, give_up_on_failed);
+        let table = app.world().resource::<AssetServer>().load("bad.scatter");
+        let scatter = app
+            .world_mut()
+            .spawn(Scatter {
+                table,
+                prototypes: None,
+            })
+            .id();
+        for _ in 0..200 {
+            app.update();
+            if app.world().get::<ScatterFailed>(scatter).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let failed = app.world().get::<ScatterFailed>(scatter).expect("given up on");
+        assert!(failed.0.contains("scatter"), "{}", failed.0);
+        assert_eq!(app.world().get::<Placed>(scatter), Some(&Placed::default()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

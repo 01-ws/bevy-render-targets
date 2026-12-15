@@ -2,19 +2,19 @@
 
 ## Starting the demo on a chosen GPU and API
 
-`scripts\run_bistro.ps1` builds and starts the demo. The GPU, the API and the
-starting state come from environment variables (in a package, the launcher
-asks instead):
+`cargo run -p demo` builds and starts the demo (`play.cmd` starts it through
+the launcher, which asks for the GPU and the API). Run directly, the GPU, the
+API and the starting state come from environment variables:
 
 ```powershell
 $env:WGPU_ADAPTER_NAME = "AMD"     # part of the adapter's name, any case
 $env:WGPU_BACKEND = "dx12"         # vulkan, dx12 or metal
-$env:BISTRO_AO = "off"; $env:BISTRO_UPSCALER = "off"; $env:BISTRO_FULLSCREEN = "1"
-powershell -ExecutionPolicy Bypass -File scripts\run_bistro.ps1 -NoBuild
+$env:BRT_AO = "off"; $env:BRT_UPSCALER = "off"; $env:BRT_FULLSCREEN = "1"
+cargo run -p demo --release -- --scene proving-ground
 ```
 
 AO, upscaler, quality and frame generation can be changed live in the
-menu bar. `docs/bistro.md` lists every `BISTRO_*` variable.
+menu bar. `docs/demo.md` lists every `BRT_*` variable.
 
 ## Notes
 
@@ -38,7 +38,7 @@ menu bar. `docs/bistro.md` lists every `BISTRO_*` variable.
 - Build first if needed:
 
 ```powershell
-cargo build -p bistro_demo --release --features full
+cargo build -p demo --release --features full
 ```
 
 ## Upscaler status in the menu bar
@@ -57,11 +57,11 @@ rows are in the Graphics menu.
 No screenshots needed: the demo measures itself and writes a JSON line.
 
 ```powershell
-# One cell (fresh process, fullscreen, camera 1):
-powershell -ExecutionPolicy Bypass -File scripts\bench_bistro.ps1 -Adapter Intel -Backend vulkan -GpuTimings
+# One cell (fresh process, fullscreen, camera 1; -Scene <pack id>, the Proving Ground by default):
+powershell -ExecutionPolicy Bypass -File scripts\bench.ps1 -Adapter Intel -Backend vulkan -GpuTimings
 
-# Same, with tuning knobs (any BISTRO_* variable from docs/bistro.md):
-powershell -ExecutionPolicy Bypass -File scripts\bench_bistro.ps1 -Adapter Intel -Backend vulkan -Env @{ BISTRO_CASCADES = "2" } -Label cascades2
+# Same, with tuning knobs (any BRT_* variable from docs/demo.md):
+powershell -ExecutionPolicy Bypass -File scripts\bench.ps1 -Adapter Intel -Backend vulkan -Env @{ BRT_CASCADES = "2" } -Label cascades2
 
 # Full matrix (Intel, NVIDIA, AMD x Vulkan, DX12 x AO sweep + upscaler sweep).
 # -GpuSwitch <script> is called per adapter where GPUs have to be switched;
@@ -98,8 +98,8 @@ powershell -ExecutionPolicy Bypass -File scripts\use_latest_intel_driver.ps1 -Re
 
 ## Profiling a cell
 
-`scripts\bench_bistro.ps1 -Exe` runs another build of the demo. With the
-`trace` build (see `docs/bistro.md`, "Benchmark mode") it writes a Chrome
+`scripts\bench.ps1 -Exe` runs another build of the demo. With the
+`trace` build (see `docs/demo.md`, "Scripted benchmark mode") it writes a Chrome
 trace of Bevy's systems and wgpu's calls. Pass
 `-Env @{ RUST_LOG = "info,wgpu=info,wgpu_core=info,wgpu_hal=info" }`: Bevy's
 default log filter hides wgpu's spans.

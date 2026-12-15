@@ -57,6 +57,10 @@
 //! - **A mirror.** With [`Water::reflect`], what is above the water is drawn
 //!   a second time from under it ([`mirror`]) and the surface shows that
 //!   picture: the arcade over a flooded court, not just the sky.
+//! - **Other liquids.** A [`Liquid`] is a preset of all of the above and
+//!   more: tinted water (emerald, diamond blue), a swamp with scum on it,
+//!   poison that froths green and bubbles, lava with a glowing crust
+//!   ([`liquid`]).
 //!
 //! The surface is Bevy's `StandardMaterial` with an extension, so the sun's
 //! glint, shadows, fog and the sky's light on it are the renderer's own.
@@ -87,6 +91,7 @@ use bevy::{
 pub mod bed;
 pub mod fill;
 mod foam;
+pub mod liquid;
 pub mod mirror;
 pub mod rings;
 pub mod swell;
@@ -94,8 +99,9 @@ pub mod under;
 
 pub use bed::{Bed, BedGiven, NotBed};
 pub use fill::{Filled, Fills, Spring};
+pub use liquid::Liquid;
 pub use mirror::{MirrorCamera, WaterViewer};
-pub use rings::{Rings, Splash, Stirs};
+pub use rings::{Rings, Splash, Stirs, Wanders};
 pub use swell::{Floats, Surface, Swell, WaterLevel};
 pub use under::Underwater;
 
@@ -119,9 +125,11 @@ impl Plugin for WaterPlugin {
                     bed::hand_given,
                     fill::run,
                     mirror::maintain,
+                    rings::wander,
                     swell::float,
                     rings::stir,
                     under::submerge,
+                    liquid::light_glowing_sheets,
                 )
                     .chain()
                     .in_set(WaterSystems),
@@ -178,6 +186,22 @@ pub struct Water {
     /// Mirror the scene in it ([`mirror`]). The scene is drawn a second
     /// time for it; off, the surface shows the sky's light only.
     pub reflect: bool,
+    /// How much of the mirror picture the surface shows, 0 to 1: at 1 the
+    /// scene is reflected as glancing water reflects it, at 0 the surface
+    /// shows the sky's light only, as with no mirror (which is still drawn
+    /// while [`Water::reflect`] is on).
+    pub reflection: f32,
+    /// How much foam lies where the water meets something (a wall, a post,
+    /// a sloping bank), 0 to 1 and over. 0.8 is a thin white line.
+    pub edge_foam: f32,
+    /// How far under the surface something has to come for that foam to
+    /// show, in metres. The line breathes a little with the ripples and
+    /// the clock, so it is not a painted stripe.
+    pub edge_foam_depth: f32,
+    /// How much foam a wave leaves on a shore ([`Water::shore`]): where it
+    /// is as high as the water is deep, and the wash up a beach and back.
+    /// 1 as it comes; 0 none.
+    pub shore_foam: f32,
     /// How high the swell's larger waves stand, trough to crest, in metres.
     /// At 0 the surface is level and only its ripples move.
     pub swell: f32,
@@ -197,6 +221,155 @@ pub struct Water {
     /// the horizon. The swell moves it, and [`WaterLevel`] answers for it,
     /// within its `size`.
     pub endless: bool,
+    /// How fast the water's clock runs: the swell, the ripples and the foam's drift, 1 as
+    /// nature has them. At 2 the sea is livelier; much past 3 it looks like a film run fast
+    /// (a deep-water wave goes as the root of gravity, so twice the clock looks like four
+    /// times the gravity). Rings of rain and of things that fall in keep the real clock.
+    pub pace: f32,
+    /// How rough the surface is between its ripples, 0 (glass) to 1 (matt): it blurs the
+    /// sun's glint and, past 0.1, the mirror picture.
+    pub roughness: f32,
+    /// How much it bends what is seen through it, and so how much it reflects head on
+    /// ([`liquid::head_on`]): 1.33 is water's 2%, 1.6 molten glass or rock.
+    pub ior: f32,
+    /// How thick it is, 0 (water) to 1 (molten rock): the swell's shorter waves and the
+    /// finer ripples die in it, the swell runs slower, rings and rain move it less, and
+    /// bubbles rise slowly.
+    pub viscosity: f32,
+    /// The colour of its foam, white for water: the lace takes the water's own colour as
+    /// well.
+    pub foam_color: Color,
+    /// How bright the light it gives off is where it is hottest, in nits (an emissive
+    /// surface's unit, through the camera's exposure). 0: it does not glow.
+    pub glow: f32,
+    /// The colour of that light where [`Water::temperature`] is 0.
+    pub glow_color: Color,
+    /// It glows as a body this hot does, in kelvin: the middles of its cracks at this,
+    /// yellow-orange at 1400 and over, their edges cooler and dull red. 0: in
+    /// [`Water::glow_color`].
+    pub temperature: f32,
+    /// How much of the surface a crust covers, 0 (none) to 1: plates that float on it
+    /// and drift with the flow, with the liquid (and its glow) in the cracks between them.
+    /// Waves pull the cracks open; more of it gathers along a bank. Cooled rock on lava,
+    /// scum on a swamp.
+    pub crust: f32,
+    /// How wide a plate of the crust is, in metres.
+    pub crust_size: f32,
+    /// The colour of the crust.
+    pub crust_color: Color,
+    /// How many bubbles rise in it and burst, 0 (none) to 1 (it boils). Through a crust
+    /// they break it, and a hot liquid glows where they did.
+    pub bubbles: f32,
+    /// How wide a bubble grows before it bursts, in metres.
+    pub bubble_size: f32,
+    /// How much hot air over it wavers what is seen of the surface, 0 to 1.
+    pub shimmer: f32,
+    /// What its shallows look like: the water's own colour goes from this where it is
+    /// shallow to [`Water::color`] over [`Water::clarity`] of depth. `None`: the same
+    /// colour at every depth.
+    pub shallow_color: Option<Color>,
+    /// How much fine matter (silt, rock flour, mud) hangs in it, 0 to 1: its own colour
+    /// shows through even a little of it, milky, and the sun's lines on its bed go.
+    pub silt: f32,
+    /// A thin film on its surface (oil), 0 to 1: rainbow colours that swirl with it and
+    /// change with the angle it is seen at.
+    pub sheen: f32,
+    /// How much of a metal it is, 0 to 1: a metal reflects most of the light head on,
+    /// in its own colour.
+    pub metallic: f32,
+    /// A rim where it meets something (congealed blood, tar thickened at its edge, a
+    /// hot spring's mineral crust), in metres out from the edge. 0: none. It needs the
+    /// camera's depth prepass, as the edge's foam does.
+    pub rim: f32,
+    /// The colour of that rim.
+    pub rim_color: Color,
+    /// How much of the surface slag covers, 0 to 1: lumpy islands, over any crust, that
+    /// drift slower than the liquid and break up. They do not glow.
+    pub slag: f32,
+    /// How wide an island of slag is, in metres.
+    pub slag_size: f32,
+    /// The colour of the slag.
+    pub slag_color: Color,
+    /// The shape its surface takes of itself ([`Form`]): water's ripples, or the lumps
+    /// of mud, the swells of tar, the folds of oil, the ropes of lava. Any form but
+    /// [`Form::Ripples`] moves the sheet's vertices by [`Water::relief`].
+    pub form: Form,
+    /// How high that form stands, crest over hollow, in metres. 0: flat.
+    pub relief: f32,
+    /// How wide one of its features is (a lump, a fold, a rope), in metres.
+    pub relief_size: f32,
+    /// How fast the form changes, 1 as its kind has it; it also goes with
+    /// [`Water::pace`]. The flow carries it at the flow's own speed.
+    pub relief_speed: f32,
+    /// How long the trail a thing leaves as it moves through it ([`Stirs`]) holds,
+    /// in seconds, 0 to 7: the liquid is pushed aside where it went (a furrow in mud,
+    /// a fold in oil, the crust of lava opened and glowing, a darker wake in blood) and
+    /// closes up over that time. 0: none, only the rings water has.
+    pub trail: f32,
+}
+
+/// The shape a liquid's surface takes of itself, besides the swell. Every
+/// form but [`Form::Ripples`] is a height field that moves the sheet's
+/// vertices (its mesh is made fine enough) and shades it, darker in its
+/// hollows and glossier on its crests. [`WaterLevel`] and [`Floats`] do not
+/// know it: it is centimetres, and they answer for the swell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Form {
+    /// Water's: ripples in the shading only, and the swell. Plain water
+    /// takes no other path.
+    #[default]
+    Ripples,
+    /// Thick soft lumps, nearly still, settling slowly (mud).
+    Lumps,
+    /// Smooth heavy swells, very slow (tar, molten metal).
+    Swells,
+    /// Folds and swirls that the flow carries and turns (oil).
+    Folds,
+    /// Ropy folds across the flow and broad upwellings (lava).
+    Ropes,
+    /// Nearly still, a little slow motion (blood).
+    Still,
+}
+
+impl Form {
+    /// Every form, in order.
+    pub const ALL: [Form; 6] = [
+        Form::Ripples,
+        Form::Lumps,
+        Form::Swells,
+        Form::Folds,
+        Form::Ropes,
+        Form::Still,
+    ];
+
+    /// Its name, as a pack's manifest says it (`form = "lumps"`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Form::Ripples => "ripples",
+            Form::Lumps => "lumps",
+            Form::Swells => "swells",
+            Form::Folds => "folds",
+            Form::Ropes => "ropes",
+            Form::Still => "still",
+        }
+    }
+
+    /// The form of that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|form| form.name() == name)
+    }
+
+    /// How the shader knows it: 0 for ripples, 1 and on for the others.
+    fn index(self) -> f32 {
+        Self::ALL.iter().position(|form| *form == self).unwrap_or(0) as f32
+    }
+}
+
+impl Water {
+    /// Whether its surface has a form that moves its vertices.
+    pub fn has_relief(&self) -> bool {
+        self.form != Form::Ripples && self.relief > 0.0
+    }
 }
 
 impl Water {
@@ -204,7 +377,7 @@ impl Water {
     /// and not ground under it ([`Bed::lip`]), in metres: a little more
     /// than its waves reach.
     pub fn lip(&self) -> f32 {
-        self.swell.max(0.0) + 0.25
+        self.swell.max(0.0) + if self.has_relief() { self.relief } else { 0.0 } + 0.25
     }
 }
 
@@ -213,19 +386,52 @@ impl Default for Water {
         Self {
             size: Vec2::splat(20.0),
             flow: Vec2::ZERO,
-            color: Color::linear_rgb(0.05, 0.16, 0.14),
+            // A pack's default too: a sheet that says nothing of its colour has this.
+            color: Color::srgb(0.25, 0.44, 0.41),
             clarity: 1.2,
             waves: 0.35,
             wave_length: 1.6,
             foam: 0.5,
             rain: 0.0,
             reflect: true,
+            reflection: 1.0,
+            edge_foam: 0.8,
+            edge_foam_depth: 0.1,
+            shore_foam: 1.0,
             swell: 0.0,
             swell_length: 12.0,
             swell_towards: Vec2::X,
             chop: 0.7,
             shore: false,
             endless: false,
+            pace: 1.0,
+            roughness: 0.05,
+            ior: 1.33,
+            viscosity: 0.0,
+            foam_color: Color::WHITE,
+            glow: 0.0,
+            glow_color: Color::srgb(1.0, 0.35, 0.05),
+            temperature: 0.0,
+            crust: 0.0,
+            crust_size: 1.5,
+            crust_color: Color::srgb(0.07, 0.06, 0.055),
+            bubbles: 0.0,
+            bubble_size: 0.3,
+            shimmer: 0.0,
+            shallow_color: None,
+            silt: 0.0,
+            sheen: 0.0,
+            metallic: 0.0,
+            rim: 0.0,
+            rim_color: Color::srgb(0.12, 0.02, 0.02),
+            slag: 0.0,
+            slag_size: 0.8,
+            slag_color: Color::srgb(0.2, 0.18, 0.17),
+            form: Form::Ripples,
+            relief: 0.0,
+            relief_size: 1.0,
+            relief_speed: 1.0,
+            trail: 0.0,
         }
     }
 }
@@ -287,6 +493,10 @@ pub(crate) struct WaterUniform {
     /// rgb: the colour of the water's own body. a: how far one sees into
     /// it, in metres.
     body: Vec4,
+    /// x: how much of the mirror picture shows, 0 to 1. y: how much foam
+    /// where the water meets something. z: how far under the surface that
+    /// foam starts, in metres. w: how much foam a shore's waves leave.
+    tune: Vec4,
     /// Each wave of the swell. xy: where it runs to. z: its wave number.
     /// w: its amplitude, in metres.
     waves: [Vec4; swell::WAVES],
@@ -298,8 +508,37 @@ pub(crate) struct WaterUniform {
     /// ([`fill`]). w: how high the swell stands, in metres.
     sheet: Vec4,
     /// The ground texture's grid. xy: the world X and Z of its corner.
-    /// z: cells a metre.
+    /// z: cells a metre. w: how fast the water's clock runs ([`Water::pace`]).
     grid: Vec4,
+    /// rgb: the colour of its foam. a: how much it reflects head on.
+    froth: Vec4,
+    /// rgb: the colour of its light where it has no temperature. a: how
+    /// bright that light is where it is hottest, in nits; 0 is no glow.
+    glow: Vec4,
+    /// What floats on it. rgb: its colour. a: how much of the surface it
+    /// covers, 0 to 1.
+    crust: Vec4,
+    /// x: its temperature, in kelvin (0: its light is `glow`'s colour).
+    /// y: how thick it is, 0 to 1. z: how wide a plate of its crust is, m.
+    /// w: how much hot air over it wavers it, 0 to 1.
+    liquid: Vec4,
+    /// x: how many bubbles, 0 to 1. y: how wide one grows, m. z: how wide
+    /// an island of slag is, m. w: how long a trail through it holds, s.
+    bubbles: Vec4,
+    /// rgb: the colour of its shallows. a: how wide the things that stir it
+    /// are, m ([`rings`]; kept as the settings change).
+    shallow: Vec4,
+    /// x: its sheen, 0 to 1. y: its silt, 0 to 1. z: how wide its rim
+    /// is, m. w: how much of a metal it is, 0 to 1.
+    film: Vec4,
+    /// rgb: the colour of its rim. a: unused.
+    rim: Vec4,
+    /// rgb: the colour of its slag. a: how much of the surface it covers.
+    slag: Vec4,
+    /// x: its form (0 ripples, 1 lumps, 2 swells, 3 folds, 4 ropes, 5 still).
+    /// y: how high it stands, m. z: how wide a feature is, m. w: how fast
+    /// it changes.
+    form: Vec4,
     /// The rings on the water ([`rings`]). xy: the world X and Z of each
     /// one's middle. z: when it began. w: its strength; 0 is no ring.
     rings: [Vec4; rings::RINGS],
@@ -365,18 +604,25 @@ impl WaterSurface {
         self.uniform = uniform(water, kept.look.z > 0.5);
         self.uniform.look.z = kept.look.z;
         self.uniform.sheet.z = kept.sheet.z;
-        self.uniform.grid = kept.grid;
+        self.uniform.grid = kept.grid.with_w(water.pace);
         self.uniform.rings = kept.rings;
+        self.uniform.shallow.w = kept.shallow.w;
     }
 
     pub(crate) fn set_rings(&mut self, rings: &Rings) {
         self.uniform.rings = rings.list;
+        self.uniform.shallow.w = rings.width;
     }
 
     pub(crate) fn set_bed(&mut self, bed: Option<&Bed>, picture: Option<Handle<Image>>) {
         self.uniform.sheet.z = if bed.is_some() { 1.0 } else { 0.0 };
         if let Some(bed) = bed {
-            self.uniform.grid = Vec4::new(bed.origin.x, bed.origin.y, 1.0 / bed.cell, 0.0);
+            self.uniform.grid = Vec4::new(
+                bed.origin.x,
+                bed.origin.y,
+                1.0 / bed.cell,
+                self.uniform.grid.w,
+            );
         }
         self.ground = picture;
     }
@@ -384,7 +630,12 @@ impl WaterSurface {
     pub(crate) fn set_fill(&mut self, filled: Option<&Filled>, picture: Option<Handle<Image>>) {
         self.uniform.sheet.z = if filled.is_some() { 2.0 } else { 0.0 };
         if let Some(filled) = filled {
-            self.uniform.grid = Vec4::new(filled.origin.x, filled.origin.y, 1.0 / filled.cell, 0.0);
+            self.uniform.grid = Vec4::new(
+                filled.origin.x,
+                filled.origin.y,
+                1.0 / filled.cell,
+                self.uniform.grid.w,
+            );
         }
         self.ground = picture;
     }
@@ -496,10 +747,19 @@ const MOST_CELLS: u32 = 400;
 /// level sheet, and five to the shortest wave that moves the surface.
 fn cells(water: &Water) -> u32 {
     let swell = Swell::of(water);
-    if swell.is_level() {
+    // A form that moves the surface: six cells to a feature of it.
+    let form_cell = water
+        .has_relief()
+        .then(|| water.relief_size.max(0.05) / 6.0);
+    if swell.is_level() && form_cell.is_none() {
         return 1;
     }
-    let cell = swell.shortest_carried() / 5.0;
+    let swell_cell = if swell.is_level() {
+        f32::MAX
+    } else {
+        swell.shortest_carried() / 5.0
+    };
+    let cell = swell_cell.min(form_cell.unwrap_or(f32::MAX));
     ((water.size.max_element() / cell).ceil() as u32).clamp(1, MOST_CELLS)
 }
 
@@ -518,7 +778,7 @@ fn uniform(water: &Water, mirrored: bool) -> WaterUniform {
             0.0,
             water.swell.max(0.0),
         ),
-        grid: Vec4::ZERO,
+        grid: Vec4::new(0.0, 0.0, 0.0, water.pace),
         rings: [Vec4::ZERO; rings::RINGS],
         flow: Vec4::new(
             water.flow.x,
@@ -536,19 +796,105 @@ fn uniform(water: &Water, mirrored: bool) -> WaterUniform {
             let color = water.color.to_linear();
             Vec4::new(color.red, color.green, color.blue, water.clarity.max(0.01))
         },
+        tune: Vec4::new(
+            water.reflection.clamp(0.0, 1.0),
+            water.edge_foam.max(0.0),
+            water.edge_foam_depth.max(0.0),
+            water.shore_foam.max(0.0),
+        ),
+        froth: {
+            let color = water.foam_color.to_linear();
+            Vec4::new(color.red, color.green, color.blue, head_on(water))
+        },
+        shallow: {
+            let color = water.shallow_color.unwrap_or(water.color).to_linear();
+            Vec4::new(color.red, color.green, color.blue, 0.0)
+        },
+        film: Vec4::new(
+            water.sheen.clamp(0.0, 1.0),
+            water.silt.clamp(0.0, 1.0),
+            water.rim.max(0.0),
+            water.metallic.clamp(0.0, 1.0),
+        ),
+        rim: {
+            let color = water.rim_color.to_linear();
+            Vec4::new(color.red, color.green, color.blue, 0.0)
+        },
+        slag: {
+            let color = water.slag_color.to_linear();
+            Vec4::new(
+                color.red,
+                color.green,
+                color.blue,
+                water.slag.clamp(0.0, 1.0),
+            )
+        },
+        form: if water.has_relief() {
+            Vec4::new(
+                water.form.index(),
+                water.relief.min(2.0),
+                water.relief_size.max(0.05),
+                water.relief_speed.max(0.0),
+            )
+        } else {
+            Vec4::ZERO
+        },
+        glow: {
+            let color = water.glow_color.to_linear();
+            Vec4::new(color.red, color.green, color.blue, water.glow.max(0.0))
+        },
+        crust: {
+            let color = water.crust_color.to_linear();
+            Vec4::new(
+                color.red,
+                color.green,
+                color.blue,
+                water.crust.clamp(0.0, 1.0),
+            )
+        },
+        liquid: Vec4::new(
+            if water.temperature > 0.0 {
+                water.temperature.clamp(500.0, 6600.0)
+            } else {
+                0.0
+            },
+            water.viscosity.clamp(0.0, 1.0),
+            water.crust_size.max(0.05),
+            water.shimmer.clamp(0.0, 1.0),
+        ),
+        bubbles: Vec4::new(
+            water.bubbles.clamp(0.0, 1.0),
+            water.bubble_size.max(0.01),
+            water.slag_size.max(0.05),
+            water.trail.clamp(0.0, rings::RING_LIFE),
+        ),
     }
+}
+
+/// How much a liquid of index `ior` reflects head on, as a share of what
+/// water does: 1 at water's 1.33 exactly, so water is as it always was.
+fn head_on_share(ior: f32) -> f32 {
+    liquid::head_on(ior) / liquid::head_on(1.33)
+}
+
+/// How much `water` reflects head on: 2% for water, by its index for
+/// another liquid, and most of the light for a metal.
+fn head_on(water: &Water) -> f32 {
+    let liquid = head_on_share(water.ior) * 0.02;
+    liquid + (0.75 - liquid) * water.metallic.clamp(0.0, 1.0)
 }
 
 fn surface(water: &Water) -> StandardMaterial {
     StandardMaterial {
         base_color: Color::WHITE,
         // The ripples are in the normal; between them water is smooth.
-        perceptual_roughness: 0.05,
-        metallic: 0.0,
-        // Water reflects 2% head on.
-        reflectance: 0.35,
+        perceptual_roughness: water.roughness.clamp(0.0, 1.0),
+        metallic: water.metallic.clamp(0.0, 1.0),
+        // Water reflects 2% head on; Bevy's reflectance goes as the root of
+        // that.
+        reflectance: 0.35 * head_on_share(water.ior).sqrt(),
         specular_transmission: 1.0,
-        ior: 1.33,
+        ior: water.ior.max(1.0),
         // The shader puts the real depth here where it has one.
         thickness: water.clarity,
         attenuation_color: water.color,
@@ -912,6 +1258,162 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_uniform_is_laid_out_as_the_shader_reads_it() {
+        // The shader's struct, field by field, in order.
+        let source = include_str!("water.wesl");
+        let start = source.find("struct WaterUniform {").expect("the struct");
+        let body = &source[start..start + source[start..].find("\n}").expect("its end")];
+        let fields: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//") && line.contains(':'))
+            .filter_map(|line| line.split(':').next())
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "flow", "look", "body", "tune", "waves", "turning", "sheet", "grid", "froth",
+                "glow", "crust", "liquid", "bubbles", "shallow", "film", "rim", "slag", "form",
+                "rings"
+            ]
+        );
+        // And Rust's, by size: sixteen vec4s, two arrays of the waves and
+        // one of the rings.
+        let vec4 = 16u64;
+        assert_eq!(
+            WaterUniform::min_size().get(),
+            vec4 * (16 + 2 * swell::WAVES as u64 + rings::RINGS as u64)
+        );
+        // In the same order: what is written for the GPU has each field
+        // where the shader reads it.
+        let made = uniform(&Liquid::Lava.water(), false);
+        let mut buffer =
+            bevy::render::render_resource::encase::UniformBuffer::new(Vec::<u8>::new());
+        buffer.write(&made).unwrap();
+        let bytes = buffer.into_inner();
+        let read = |index: usize| {
+            let float = |at: usize| {
+                let at = index * 16 + at * 4;
+                f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+            };
+            Vec4::new(float(0), float(1), float(2), float(3))
+        };
+        let grid = 4 + 2 * swell::WAVES + 1;
+        assert_eq!(read(2), made.body);
+        assert_eq!(read(grid), made.grid);
+        assert_eq!(
+            [
+                read(grid + 1),
+                read(grid + 2),
+                read(grid + 3),
+                read(grid + 4),
+                read(grid + 5)
+            ],
+            [made.froth, made.glow, made.crust, made.liquid, made.bubbles]
+        );
+        assert_eq!(
+            [
+                read(grid + 6),
+                read(grid + 7),
+                read(grid + 8),
+                read(grid + 9),
+                read(grid + 10)
+            ],
+            [made.shallow, made.film, made.rim, made.slag, made.form]
+        );
+    }
+
+    #[test]
+    fn a_liquid_is_sent_as_the_shader_reads_it() {
+        // Water: white foam, 2% head on, no light, no crust, nothing thick,
+        // no bubbles, no shimmer.
+        let water = uniform(&Water::default(), false);
+        assert_eq!(water.froth, Vec4::new(1.0, 1.0, 1.0, 0.02));
+        assert_eq!(water.glow.w, 0.0);
+        assert_eq!(water.crust.w, 0.0);
+        assert_eq!(
+            (water.liquid.x, water.liquid.y, water.liquid.w),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(water.bubbles.x, 0.0);
+        let material = surface(&Water::default());
+        assert_eq!(
+            (
+                material.perceptual_roughness,
+                material.reflectance,
+                material.ior
+            ),
+            (0.05, 0.35, 1.33)
+        );
+
+        let lava = Liquid::Lava.water();
+        let sent = uniform(&lava, false);
+        assert_eq!(
+            sent.liquid,
+            Vec4::new(1450.0, 1.0, lava.crust_size, lava.shimmer)
+        );
+        assert_eq!(sent.glow.w, lava.glow);
+        assert_eq!(sent.crust.w, lava.crust);
+        assert!(sent.froth.w > 0.04, "lava reflects more head on than water");
+        assert_eq!(
+            sent.bubbles,
+            Vec4::new(lava.bubbles, lava.bubble_size, lava.slag_size, lava.trail)
+        );
+        // Water holds no trail; only rings.
+        assert_eq!(water.bubbles.w, 0.0);
+        assert_eq!(sent.slag.w, lava.slag);
+        // Water's shallows are its depth's colour: one colour at every depth.
+        assert_eq!(water.shallow.xyz(), water.body.xyz());
+        assert_eq!(water.film, Vec4::new(0.0, 0.0, 0.0, 0.0));
+        assert_eq!(water.slag.w, 0.0);
+        // A metal reflects most of the light head on.
+        let mercury = uniform(&Liquid::Mercury.water(), false);
+        assert!(mercury.froth.w > 0.7 && mercury.film.w == 1.0);
+        assert_eq!(surface(&Liquid::Mercury.water()).metallic, 1.0);
+        let rock = surface(&lava);
+        assert!(rock.reflectance > 0.35 && rock.perceptual_roughness == lava.roughness);
+
+        // Kept to what the shader can use.
+        let wild = uniform(
+            &Water {
+                crust: 3.0,
+                viscosity: -1.0,
+                shimmer: 9.0,
+                temperature: 90_000.0,
+                bubbles: 2.0,
+                bubble_size: 0.0,
+                crust_size: 0.0,
+                glow: -5.0,
+                ..default()
+            },
+            false,
+        );
+        assert_eq!(wild.crust.w, 1.0);
+        assert_eq!(wild.liquid, Vec4::new(6600.0, 0.0, 0.05, 1.0));
+        assert_eq!(wild.bubbles.xy(), Vec2::new(1.0, 0.01));
+        assert_eq!(wild.glow.w, 0.0);
+    }
+
+    #[test]
+    fn the_new_settings_leave_the_water_as_it_was() {
+        let water = Water::default();
+        let made = uniform(&water, true);
+        assert_eq!(made.tune, Vec4::new(1.0, 0.8, 0.1, 1.0));
+        let tuned = uniform(
+            &Water {
+                reflection: 2.0,
+                edge_foam: 0.3,
+                edge_foam_depth: -1.0,
+                shore_foam: 0.0,
+                ..water
+            },
+            true,
+        );
+        // Kept to what the shader can use.
+        assert_eq!(tuned.tune, Vec4::new(1.0, 0.3, 0.0, 0.0));
+    }
+
+    #[test]
     fn the_surface_is_water() {
         let water = Water::default();
         let material = surface(&water);
@@ -963,6 +1465,45 @@ mod tests {
     }
 
     #[test]
+    fn a_form_has_a_mesh_to_stand_on_and_water_does_not() {
+        // Water: one cell, and nothing sent for a form.
+        assert_eq!(cells(&Water::default()), 1);
+        assert_eq!(uniform(&Water::default(), false).form, Vec4::ZERO);
+        // A form with no height is no form.
+        let flat = Water {
+            form: Form::Lumps,
+            ..default()
+        };
+        assert!(!flat.has_relief() && cells(&flat) == 1);
+        // Mud in a 6 m pool: six cells to a lump of half a metre.
+        let mud = Water {
+            size: Vec2::splat(6.0),
+            ..Liquid::Mud.water()
+        };
+        assert_eq!(cells(&mud), 72);
+        let sent = uniform(&mud, false).form;
+        assert_eq!(
+            sent,
+            Vec4::new(1.0, mud.relief, mud.relief_size, mud.relief_speed)
+        );
+        assert_eq!(uniform(&Liquid::Lava.water(), false).form.x, 4.0);
+        // A swell and a form together: the finer of the two.
+        let heaving = Water {
+            size: Vec2::splat(60.0),
+            swell: 0.8,
+            ..Liquid::Lava.water()
+        };
+        assert!(
+            cells(&heaving)
+                > cells(&Water {
+                    form: Form::Ripples,
+                    ..heaving.clone()
+                })
+        );
+        assert!(mud.lip() > Water::default().lip());
+    }
+
+    #[test]
     fn an_endless_sheet_has_a_skirt_and_filling_water_a_point_to_a_cell() {
         let pond = Water {
             size: Vec2::new(8.0, 4.0),
@@ -1010,10 +1551,20 @@ mod tests {
         let bed = Bed::empty(Vec2::new(3.0, 4.0), Vec2::splat(10.0), 0.3, 0.5);
         surface.set_bed(Some(&bed), Some(Handle::default()));
         surface.set_mirror(Some(Handle::default()), false);
-        surface.set_water(&Water { rain: 1.0, ..water });
+        let mut rings = Rings::default();
+        rings.width = 0.6;
+        surface.set_rings(&rings);
+        surface.set_water(&Water {
+            rain: 1.0,
+            pace: 2.0,
+            ..water
+        });
         assert_eq!(surface.uniform.look.y, 1.0);
         assert_eq!(surface.uniform.look.z, 1.0);
         assert_eq!(surface.uniform.sheet.z, 1.0);
-        assert_eq!(surface.uniform.grid, Vec4::new(-2.0, -1.0, 2.0, 0.0));
+        // How wide the things that stir it are stays too.
+        assert_eq!(surface.uniform.shallow.w, 0.6);
+        // The ground's grid stays; its w is the water's pace, from the settings.
+        assert_eq!(surface.uniform.grid, Vec4::new(-2.0, -1.0, 2.0, 2.0));
     }
 }

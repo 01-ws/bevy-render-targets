@@ -122,7 +122,7 @@ validation):
 
 The frame rate moved little because the GPU was the limit once the CPU was
 out of the way (51.8 ms of GPU work a frame). The demo's direct drawing on
-Intel DX12 takes that to 21.1 FPS (`docs/bistro.md`, "Direct drawing on Intel
+Intel DX12 takes that to 21.1 FPS (`docs/demo.md`, "Direct drawing on Intel
 DX12"). The RX 6850M XT does not take this path and is unchanged on DX12
 (69.4 against 68.7 FPS).
 
@@ -249,8 +249,8 @@ buffer, which takes about 7.5 µs on DX12. Vulkan, with bindless, made about
 A fixed slab of 64 on every backend also worked, but cost Vulkan about 5%,
 hence the per-device value.
 
-Found with the Bistro demo's `trace` feature (see `docs/bistro.md`, "Benchmark
-mode"). Details in `docs/perf-baseline-2026-12-05.md`. The process has one
+Found with the Bistro demo's `trace` feature (see `docs/demo.md`, "Benchmark
+mode"). Details in `docs/perf-baseline-2026-12-05.md` (removed). The process has one
 value: an app that opens devices with different sampler limits gets the one
 from the last `RenderDevice` created.
 
@@ -408,6 +408,18 @@ It also sat inside `!LOAD_PREPASS_NORMALS`, so a view with a normal prepass
 had no direction either: a second block after it sets the direction from
 the mesh's normal and tangent in that case.
 
+## `bevy_pbr` 0.20.1: deferred materials in a view without a deferred prepass
+
+`src/prepass/mod.rs` and `src/material.rs` (CHALLENGES.md, P23). With every
+material deferred (Solari), a view that has a depth or normal prepass but no
+`DeferredPrepass` (a reflection probe's capture camera) panicked:
+`queue_prepass_material_meshes` unwrapped a deferred phase the view does not
+have. A mesh now goes into the deferred phase only when its material is
+deferred and the view has that phase, and into the view's forward prepass
+phase otherwise. `queue_material_meshes` skips a deferred material only in a
+view with `DeferredPrepass` (`Has<DeferredPrepass>`), so the other views draw
+it forward.
+
 ## `bevy_pbr` 0.20.1: fog that is lit
 
 `src/volumetric_fog/volumetric_fog.wesl` (CHALLENGES.md, P21). The light
@@ -536,7 +548,7 @@ full resolution.
 ### What was wrong
 
 Taking `AutoExposure` off a camera did not stop auto exposure. The demo's
-Auto exposure row (and `BISTRO_DETERMINISTIC`, which turns it off after the
+Auto exposure row (and `BRT_DETERMINISTIC`, which turns it off after the
 first frames) left the exposure adapting: on the RTX 4090, after a camera
 cut into the bar, the picture brightened from block luma 20 to 78 over about
 ten seconds with auto exposure "off", and a capture plan's first capture

@@ -53,9 +53,9 @@ plugin insert a `Cacao` component on the camera and copy the `cacao_*` fields of
 `RenderFeatures` into it each frame. Inserting `Cacao` yourself works too, as
 long as `RenderExtrasPlugin` is present. The component is public. The demo
 starts from its `Default`, except that it sets `half_resolution` to `false`
-unless `BISTRO_CACAO_HALF=1` is set.
+unless `BRT_CACAO_HALF=1` is set.
 
-In the Bistro demo, `BISTRO_AO=cacao` starts with CACAO and `O` cycles the AO
+In the demo, `BRT_AO=cacao` starts with CACAO and `O` cycles the AO
 technique.
 
 ## What the technique does
@@ -389,7 +389,7 @@ pass itself writes the texture the PBR pass reads.
 Occlusion therefore multiplies ambient light only. Direct
 light, emissive surfaces and the sky where nothing occludes it are untouched, and
 the result is physically the right place for AO to sit. It also means CACAO and
-CORTAO are directly comparable in the Bistro benchmark, and their numbers in the
+CORTAO are directly comparable in the demo's benchmark, and their numbers in the
 tables below are for the same ambient-only path.
 
 ## Configuration
@@ -406,7 +406,7 @@ Cacao {
 
 | Field | Meaning |
 | --- | --- |
-| `radius` | World-space sampling radius in metres. Sanitised to at least `0.01`. The Bistro demo and HBAO both use `0.75`. |
+| `radius` | World-space sampling radius in metres. Sanitised to at least `0.01`. The demo and HBAO both use `0.75`. |
 | `strength` | Occlusion strength in `[0, 1]`, clamped at extract time. `1.0` is the technique as tuned; `0.0` disables the effect without removing the pass. `Cacao` has no `bias` field, so the fixed `1.5` gain is not adjustable. |
 | `quality` | `Low`, `Medium`, `High` or `Ultra`, see the table above. `High` is the default. |
 | `half_resolution` | Trace and denoise one pixel in four, then upsample. Default `true`. |
@@ -447,26 +447,27 @@ Being explicit about these keeps the measurements interpretable:
 
 ### Against ray-traced occlusion
 
-The Bistro demo can trace ambient occlusion against the scene's triangles
-(`BISTRO_AO_REFERENCE=1`, see [bistro.md](bistro.md)): cosine-weighted rays as
+The demo can trace ambient occlusion against the scene's triangles
+(`BRT_AO_REFERENCE=1`, see [demo.md](demo.md)): cosine-weighted rays as
 long as the AO radius, with cut-out foliage tested against its alpha. The picture
 lit with that occlusion is the reference. The numbers below are each technique's
-picture brightness relative to it, in regions of two views (1600x900, 0.75 m
+picture brightness relative to it, in regions of two views of a large dense
+test scene that has since been removed from the project (1600x900, 0.75 m
 radius, 2026-12-06). `1.000` is the reference; below it is too dark, above it too
 light.
 
 | Region | No AO | CACAO | CORTAO, slope 2 |
 | --- | ---: | ---: | ---: |
-| Terrace: hedge | 1.307 | 1.079 | 0.929 |
-| Terrace: second hedge | 1.290 | 1.120 | 0.963 |
-| Terrace: tree | 1.186 | 1.065 | 1.005 |
-| Terrace: wall | 1.188 | 1.036 | 0.985 |
-| Terrace: doorway | 1.232 | 1.110 | 1.041 |
-| Courtyard: hedge | 1.241 | 1.079 | 0.981 |
-| Courtyard: trees | 1.160 | 1.058 | 1.025 |
-| Courtyard: shop front | 1.066 | 0.998 | 1.018 |
-| Courtyard: wall | 1.168 | 0.985 | 1.024 |
-| Courtyard: street | 1.022 | 0.974 | 1.003 |
+| View 1: hedge | 1.307 | 1.079 | 0.929 |
+| View 1: second hedge | 1.290 | 1.120 | 0.963 |
+| View 1: tree | 1.186 | 1.065 | 1.005 |
+| View 1: wall | 1.188 | 1.036 | 0.985 |
+| View 1: doorway | 1.232 | 1.110 | 1.041 |
+| View 2: hedge | 1.241 | 1.079 | 0.981 |
+| View 2: trees | 1.160 | 1.058 | 1.025 |
+| View 2: shop front | 1.066 | 0.998 | 1.018 |
+| View 2: wall | 1.168 | 0.985 | 1.024 |
+| View 2: street | 1.022 | 0.974 | 1.003 |
 | Sum of the differences, 16 regions | n/a | 0.64 | 0.35 |
 | Largest difference | n/a | 12% | 7% |
 
@@ -483,7 +484,7 @@ adaptive schedule puts few samples: thin, high-frequency geometry at the edge of
 the radius.
 
 The second view alone, with every technique at half resolution
-(RX 6850M XT, Vulkan, Courtyard camera, 2026-12-06):
+(RX 6850M XT, Vulkan, 2026-12-06):
 
 | Region | No AO | CACAO | CORTAO |
 | --- | ---: | ---: | ---: |
@@ -503,21 +504,20 @@ fix, since the two directions disagree.
 
 ### GPU time
 
-Whole technique, Terrace camera, 1600x900, development build, CACAO at half
-resolution, from the Vulkan timing table in
-[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md). Half resolution was
+Whole technique, view 1 of the same scene, 1600x900, development build, CACAO at half
+resolution, from the Vulkan timing table of that run. Half resolution was
 the demo's default when this was measured. The demo now runs CACAO at full
-resolution unless `BISTRO_CACAO_HALF=1` is set.
+resolution unless `BRT_CACAO_HALF=1` is set.
 
 | GPU | CACAO | CORTAO, half | Bevy VBAO |
 | --- | ---: | ---: | ---: |
 | Intel Iris Xe | 2.74 ms | 2.33 ms | 3.45 ms |
 | AMD RX 6850M XT | 0.58 ms | 0.30 ms | 0.45 ms |
 
-On the Courtyard camera over DX12, the RX 6850M XT spends 0.91 ms in the `cacao`
+In view 2 over DX12, the RX 6850M XT spends 0.91 ms in the `cacao`
 span, against 1.54 ms for Bevy VBAO in the same view. CACAO is the cheaper of the
-two there. In the Terrace view above VBAO is cheaper, so the ordering depends on
-the view as well as the API. On the Courtyard view VBAO also lengthens the opaque
+two there. In view 1 above VBAO is cheaper, so the ordering depends on
+the view as well as the API. In view 2 VBAO also lengthens the opaque
 pass by 0.8 ms, so the frame-rate gap is wider than the pass times suggest. The
 frame rates are 64.2 FPS with CACAO, 62.2 with VBAO and 71.3 with no AO.
 
@@ -535,7 +535,7 @@ Points to keep in mind when comparing these numbers:
 
 ### Frame rate
 
-Benchmark cells from [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md),
+Benchmark cells from the same scene (2026-12-05),
 AO on against AO off, same camera and settings:
 
 | GPU | Backend | No AO | CACAO | Cost |
@@ -575,7 +575,7 @@ Two constraints are structural rather than platform-specific:
 One history item belongs here because it is the only GPU-level failure CACAO has
 been implicated in. On 2026-12-04, Intel driver `32.0.101.7095` lost the device
 (`igfxn`, event 4101) about 11 seconds into CACAO with WGSL FSR 3.1 on DX12.
-Bistro frames in that build took 200+ ms. After the texture-mip and
+Frames of the test scene took 200+ ms in that build. After the texture-mip and
 bindless fixes of 2026-12-05 the same driver ran CACAO alone and CACAO with FSR
 3.1 for a minute at a time on the full scene with no reset. The guard that had
 blocked FSR and DLSS on Intel DX12 is now off by default and can be re-armed with
@@ -595,8 +595,8 @@ one that needs no inputs beyond the two prepasses. Against the other options:
   filter. It is smoother out of the box, and it costs more than CACAO on
   AMD DX12 (1.54 against 0.91 ms).
 * Choose **HBAO** when its 2008 formulation and a normal rebuilt from depth suit
-  the scene. It is cheaper still at half resolution (0.46 ms in the Courtyard
-  view) and needs no normal prepass.
+  the scene. It is cheaper still at half resolution (0.46 ms in view 2
+  above) and needs no normal prepass.
 * Choose **CACAO** when you want a middle ground that is stable at half
   resolution and cheaper than VBAO on AMD DX12. It shares the ambient-only
   bridge with the others, so it can be swapped in at runtime. Its weakness is

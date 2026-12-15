@@ -1,6 +1,6 @@
-# Full Bistro performance matrix: GPU x backend x (AO techniques, upscalers).
+# Full performance matrix: GPU x backend x (AO techniques, upscalers).
 #
-# Two sweeps per GPU/backend, one fresh process per cell (scripts\bench_bistro.ps1):
+# Two sweeps per GPU/backend, one fresh process per cell (scripts\bench.ps1):
 #   - AO sweep:       upscaler Off, AO in off/vbao/cortao/cacao/hbao
 #   - Upscaler sweep: AO Off, upscaler in off/fsr1/fsr31/fsr4/xess/dlss at -Quality
 # Unavailable upscalers are still run: the demo no longer falls back, so the
@@ -46,7 +46,7 @@ if (-not $OutDir) {
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $Out = Join-Path $OutDir "bench.jsonl"
-$bench = Join-Path $PSScriptRoot "bench_bistro.ps1"
+$bench = Join-Path $PSScriptRoot "bench.ps1"
 
 $cells = @()
 foreach ($adapter in $Adapters) {
@@ -86,7 +86,7 @@ foreach ($cell in $cells) {
 
 # Markdown summary.
 $rows = Get-Content $Out | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json }
-$md = @("# Bistro bench matrix", "", "Quality: $Quality, $Seconds s measured after $Warmup s warm-up, camera 1, fullscreen.", "",
+$md = @("# Bench matrix", "", "Quality: $Quality, $Seconds s measured after $Warmup s warm-up, camera 1, fullscreen.", "",
     "| Cell | Adapter | Backend | AO | Upscaler | Running | FPS | mean ms | p95 ms | p99 ms | Note |",
     "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |")
 foreach ($row in $rows) {

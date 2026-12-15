@@ -15,7 +15,7 @@ import bevy_pbr::{
     decal::clustered::apply_decals,
 };
 import bevy_textures::lay::{Reading, turned_tangent, distance_to};
-import bevy_textures::laying::{laid_readings, laid_count, laid_brightness};
+import bevy_textures::laying::{laid_readings, laid_count, laid_brightness, laid_detail};
 
 /// What Bevy makes of the material at one reading.
 fn read_at(in: VertexOutput, is_front: bool, reading: Reading) -> PbrInput {
@@ -64,7 +64,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // which laid them the same way (textures_prepass.wesl), and every
     // reading above came back with them.
 @if(!LOAD_PREPASS_NORMALS) {
-    pbr_input.N = normalize(normal);
+    // The detail normal (detail.rs) over the laid normal map.
+    pbr_input.N = laid_detail(normalize(normal), in.world_position.xyz);
     pbr_input.clearcoat_N = normalize(clearcoat_normal);
 }
 

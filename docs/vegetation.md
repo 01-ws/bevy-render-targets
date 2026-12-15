@@ -3,9 +3,8 @@
 `bevy_vegetation` ([crate](../crates/bevy_vegetation)) grows plants while
 the game runs: conifers, broadleaved trees and tufts of grass, at four
 levels of detail, from a photograph of a few leaves and one of bark. Where
-they stand is the scatter crate's ([scatter.md](scatter.md)). The Forest is
-made with them ([forest.md](forest.md)); a pack asks for them with
-`[[species]]` and `[[growth]]` ([packs.md](packs.md)).
+they stand is the scatter crate's ([scatter.md](scatter.md)). A pack asks for
+them with `[[species]]` and `[[growth]]` ([packs.md](packs.md)).
 
 Metres, Y up. A plant's foot is its origin.
 

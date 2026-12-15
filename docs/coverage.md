@@ -20,32 +20,32 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
 | Sun, cascaded shadows, their quality | Bevy | Every scene | The test machines' pictures | |
-| Sky light, sky, time of day | Bevy's atmosphere, patched (W26) | Every outdoor scene; the Classroom's day and night | Pictures | Clouds do not shade the sky's light (W32) |
-| Lamps (point and spot lights), their shadows | Bevy | The Bistro's street lamps; Sponza's ten thousand candles, each a point light | Pictures, the benchmark | Sponza's sconces and lanterns are unlit models (S9) |
+| Sky light, sky, time of day | Bevy's atmosphere, patched (W26) | Every outdoor scene | Pictures | Clouds do not shade the sky's light (W32) |
+| Lamps (point and spot lights), their shadows | Bevy | Official packs with lamps | Pictures, the benchmark | |
 | Area lights | Bevy (`RectLight`), from a pack's `[[light]]` | The Gallery | Pictures on one GPU | They cast no shadow (Bevy) |
-| Contact shadows | Bevy, patched (P6) | The Bistro, as a setting | Pictures | |
+| Contact shadows | Bevy, patched (P6) | Every scene, as a setting | Pictures | |
 | Soft shadows with a penumbra | Bevy (experimental PCSS) | Nothing | Nothing | Not used |
 | Ambient occlusion | `bevy_cortao`, `bevy_render_targets` (CACAO, HBAO), Bevy (VBAO, patched P14) | Every scene, as a setting | A GPU test against a known answer; one under an upscaler | CACAO shows half the occlusion there is |
-| Reflection probes | Bevy, patched (P3) | The Bistro's street | Pictures | One scene |
+| Reflection probes | Bevy, patched (P3) | A pack that asks for a `[probe]` | Pictures | One cubemap a scene |
 | Screen-space reflections | Bevy | Nothing | Nothing | **Not used.** Water mirrors by a second view of its own |
-| Baked light (lightmaps, irradiance volumes) | Bevy has both | Nothing | Nothing | **Not used.** Sponza's aisles are lit by the sky alone (S10) |
-| Ray-traced lighting and its denoisers | `bevy_solari` through `bevy_render_targets` | The Bistro | Pictures, the benchmark | Vulkan only; sun only on the A18 Pro |
-| Things that glow | Bevy | The Bistro's signs; the Range's dark box | Pictures | They light nothing without ray tracing |
+| Baked light (lightmaps, irradiance volumes) | Bevy has both | Nothing | Nothing | **Not used.** Without it a hall lit by one sun is flat |
+| Ray-traced lighting and its denoisers | `bevy_solari` through `bevy_render_targets` | Every scene, as a setting | Pictures, the benchmark | Vulkan only; sun only on the A18 Pro |
+| Things that glow | Bevy | The Gallery's glow bars; the Range's dark box | Pictures | They light nothing without ray tracing |
 
 ## Surfaces
 
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
 | Textured, normal-mapped surfaces | Bevy | Every scene | Pictures | |
-| Glass and what is seen through it | Bevy's transmission, patched (P4, P5) | The Bistro's windows and bottles; the Range's pane | A GPU test under an upscaler | No refraction of what is behind other glass |
-| Leaves and cloth that light goes through | Bevy (diffuse transmission); from a pack's `[[material]]` | Leaves and curtains, as a setting; the Gallery's paper screen, with a shadow through it | Pictures | |
+| Glass and what is seen through it | Bevy's transmission, patched (P4, P5) | The Gallery's glass; the Range's pane | A GPU test under an upscaler | No refraction of what is behind other glass |
+| Leaves and cloth that light goes through | Bevy (diffuse transmission); from a pack's `[[material]]` | Leaves, as a setting; the Gallery's paper screen, with a shadow through it | Pictures | |
 | Lacquer, brushed metal, depth in a flat surface | Bevy (clearcoat, anisotropy, parallax mapping); a height map from a pack's `[[material]]` | The Gallery | Pictures on one GPU | Brushed metal was white wherever a lamp reached it, in any build without one of Bevy's optional features and on any camera with a normal prepass (P22; patched, and tested). The cobbles' depth is not judged |
 | Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | The Gallery, on a wall and on a floor | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
 | Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | The Gallery's four panes | Pictures on one GPU | |
 | Many blended layers in the right order | Bevy (order-independent transparency) | Nothing | Nothing | Not used |
-| Ground without a repeat, and with shapes from any distance | `bevy_textures` | The Harbour's sand, rock and rust; its stone and planks by the wander alone | 11 tests; pictures and a measured repeat on one GPU | Deferred shading draws the material as it was |
-| Water | `bevy_water2` | The Harbour; Sponza's high water and flood | 36 tests; pictures on one GPU | Waves do not know the land; nothing gets wet |
-| Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely shows in Sponza |
+| Ground without a repeat, and with shapes from any distance | `bevy_textures` | No scene that ships; a pack asks for it with `textured` on a `[[material]]` or its `[terrain]` | 11 tests; pictures and a measured repeat on one GPU | Deferred shading draws the material as it was |
+| Water | `bevy_water2` | The Proving Ground's liquids yard ([liquids.md](liquids.md)) | 36 tests; pictures on one GPU | Waves do not know the land; nothing gets wet. The swell, the shore and water that fills are in no scene that ships |
+| Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely showed on stone in a test scene (since removed) |
 
 ## Air, sky and weather
 
@@ -53,7 +53,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | --- | --- | --- | --- | --- |
 | Clouds | Code in the demo (`clouds.rs`) | Every outdoor scene | Pictures | **Not a crate.** Their shade has no edge |
 | Mist and distance fog | `bevy_render_weather`, on Bevy's `DistanceFog` | Every scene, by the weather | Pictures | |
-| Fog with depth, shafts of light | Bevy (`VolumetricFog`, `VolumetricLight`, `FogVolume`), patched (P21); from a pack's `[[fog]]` and `[effects.air]` | No scene yet: tried in the Classroom, where it is a sunlit haze by the windows | A GPU test under an upscaler: right (35 dB against the picture at full resolution) | **In no scene.** Bevy lit a fog volume as if all of it lay before the light: fog was dark and no shaft showed (P21) |
+| Fog with depth, shafts of light | Bevy (`VolumetricFog`, `VolumetricLight`, `FogVolume`), patched (P21); from a pack's `[[fog]]` and `[effects.air]` | No scene yet: tried in an indoor test scene (since removed), where it was a sunlit haze by the windows | A GPU test under an upscaler: right (35 dB against the picture at full resolution) | **In no scene.** Bevy lit a fog volume as if all of it lay before the light: fog was dark and no shaft showed (P21) |
 | Rain, lightning, wind | `bevy_render_weather` | Every outdoor scene | Tests of its state; pictures | Rain from above reads as an overlay |
 | Snow, dust, sand | Nothing | Nothing | Nothing | Not there |
 
@@ -61,8 +61,8 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
-| Particles: fire, smoke, sparks, dust, spray, splashes | Nothing here. Bevy has none. `bevy_hanabi` 0.20 is the add-on for this Bevy and is not a dependency | The Range's sparks, which are 96 baked shapes and not particles | Nothing | **The largest gap.** No fire or smoke (Sponza's candles are lights and models), no spray where the flood breaks, no splash where rain lands |
-| Things breaking, a blast | `bevy_render_geometry_cache` could play one | Nothing | Nothing | Not made (S8) |
+| Particles: fire, smoke, sparks, dust, spray, splashes | Nothing here. Bevy has none. `bevy_hanabi` 0.20 is the add-on for this Bevy and is not a dependency | The Range's sparks, which are 96 baked shapes and not particles | Nothing | **The largest gap.** No fire or smoke, no spray where water breaks, no splash where rain lands |
+| Things breaking, a blast | `bevy_render_geometry_cache` could play one | Nothing | Nothing | Not made |
 | A simulated mesh | `bevy_render_geometry_cache` | None now | 3 tests; pictures | 56 ms on the main thread when the mesh is replaced |
 
 ## What moves and what is many
@@ -70,10 +70,10 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
 | A figure on a skeleton | Bevy | The Range's flag, which is a strip on eight joints | A GPU test of what a skin's motion does to every upscaler | **No character anywhere**: nothing walks |
-| Morph targets | Bevy, patched (P18) | None now: Sponza's knight was dropped | The same test, with a morph | |
+| Morph targets | Bevy, patched (P18) | None now | The same test, with a morph | |
 | Played animation | Bevy | The Range | A replayed picture at a known moment | |
-| A forest, grass | `bevy_vegetation` (grown), `bevy_render_scatter` (placed, growth rules) | The Forest | 7 vegetation tests, 11 growth tests; pictures on an RTX 4090 | No cross-fade between levels, no impostors for the far forest. Leaves sway in the wind (seen, not measured) |
-| Ground with height | `bevy_terrain` | The Forest | 14 tests; pictures on an RTX 4090 | One terrain per scene; no holes (caves, overhangs); not yet tried on the test machines |
+| A forest, grass | `bevy_vegetation` (grown), `bevy_render_scatter` (placed, growth rules) | No scene that ships; a pack asks for it in its manifest | 7 vegetation tests, 11 growth tests; pictures on an RTX 4090 | No cross-fade between levels, no impostors for far trees. Leaves sway in the wind (seen, not measured) |
+| Ground with height | `bevy_terrain2` | No scene that ships; a pack asks for it with `[terrain]` | 14 tests; pictures on an RTX 4090 | One terrain per scene; no holes (caves, overhangs); not yet tried on the test machines |
 | Levels of detail of one model | Bevy (`VisibilityRange`, meshlets) | Nothing | Nothing | Not used outside scatter's own rule |
 
 ## The camera and the picture
@@ -111,7 +111,7 @@ has them by naming them, and has them right under an upscaler.
 | What | Behind it | State | Missing |
 | --- | --- | --- | --- |
 | A scene as a folder with a manifest | `bevy_render_packs`; `bevy_render_targets::dress` makes the scene of it | The view, the sun, cameras and an orbit, layers, water, sequences, scatter, lamps, decals, fog, material extras, a camera's effects and what the scene needs are in `pack.toml`; 18 tests | Particles and a tour cannot be written in a manifest. Most of what turns a manifest into a scene is still the demo's |
-| A benchmark | The demo (`bench.rs`, `tour.rs`) | The tour is the Bistro's and is code | **No other scene has a tour.** A pack cannot bring its own benchmark |
+| A benchmark | The demo (`bench.rs`, `tour.rs`) | The player's benchmark is a 20 s measurement; `BRT_BENCH_MOTION=tour` tours the shown pack's manifest cameras | A pack cannot bring its own benchmark or a camera path of its own |
 | A picture of a known moment, a plan of pictures | The dev API's replay; capture plans | Work for every scene | |
 | A scene made by a script | `scripts/range/make_range.py`, `scripts/gallery/make_gallery.py` | The Range, the Gallery | |
 
@@ -119,13 +119,10 @@ has them by naming them, and has them right under an upscaler.
 
 | Scene | What it shows | What it has that no other has | What it ought to show and does not |
 | --- | --- | --- | --- |
-| Harbour (with the demo) | Water: a swell, a shore, floating things, a wake, a basin that fills | The swell and filling water | Shelter behind the pier; wet sand; spray |
-| Classroom (downloaded) | An interior by daylight: sun through windows, sky light, ambient occlusion, day and night | The only interior | Shafts of light in the room's air; bounced light, which an interior is made of |
-| Bistro (pack) | The reference: every technique, ray-traced lighting, glass, a reflection probe, lamps, signs, the benchmark's tour | Solari, the probe, the tour | |
-| Sponza (downloaded) | Layers switched in and out; standing water; weather under a roof | The layers | Fire on its candles and smoke from them; its lanterns lit; baked or bounced light in its aisles |
-| Forest (with the demo) | Ground, trees, grass and stones the engine makes as it runs; a stream that runs down its bed and a pond that mirrors the trees ([forest.md](forest.md)) | Terrain, grown plants, wind | Light bounced off the canopy onto the floor; mist between the trunks; the far forest past the terrain's edge |
 | The Range (ships, in the Proving Ground) | Movement at speeds one can name, for upscalers | Everything that moves | Motion blur; real particles; a character |
 | The Gallery (ships, in the Proving Ground) | Surfaces side by side under area lights: roughness, metals, lacquer, brushed metal, glass, glow, depth in a flat surface, decals, cut-outs, blended panes, light through paper ([gallery.md](gallery.md)) | Area lights, decals, clearcoat, anisotropy, parallax | Glow bars that differ; cobbles whose depth shows |
+| Official packs (installed into `packs/<id>/`, not in the repository; [packs.md](packs.md)) | Whole levels, several converted from Unreal showcase levels | Lamps, probes, weather over a whole level | |
+| The liquids (ships, in the Proving Ground) | Every liquid the water crate has, a pool of each, stirred by a ball that moves through it ([liquids.md](liquids.md)) | The liquids side by side | A swell, a shore, water that fills |
 
 ## Features with no scene at all
 
@@ -148,7 +145,7 @@ sharpening. Snow.
 2. **Particles**, with `bevy_hanabi` as the thing itself and a thin layer
    here for what a scene needs of it (emitters in a manifest; the weather's
    wind and rain; an upscaler's reactive mask, which is what blended
-   particles need and have not got): candle flames and smoke, rain's
+   particles need and have not got): flames and smoke, rain's
    splashes, the Range's sparks.
 3. **Clouds as a crate**, out of the demo.
 4. **A scene of surfaces**, made by a script as the Range is: a board of

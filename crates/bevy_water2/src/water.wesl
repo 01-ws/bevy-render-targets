@@ -16,12 +16,16 @@ import bevy_pbr::render::{
     mesh_functions,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler},
+    mesh_view_bindings::{view, globals, lights},
     view_transformations::{position_world_to_clip, position_world_to_view, depth_ndc_to_view_z},
 };
 
 @if(DEPTH_PREPASS)
 import bevy_pbr::prepass::utils::prepass_depth;
+// What is behind the water, drawn without it: only a view with screen-space
+// transmission has it.
+@if(VIEW_TRANSMISSION_TEXTURE)
+import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
 struct WaterUniform {
     /// xy: the flow (world X and Z), m/s. z: the larger ripples' size, m.
@@ -34,6 +38,10 @@ struct WaterUniform {
     /// rgb: the colour of the water's own body, what it scatters back.
     /// a: how far one sees into it, in metres.
     body: vec4<f32>,
+    /// x: how much of the mirror picture shows, 0 to 1. y: how much foam
+    /// where the water meets something. z: how far under the surface that
+    /// foam starts, in metres. w: how much foam a shore's waves leave.
+    tune: vec4<f32>,
     /// Each wave of the swell. xy: where it runs to. z: its wave number.
     /// w: its amplitude, in metres.
     waves: array<vec4<f32>, 8>,
@@ -45,8 +53,36 @@ struct WaterUniform {
     /// high the swell stands, in metres.
     sheet: vec4<f32>,
     /// The ground texture's grid. xy: the world X and Z of its corner.
-    /// z: cells a metre.
+    /// z: cells a metre. w: how fast the water's clock runs (its pace).
     grid: vec4<f32>,
+    /// rgb: the colour of its foam. a: how much it reflects head on.
+    froth: vec4<f32>,
+    /// rgb: the colour of its light where it has no temperature. a: how
+    /// bright that light is where it is hottest, in nits; 0 is no glow.
+    glow: vec4<f32>,
+    /// What floats on it (liquid.rs). rgb: its colour. a: how much of the
+    /// surface it covers, 0 to 1.
+    crust: vec4<f32>,
+    /// x: its temperature, in kelvin (0: its light is glow's colour).
+    /// y: how thick it is, 0 to 1. z: how wide a plate of its crust is, m.
+    /// w: how much hot air over it wavers it, 0 to 1.
+    liquid: vec4<f32>,
+    /// x: how many bubbles, 0 to 1. y: how wide one grows, m. z: how wide
+    /// an island of slag is, m.
+    bubbles: vec4<f32>,
+    /// rgb: the colour of its shallows.
+    shallow: vec4<f32>,
+    /// x: its sheen, 0 to 1. y: its silt, 0 to 1. z: how wide its rim is,
+    /// m. w: how much of a metal it is, 0 to 1.
+    film: vec4<f32>,
+    /// rgb: the colour of its rim.
+    rim: vec4<f32>,
+    /// rgb: the colour of its slag. a: how much of the surface it covers.
+    slag: vec4<f32>,
+    /// x: its form (0 ripples, 1 lumps, 2 swells, 3 folds, 4 ropes, 5 still).
+    /// y: how high it stands, m. z: how wide a feature is, m. w: how fast it
+    /// changes.
+    form: vec4<f32>,
     /// The rings on the water (rings.rs). xy: the world X and Z of each
     /// one's middle. z: when it began. w: its strength; 0 is no ring.
     rings: array<vec4<f32>, 32>,
@@ -193,9 +229,16 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     } else if all(abs(vertex.position.xz) <= water.sheet.xy + vec2<f32>(0.01)) {
         // Within the sheet. Past it is the skirt of an endless sheet,
         // which stays level.
-        let moved = swell(rest.xz, globals.time, CARRIED, depth_at(rest.xz, rest.y));
+        let moved = swell(rest.xz, globals.time * water.grid.w, CARRIED, depth_at(rest.xz, rest.y));
         place += moved.by;
         normal = normalize(vec3<f32>(-moved.slope.x, 1.0 - moved.squeeze, -moved.slope.y));
+        // A liquid's own form (mud's lumps, lava's ropes) stands on it.
+        if water.form.x > 0.5 {
+            let time = globals.time * water.grid.w;
+            place.y += form_height(rest.xz, time);
+            let rise = form_slope(rest.xz, time);
+            normal = normalize(normal + vec3<f32>(-rise.x, 0.0, -rise.y));
+        }
     }
 
     out.world_position = vec4<f32>(place, rest.w);
@@ -226,6 +269,153 @@ fn hash(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
+}
+
+/// Smooth noise, -1 to 1, about features a unit apart.
+fn smooth_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = hash(cell);
+    let b = hash(cell + vec2<f32>(1.0, 0.0));
+    let c = hash(cell + vec2<f32>(0.0, 1.0));
+    let d = hash(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+/// Soft lumps about scattered points, each breathing slowly: 0 between
+/// them to about 1 on one.
+fn lumps(p: vec2<f32>, time: f32) -> f32 {
+    let cell = floor(p);
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let at = cell + vec2<f32>(f32(x), f32(y));
+            let seed = hash(at + 0.71);
+            let middle = at + vec2<f32>(hash(at + 3.1), hash(at + 5.9)) * 0.7 + 0.15;
+            let to = p - middle;
+            let radius = 0.22 + 0.2 * seed;
+            let swell = 0.75 + 0.25 * sin(time * (0.05 + 0.05 * seed) + seed * 6.2832);
+            sum += exp(-dot(to, to) / (radius * radius)) * swell;
+        }
+    }
+    return sum;
+}
+
+/// The height of the liquid's form at `at` (metres, world X and Z) over its
+/// level, in metres, `time` seconds in on the water's clock. 0 for ripples.
+fn form_height(at: vec2<f32>, time: f32) -> f32 {
+    let kind = water.form.x;
+    if kind < 0.5 {
+        return 0.0;
+    }
+    let size = water.form.z;
+    let slow = time * water.form.w;
+    // The flow carries the form along.
+    let carried = (at - water.flow.xy * time) / size;
+    var height = 0.0;
+    if kind < 1.5 {
+        // Lumps: blobs on blobs, all but still, settling slowly.
+        height = (lumps(carried + vec2<f32>(slow * 0.004, 0.0), slow) * 0.7
+            + lumps(carried * 2.13 + vec2<f32>(5.3, 1.7), slow * 1.3) * 0.3) * 0.9 - 0.55;
+    } else if kind < 2.5 {
+        // Swells: broad, smooth and heavy.
+        height = smooth_noise(carried * 0.8 + vec2<f32>(slow * 0.03, slow * 0.02)) * 0.75
+            + smooth_noise(carried * 1.7 - vec2<f32>(slow * 0.04, -slow * 0.025)) * 0.25;
+    } else if kind < 3.5 {
+        // Folds: the surface warped about itself, as the flow turns it,
+        // with ridges where it is pushed together.
+        let warp = vec2<f32>(
+            smooth_noise(carried * 0.6 + vec2<f32>(slow * 0.05, 0.0)),
+            smooth_noise(carried * 0.6 + vec2<f32>(7.1, -slow * 0.05)),
+        );
+        let folded = carried + warp * 0.9;
+        let ridge = 1.0 - abs(smooth_noise(folded * 1.1));
+        height = (ridge * ridge - 0.45) * 1.3 + smooth_noise(folded * 2.6) * 0.2;
+    } else if kind < 4.5 {
+        // Ropes: folds across the flow, bowed downstream and bent, over
+        // broad upwellings where the melt rises.
+        let along = select(vec2<f32>(1.0, 0.0), normalize(water.flow.xy), length(water.flow.xy) > 1e-4);
+        let u = dot(carried, along);
+        let v = dot(carried, vec2<f32>(-along.y, along.x));
+        let bent = u * 2.2 + 0.45 * sin(v * 1.3) + smooth_noise(carried * 0.45 + vec2<f32>(slow * 0.02)) * 1.2;
+        let rope = 0.5 + 0.5 * cos(bent * 6.2832);
+        let welling = smooth_noise(carried * 0.3 + vec2<f32>(0.0, slow * 0.03));
+        height = (rope * rope - 0.35) * 0.5 + welling * 0.75;
+    } else {
+        // Still: a little slow motion.
+        height = smooth_noise(carried + vec2<f32>(slow * 0.02, 0.0)) * 0.6
+            + smooth_noise(carried * 2.3 - vec2<f32>(0.0, slow * 0.03)) * 0.3;
+    }
+    height *= water.form.y * 0.5;
+    // Where something went through it, it was pushed aside into a bank, and
+    // closes up again.
+    if water.bubbles.w > 0.0 {
+        let trail = trail_at(at);
+        height += (trail.y * 0.45 - trail.x) * max(water.form.y, 0.06) * 0.8;
+    }
+    return height;
+}
+
+
+/// Where things have moved through the liquid lately (rings.rs: each ring
+/// is where a thing was), for a liquid that holds a trail. x: how much the
+/// liquid there was pushed aside, 0 to 1, less as it closes up. y: the bank
+/// pushed up beside the way it went.
+fn trail_at(at: vec2<f32>) -> vec2<f32> {
+    let hold = water.bubbles.w;
+    let width = water.shallow.w;
+    var trail = vec2<f32>(0.0);
+    if hold <= 0.0 || width <= 0.0 {
+        return trail;
+    }
+    let radius = width * 0.6;
+    for (var index = 0; index < RINGS; index = index + 1) {
+        let ring = water.rings[index];
+        if ring.w <= 0.0 {
+            continue;
+        }
+        var age = globals.time - ring.z;
+        if age < 0.0 {
+            age += CLOCK_TURNS;
+        }
+        if age > hold {
+            continue;
+        }
+        let x = length(at - ring.xy) / radius;
+        let share = 1.0 - age / hold;
+        let left = share * share * (3.0 - 2.0 * share);
+        // Anything that moves through it at all pushes it aside its whole width.
+        let strong = clamp(ring.w * 4.0, 0.6, 1.0);
+        trail.x = max(trail.x, exp(-x * x * 1.6) * left * strong);
+        trail.y = max(trail.y, exp(-(x - 1.25) * (x - 1.25) * 5.0) * left * strong);
+    }
+    trail.y *= 1.0 - trail.x;
+    return trail;
+}
+
+/// The slope of the liquid's form at `at`: how it rises along X and Z.
+fn form_slope(at: vec2<f32>, time: f32) -> vec2<f32> {
+    let delta = water.form.z * 0.04;
+    let here = form_height(at, time);
+    return vec2<f32>(form_height(at + vec2<f32>(delta, 0.0), time) - here, form_height(at + vec2<f32>(0.0, delta), time) - here) / delta;
+}
+
+/// How a height that is known per pixel rises along world X and Z, from how
+/// it and the place change across the pixel.
+fn world_gradient(height: f32, at: vec2<f32>) -> vec2<f32> {
+    let across = dpdx(at);
+    let down = dpdy(at);
+    let height_across = dpdx(height);
+    let height_down = dpdy(height);
+    let det = across.x * down.y - across.y * down.x;
+    if abs(det) < 1e-12 {
+        return vec2<f32>(0.0);
+    }
+    let gradient = vec2<f32>(height_across * down.y - height_down * across.y, height_down * across.x - height_across * down.x) / det;
+    // A step within a pixel is a bevel, not a cliff.
+    let steep = length(gradient);
+    return gradient * min(steep, 1.2) / max(steep, 1e-5);
 }
 
 /// The slope a ring of rain leaves: drops land in a grid of cells, one to a
@@ -355,14 +545,198 @@ fn ripple_slope(at: vec2<f32>) -> vec2<f32> {
     return textureSample(ripple_texture, ripple_sampler, at).xy * 2.0 - 1.0;
 }
 
+/// Where in its cell (0 to 1 each way) the middle of the plate of `cell` is.
+fn plate_middle(cell: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(hash(cell + 3.17), hash(cell + 7.71)) * 0.76 + 0.12;
+}
+
+/// The plates of a crust, as cells about scattered points (`at` in plates).
+/// x: how far `at` is inside its plate, from the nearest border with
+/// another, in plates. y: which plate it is, 0 to 1. z: how far it is from
+/// its plate's middle.
+fn plates(at: vec2<f32>) -> vec3<f32> {
+    let cell = floor(at);
+    let inside = at - cell;
+    var to_nearest = vec2<f32>(0.0);
+    var nearest = vec2<f32>(0.0);
+    var best = 8.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let offset = vec2<f32>(f32(x), f32(y));
+            let to = offset + plate_middle(cell + offset) - inside;
+            let apart = dot(to, to);
+            if apart < best {
+                best = apart;
+                to_nearest = to;
+                nearest = offset;
+            }
+        }
+    }
+    // The border: halfway to each neighbour's middle, along the line to it.
+    var border = 8.0;
+    for (var y = -2; y <= 2; y = y + 1) {
+        for (var x = -2; x <= 2; x = x + 1) {
+            let offset = nearest + vec2<f32>(f32(x), f32(y));
+            let to = offset + plate_middle(cell + offset) - inside;
+            let between = to - to_nearest;
+            if dot(between, between) > 1e-5 {
+                border = min(border, dot(0.5 * (to_nearest + to), normalize(between)));
+            }
+        }
+    }
+    return vec3<f32>(border, hash(cell + nearest + 0.5), sqrt(best));
+}
+
+/// What floats on the liquid at a place.
+struct Crust {
+    /// How much of the pixel it covers, 0 to 1.
+    cover: f32,
+    /// How hot what shows there is, 0 to 1: the middle of a crack is
+    /// hottest, a plate's edge still warm.
+    heat: f32,
+    /// How light this plate is against the others.
+    shade: f32,
+    /// How the plate tilts the surface, and its own roughness.
+    bump: vec2<f32>,
+    /// How high the plate stands, 0 in a crack to 1 a little way in from
+    /// its edge: its edges are bevelled.
+    height: f32,
+}
+
+/// The crust at `at` (metres, in the liquid that carries it), where `cover`
+/// is how much of the surface it covers and `size` how wide a plate is.
+fn crust_at(at: vec2<f32>, cover: f32, size: f32) -> Crust {
+    var crust: Crust;
+    var plate_at = at / size;
+    // Plates are not polygons: their outlines are pulled about.
+    let warp = textureSample(ripple_texture, ripple_sampler, plate_at * 0.21).xy * 2.0 - 1.0;
+    plate_at += warp * 0.22;
+    let plate = plates(plate_at);
+    // Some plates are larger than others, the more so where there are few
+    // (rafts of scum); the crack is half on each side.
+    let share = clamp(cover + (plate.y - 0.5) * (0.15 + 0.6 * (1.0 - cover)), 0.0, 1.0);
+    let half_crack = (1.0 - share) * 0.45 + 0.004;
+    // Its edge is ragged, and the rag is torn finer still.
+    let rag = (textureSample(foam_texture, ripple_sampler, at * 0.9 / size).g - 0.5) * 0.09
+        + (textureSample(foam_texture, ripple_sampler, at * 3.1 / size).r - 0.5) * 0.04;
+    let into = plate.x - half_crack + rag * (0.4 + share);
+    let blur = max(fwidth(plate.x) * 0.75, 0.002);
+    crust.cover = smoothstep(-blur, blur, into);
+    crust.height = smoothstep(-blur, 0.06 + blur, into);
+    // The middle of a crack is hottest; the crust's edge is still red for
+    // a few centimetres in.
+    let across = clamp(plate.x / max(half_crack, 1e-3), 0.0, 1.0);
+    let in_crack = (1.0 - crust.cover) * (1.0 - 0.5 * across * across);
+    let edge = crust.cover * exp(-max(into, 0.0) * size / 0.03) * 0.6;
+    crust.heat = max(in_crack, edge);
+    // A crust that is nearly whole is cracked finer across its plates too:
+    // thin seams, a little warm.
+    // (Read everywhere: what a pixel's neighbours read is how wide a seam is.)
+    let whole = smoothstep(0.55, 0.85, share);
+    let fine = plates(plate_at * 2.7 + vec2<f32>(17.3, 5.1));
+    let fine_blur = max(fwidth(fine.x) * 0.75, 0.002);
+    let width = 0.035 * (0.5 + fine.y);
+    let seam = (1.0 - smoothstep(width - fine_blur, width + fine_blur, fine.x + rag * 0.3)) * whole * crust.cover;
+    crust.cover *= 1.0 - seam * 0.8;
+    crust.heat = max(crust.heat, seam * 0.62);
+    crust.shade = 0.7 + 0.6 * hash(vec2<f32>(plate.y * 91.7, 3.3));
+    // Each plate tilts its own way, and is rough on its face.
+    let tilt = vec2<f32>(hash(vec2<f32>(plate.y * 17.3, 1.1)), hash(vec2<f32>(plate.y * 29.9, 2.2))) - 0.5;
+    let grain = textureSample(ripple_texture, ripple_sampler, at * 1.7 / size + vec2<f32>(plate.y * 5.0)).xy * 2.0 - 1.0;
+    crust.bump = (tilt * 0.12 + grain * 0.18) * crust.cover;
+    return crust;
+}
+
+/// Bubbles at a place.
+struct Bubbles {
+    /// How they tilt the surface: the domes, and the rings they leave.
+    slope: vec2<f32>,
+    /// How much of the pixel a dome covers, 0 to 1, and its rim brighter.
+    dome: f32,
+    /// A ring of froth, where one has just burst.
+    burst: f32,
+    /// Where one has just burst: the crust is broken and the liquid under
+    /// it shows.
+    hole: f32,
+}
+
+/// The bubbles at `at` (metres), `many` 0 to 1 of them, each growing to
+/// `size` across and bursting, slower the thicker the liquid.
+fn bubbles_at(at: vec2<f32>, time: f32, many: f32, size: f32, thick: f32) -> Bubbles {
+    var bubbles: Bubbles;
+    bubbles.slope = vec2<f32>(0.0);
+    bubbles.dome = 0.0;
+    bubbles.burst = 0.0;
+    bubbles.hole = 0.0;
+    for (var layer = 0; layer < 2; layer = layer + 1) {
+        // A bubble at a time to a cell, four times as wide as a bubble.
+        let cell_size = size * (4.0 + 1.3 * f32(layer));
+        let scaled = at / cell_size + vec2<f32>(f32(layer) * 0.37, f32(layer) * 0.71);
+        let cell = floor(scaled);
+        let seed = hash(cell + f32(layer) * 5.3);
+        // Its life: it rises and swells for most of it, then bursts.
+        let life = (2.5 + 3.0 * seed) * (1.0 + 2.0 * thick);
+        let clock = time / life + seed * 13.0;
+        let turn = floor(clock);
+        let age = fract(clock);
+        // Only some cells have one in a turn.
+        if hash(cell + vec2<f32>(turn * 1.71, f32(layer))) > many {
+            continue;
+        }
+        let middle = vec2<f32>(hash(cell + turn + 0.31), hash(cell + turn + 0.93)) * 0.4 + 0.3;
+        let to = (fract(scaled) - middle) * cell_size;
+        let distance = length(to);
+        let out = to / max(distance, 1e-4);
+        let radius = size * 0.5 * (0.6 + 0.8 * hash(cell + turn + 4.4));
+        const SWELLS: f32 = 0.82;
+        if age < SWELLS {
+            // A dome, growing: a sphere's cap, steep at its rim.
+            let grown = smoothstep(0.0, SWELLS, age);
+            let reach = radius * (0.2 + 0.8 * grown);
+            let x = distance / reach;
+            if x < 1.0 {
+                let rise = sqrt(max(1.0 - x * x, 0.0));
+                bubbles.slope += out * min(x / max(rise, 0.2), 3.0) * (0.25 + 0.5 * grown);
+                bubbles.dome = max(bubbles.dome, (1.0 - smoothstep(0.85, 1.0, x)) * (0.3 + 0.7 * grown) * (0.6 + 0.4 * x * x));
+            }
+        } else {
+            // It has burst: a ring runs out from where it was, and froth.
+            let since = (age - SWELLS) / (1.0 - SWELLS);
+            let front = radius * (0.6 + 1.6 * since);
+            let behind = distance - front;
+            let width = radius * 0.35;
+            let left = 1.0 - since;
+            bubbles.slope += out * sin(behind * 6.2832 / (radius * 0.7)) * exp(-behind * behind / (width * width)) * left * 0.6;
+            bubbles.burst = max(bubbles.burst, exp(-behind * behind / (width * width * 0.5)) * left);
+            bubbles.hole = max(bubbles.hole, (1.0 - smoothstep(front * 0.7, front, distance)) * left * left);
+        }
+    }
+    return bubbles;
+}
+
+/// The colour of a body glowing at `kelvin`, linear, with red 1 (Tanner
+/// Helland's fit, as the fire's flames and liquid.rs have it).
+fn blackbody(kelvin: f32) -> vec3<f32> {
+    let k = kelvin / 100.0;
+    let green = clamp((99.4708 * log(k) - 161.1196) / 255.0, 0.0, 1.0);
+    let blue = clamp((138.5177 * log(max(k - 10.0, 1.0)) - 305.0448) / 255.0, 0.0, 1.0);
+    return pow(vec3<f32>(1.0, green, blue), vec3<f32>(2.2));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     let position = in.world_position.xyz;
-    let time = globals.time;
+    // The water's own clock: the swell, the ripples and the foam's drift at its pace. Rings\n    // keep the real one, which their start times are on.
+    let time = globals.time * water.grid.w;
     let per_metre = 1.0 / water.flow.z;
     let fills = water.sheet.z > 1.5;
+    // How thick the liquid is (liquid.rs): the finer ripples die in it.
+    let thick = water.liquid.y;
+    let thin = 1.0 - thick;
+    // How rough its surface is between the ripples, as its material has it.
+    let roughness = pbr_input.material.perceptual_roughness;
 
     let to_eye = view.world_position - position;
     let distance = length(to_eye);
@@ -448,16 +822,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let long_at = (rest - (run + vec2<f32>(0.05, 0.03)) * time) * per_metre;
         let short_at = (rest - (run * 1.35 + vec2<f32>(-0.04, 0.07)) * time) * per_metre * 2.73
             + vec2<f32>(0.37, 0.11);
-        slope = (ripple_slope(long_at) + ripple_slope(short_at) * 0.6) * water.flow.w;
+        slope = (ripple_slope(long_at) + ripple_slope(short_at) * 0.6 * thin * thin) * water.flow.w;
     }
     if water.look.y > 0.0 {
         // Rings blur into chop at a distance.
-        slope += rain_rings(position.xz, time) * water.look.y / (1.0 + distance * 0.08);
+        slope += rain_rings(position.xz, time) * water.look.y * thin / (1.0 + distance * 0.08);
+    }
+    // A liquid with a form of its own has little of water's ripples: the
+    // form is its surface.
+    var form_here = 0.0;
+    var form_tilt = vec2<f32>(0.0);
+    if water.form.x > 0.5 {
+        slope *= select(0.3, 0.08, water.form.x < 1.5);
+        form_here = form_height(rest, time) / max(water.form.y * 0.5, 1e-4);
+        form_tilt = form_slope(rest, time);
     }
     // What has moved through the water, or fallen into it.
-    let stirred = rings_at(position.xz, time);
-    slope += stirred.xy;
-    var normal = normalize(vec3<f32>(-sea.slope.x - slope.x, 1.0 - sea.squeeze, -sea.slope.y - slope.y));
+    let stirred = rings_at(position.xz, globals.time);
+    // And the trail it leaves in a liquid that holds one.
+    var wake = vec2<f32>(0.0);
+    if water.bubbles.w > 0.0 {
+        wake = trail_at(position.xz);
+    }
+    slope += stirred.xy * (1.0 - 0.7 * thick);
 
     // How much water is behind this pixel: along the line of sight, and
     // straight down.
@@ -483,9 +870,127 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.attenuation_distance = max(pbr_input.material.attenuation_distance * share, 1e-5);
 }
 
-    // Foam. Where the water meets something: within 10 cm of it, or less
-    // where the water itself is a film thinner than that.
-    var edge = 1.0 - smoothstep(0.0, min(0.1, 0.4 * column), deep);
+    // What the liquid does on its own, and what floats on it (liquid.rs).
+    // Hot air over it wavers what is seen of it: the crust and its cracks
+    // swim a little, on the real clock (it is the air that moves).
+    var wobble = vec2<f32>(0.0);
+    if water.liquid.w > 0.0 {
+        let air = ripple_slope(position.xz * 0.6 + vec2<f32>(globals.time * 0.37, -globals.time * 0.53))
+            + ripple_slope(position.xz * 1.7 - vec2<f32>(globals.time * 0.71, globals.time * 0.29)) * 0.5;
+        wobble = air * water.liquid.w * 0.035 / (1.0 + distance * 0.03);
+        slope += air * water.liquid.w * 0.01;
+    }
+    // Bubbles rise, swell and burst.
+    var bubbles: Bubbles;
+    bubbles.slope = vec2<f32>(0.0);
+    bubbles.dome = 0.0;
+    bubbles.burst = 0.0;
+    bubbles.hole = 0.0;
+    if water.bubbles.x > 0.0 {
+        bubbles = bubbles_at(rest - run * time * 0.5, time, water.bubbles.x, water.bubbles.y, thick);
+        // A small bubble far off is less than a pixel.
+        let seen = 1.0 - smoothstep(60.0, 400.0, distance / water.bubbles.y);
+        bubbles.slope *= seen;
+        bubbles.dome *= seen;
+        bubbles.burst *= seen;
+        slope += bubbles.slope;
+    }
+    // The crust: plates that drift with the flow and wander a little on
+    // their own, with the liquid in the cracks between them.
+    var crust: Crust;
+    crust.cover = 0.0;
+    crust.heat = 1.0;
+    crust.shade = 1.0;
+    crust.height = 0.0;
+    crust.bump = vec2<f32>(0.0);
+    if water.crust.a > 0.0 {
+        var cover = water.crust.a;
+        // More of it gathers where the liquid is shallow, along a bank.
+@if(DEPTH_PREPASS) {
+        cover = cover + (1.0 - cover) * (1.0 - smoothstep(0.05, 0.6, deep)) * 0.7;
+}
+        // Waves pull it apart: where the surface is steep or stretched the
+        // cracks open.
+        let strain = clamp(length(sea.slope) * 1.2 + max(-sea.squeeze, 0.0) * 1.5 + length(slope) * 0.8, 0.0, 1.0);
+        cover *= 1.0 - 0.45 * strain;
+        let drift = (run * 0.85 + vec2<f32>(0.011, -0.007)) * time;
+        crust = crust_at(rest - drift + wobble, cover, water.liquid.z);
+        // A bubble that bursts breaks it, and the liquid under shows.
+        crust.cover *= 1.0 - bubbles.hole;
+        crust.height *= 1.0 - bubbles.hole;
+        // So does a thing moving through it, and it heals behind.
+        crust.cover *= 1.0 - wake.x;
+        crust.height *= 1.0 - wake.x;
+        crust.heat = max(crust.heat, min(wake.x * 2.0, 1.0) * 0.95);
+        crust.heat = max(crust.heat, bubbles.hole);
+        // The crust is stiff: the ripples and the bubbles' rings move it
+        // less than the liquid, and the swell carries it as it is.
+        slope = mix(slope, slope * 0.15 + crust.bump, crust.cover);
+    }
+    // Slag: lumpy islands over the crust and the melt, slower than either,
+    // that the waves break up. They do not glow.
+    var slag_cover = 0.0;
+    var slag_height = 0.0;
+    var slag_shade = 1.0;
+    if water.slag.a > 0.0 {
+        let strain = clamp(length(sea.slope) * 1.2 + max(-sea.squeeze, 0.0) * 1.5 + length(slope) * 0.8, 0.0, 1.0);
+        let size = water.bubbles.z;
+        let drift = (run * 0.55 + vec2<f32>(-0.006, 0.009)) * time;
+        let slag_at = rest - drift + wobble * 0.5 + vec2<f32>(31.7, 12.9);
+        let slag = crust_at(slag_at, water.slag.a * (1.0 - 0.5 * strain), size);
+        slag_cover = slag.cover * (1.0 - bubbles.hole);
+        slag_height = slag.height * (1.0 - bubbles.hole);
+        // A thing moving through it pushes it aside, into a bank by its way.
+        slag_cover = clamp(slag_cover * (1.0 - wake.x) + wake.y * 0.7, 0.0, 1.0);
+        slag_height = max(slag_height * (1.0 - wake.x), wake.y);
+        // Lumps: darker in the hollows between them, lighter on top.
+        let lumps = textureSample(foam_texture, ripple_sampler, slag_at * 1.9 / size).g;
+        slag_shade = slag.shade * (0.6 + 0.7 * lumps);
+        crust.heat *= 1.0 - slag_cover;
+        slope = mix(slope, slope * 0.1 + slag.bump * 2.2 + (vec2<f32>(lumps) - 0.5) * 0.3, slag_cover);
+    }
+    // A rim where it meets something: congealed, thickened, or a mineral
+    // crust, a ragged band as wide as asked.
+    var rim_cover = 0.0;
+@if(DEPTH_PREPASS) {
+    if water.film.z > 0.0 {
+        let ragged = textureSample(foam_texture, ripple_sampler, rest * 0.6 / water.film.z).b;
+        let reach = water.film.z * (0.55 + 0.7 * ragged);
+        rim_cover = 1.0 - smoothstep(reach * 0.3, reach, deep);
+        crust.heat *= 1.0 - rim_cover;
+    }
+}
+    // How much of the surface is covered by something that is not the
+    // liquid: crust, slag or rim.
+    let layers = 1.0 - (1.0 - crust.cover) * (1.0 - slag_cover) * (1.0 - rim_cover);
+    // They stand over the liquid: the crust's plates over their cracks, the
+    // slag over the crust; their edges catch the light. (The rim is a band
+    // by depth, too ragged a height to bevel.)
+    if water.crust.a > 0.0 || water.slag.a > 0.0 {
+        let raised = crust.height * min(water.liquid.z * 0.05, 0.08)
+            + slag_height * min(water.bubbles.z * 0.08, 0.1);
+        slope += world_gradient(raised, position.xz);
+    }
+    // What of the liquid that shows is hottest: a skin cools on it in
+    // streaks that it carries, and where a bubble has burst it is fresh.
+    if water.glow.a > 0.0 {
+        let skin = textureSample(ripple_texture, ripple_sampler, (rest - run * time * 0.85 + wobble) * 0.37 + vec2<f32>(time * 0.013, 0.0)).z;
+        let fresh = smoothstep(0.15, 0.85, skin);
+        // (Deeper streaks between plates of crust; a bare melt is more even.)
+        let skin_depth = select(0.25, 0.45, water.crust.a > 0.0);
+        crust.heat *= mix(1.0 - skin_depth + skin_depth * fresh, 1.0, bubbles.hole);
+    }
+    var normal = normalize(vec3<f32>(-sea.slope.x - slope.x - form_tilt.x, 1.0 - sea.squeeze, -sea.slope.y - slope.y - form_tilt.y));
+
+    // Foam. Where the water meets something: within `tune.z` (10 cm) of
+    // it, or less where the water itself is a film thinner than that. The
+    // water laps: the line reaches a little further out and back as the
+    // ripples pass and over a few seconds, and is a little heavier here
+    // than there, so it is not a stripe painted round everything.
+    let lap_ripple = textureSample(ripple_texture, ripple_sampler, rest * per_metre * 0.5 + vec2<f32>(time * 0.023, -time * 0.017)).z;
+    let lap = 0.5 + 0.5 * sin(time * 0.8 + lap_ripple * 6.283);
+    let reach = water.tune.z * (0.8 + 0.4 * lap);
+    var edge = (1.0 - smoothstep(0.0, min(reach, 0.4 * column), deep)) * (0.85 + 0.3 * lap_ripple);
     // On a beach the wash is the foam; this would whiten all the shallows.
     if column < DEEP && !fills {
         edge *= smoothstep(0.05, 0.4, column);
@@ -517,6 +1022,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let coming = smoothstep(-0.12, 0.22, sea.rate);
         wash_new = (1.0 - smoothstep(0.0, 0.06, column)) * (0.6 + 0.4 * coming);
         wash_left = pow(1.0 - smoothstep(0.0, 0.42, column), 2.0) * (0.32 + 0.26 * coming);
+        surf *= water.tune.w;
+        wash_new *= water.tune.w;
+        wash_left *= water.tune.w;
     }
     // Where water that fills runs fast or falls. A film of it over a floor
     // is too thin to foam.
@@ -528,8 +1036,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // What has just been made, and what is left of what was made before
     // (behind a crest, behind a boat, on a current, up a beach).
     let setting = clamp(water.look.x * 2.0, 0.0, 1.0);
-    let made = clamp(edge * 0.8 + breaking + surf + wash_new + rush + max(stirred.z - 0.45, 0.0) * 1.5, 0.0, 1.0) * setting;
-    let left = clamp(streaks + trail * 0.8 + wash_left + stirred.z * 0.7, 0.0, 1.0) * setting;
+    let made = clamp(edge * water.tune.y + breaking + surf + wash_new + rush + max(stirred.z - 0.45, 0.0) * 1.5 + bubbles.burst * 0.8, 0.0, 1.0) * setting;
+    let left = clamp(streaks + trail * 0.8 + wash_left + stirred.z * 0.7 + bubbles.hole * 0.5, 0.0, 1.0) * setting;
     // The water carries its foam. Water that fills runs a different way in
     // every cell, which would tear the pattern: there it stays where it is.
     var carried_by = run * time * 0.6;
@@ -537,7 +1045,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         carried_by = vec2<f32>(0.0);
     }
     let froth = foam_at(rest - carried_by, made, left, slope, time);
-    let foam = froth.cover;
+    // Foam lies on the liquid, not on its crust.
+    let foam = froth.cover * (1.0 - layers);
 
     // Water is not only a filter. What is in it scatters light back: the
     // more water in the way, the less of the bed shows (the material's own
@@ -545,6 +1054,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // colour, lit like any matt surface: a muddy flood is brown in the sun,
     // darker in the shade, and not black.
     var clear = exp(-through / water.body.a);
+    // Silt in it shows its colour through even a little of it.
+    clear *= 1.0 - water.film.y * (1.0 - exp(-through * 4.0));
+    // Its colour goes from its shallows' to its depth's.
+    let own = mix(water.shallow.rgb, water.body.rgb, 1.0 - exp(-deep / water.body.a)) * (1.0 - 0.45 * wake.x);
+    // (Where something went through it, what was under the top is stirred up:
+    // darker.)
     var lit_input = pbr_input;
     lit_input.N = vec3<f32>(0.0, 1.0, 0.0);
     lit_input.material.base_color = vec4<f32>(1.0);
@@ -557,7 +1072,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lit = apply_pbr_lighting(lit_input).rgb;
     // Less than a solid surface of the water's colour would send back: the
     // light goes in before it comes out.
-    var body = lit * water.body.rgb * 0.6 * (1.0 - clear) * (1.0 - foam);
+    // A metal has none: its light is all reflected.
+    var body = lit * own * 0.6 * (1.0 - clear) * (1.0 - foam) * (1.0 - layers) * (1.0 - water.film.w);
+    // A bubble's film holds the liquid's colour, lit, and its froth's: it
+    // stands out of the surface.
+    body += lit * mix(water.body.rgb, water.froth.rgb, 0.5) * bubbles.dome * 0.35 * (1.0 - layers);
 
     var sun = vec3<f32>(0.0, 1.0, 0.0);
     if lights.n_directional_lights > 0u {
@@ -584,7 +1103,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let lines = pow(clamp(1.0 - abs(one - other) * 5.0, 0.0, 1.0), 5.0);
         // They need some water to gather in, and are lost in a lot of it.
         let gathered = smoothstep(0.03, 0.4, deep) * (1.0 - smoothstep(2.0, 6.0, deep));
-        caustics = lit * lines * gathered * clear * (1.0 - foam) * 0.55;
+        caustics = lit * lines * gathered * clear * (1.0 - foam) * 0.55 * (1.0 - water.film.y);
     }
 }
 
@@ -601,12 +1120,53 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Foam is matt, lumpy and white where it is thick. Lace is a film: the
     // water's colour is in it, and a little of what is under it shows.
-    let thin = clamp(water.body.rgb * 1.6 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
-    let froth_colour = mix(thin, vec3<f32>(1.0), froth.thick) * froth.shade;
+    let lace = clamp(water.body.rgb * 1.6 + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    // Its own colour is the liquid's foam colour: white for water.
+    let froth_colour = mix(lace, vec3<f32>(1.0), froth.thick) * froth.shade * water.froth.rgb;
     pbr_input.N = normalize(normal + vec3<f32>(froth.bump.x, 0.0, froth.bump.y));
     pbr_input.material.base_color = vec4<f32>(mix(vec3<f32>(1.0), froth_colour, foam), 1.0);
     pbr_input.material.specular_transmission *= (1.0 - foam * (0.7 + 0.3 * froth.thick)) * window;
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.92, foam);
+    // What floats on it or rims it is matt rock, scum or a deposit (the rim
+    // as wet as the liquid): nothing is seen through it. Slag lies over the
+    // crust, and the rim over both.
+    if water.crust.a > 0.0 || water.slag.a > 0.0 || water.film.z > 0.0 {
+        // Their colour and roughness, each weighed by how much of it shows.
+        var laid = vec4<f32>(water.crust.rgb * crust.shade * crust.cover, crust.cover);
+        var laid_rough = 0.85 * crust.cover;
+        laid = vec4<f32>(water.slag.rgb * slag_shade, 1.0) * slag_cover + laid * (1.0 - slag_cover);
+        laid_rough = 0.92 * slag_cover + laid_rough * (1.0 - slag_cover);
+        laid = vec4<f32>(water.rim.rgb, 1.0) * rim_cover + laid * (1.0 - rim_cover);
+        laid_rough = roughness * rim_cover + laid_rough * (1.0 - rim_cover);
+        // What the surface sends back as a matt one is its colour less what
+        // goes through it: the liquid's share of that, and the layers'.
+        let through_before = pbr_input.material.specular_transmission;
+        let matt = pbr_input.material.base_color.rgb * (1.0 - through_before) * (1.0 - layers) + laid.rgb;
+        let through_now = through_before * (1.0 - layers);
+        // (Where there is little of them, the colour stays the liquid's: it
+        // also tints what is seen through it.)
+        let laid_base = min(matt / max(1.0 - through_now, 1e-4), vec3<f32>(1.0));
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, laid_base, clamp(layers * 8.0, 0.0, 1.0)), 1.0);
+        pbr_input.material.specular_transmission = through_now;
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, laid_rough / max(layers, 1e-4), layers);
+        pbr_input.material.metallic *= 1.0 - layers;
+        caustics *= 1.0 - layers;
+    }
+    // A form has hollows and crests: the hollows are darker, out of the
+    // sky's light, and the crests glossier, wetter.
+    if water.form.x > 0.5 {
+        let cavity = mix(0.5, 1.0, smoothstep(-0.9, 0.4, form_here));
+        let crest = smoothstep(0.0, 0.8, form_here);
+        pbr_input.diffuse_occlusion *= cavity;
+        pbr_input.specular_occlusion *= mix(0.6, 1.0, cavity);
+        body *= cavity;
+        pbr_input.material.perceptual_roughness = clamp(pbr_input.material.perceptual_roughness * mix(1.4, 0.5, crest), 0.02, 1.0);
+    }
+    // A metal reflects in its own colour.
+    if water.film.w > 0.0 {
+        let metal = water.body.rgb / max(max(water.body.r, max(water.body.g, water.body.b)), 1e-3) * 0.85;
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, metal, water.film.w * (1.0 - layers)), 1.0);
+    }
 
     // The mirror picture, drawn left for right (mirror.rs). Ripples push it
     // about, less with distance, as they do a real reflection.
@@ -624,7 +1184,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if water.look.z > 1.5 {
             mirrored.a = 1.0;
         }
-        mirrored.a = clamp(mirrored.a, 0.0, 1.0) * (1.0 - foam);
+        // As much of it as the sheet asks for: the sky's light fills the
+        // rest, as it does with no mirror.
+        mirrored.a = clamp(mirrored.a, 0.0, 1.0) * (1.0 - foam) * water.tune.x;
+        // A rough surface blurs it to the sky's light, and a crust has none.
+        mirrored.a *= (1.0 - smoothstep(0.1, 0.6, roughness)) * (1.0 - layers);
     }
     // Where the mirror has the scene, the sky's light is not also reflected.
     pbr_input.specular_occlusion = pbr_input.specular_occlusion * (1.0 - mirrored.a);
@@ -632,13 +1196,44 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
 
-    // Water reflects 2% head on and everything at a glance.
+    // Water reflects 2% head on and everything at a glance (another liquid
+    // as its index has it).
     let facing = clamp(dot(normal, towards_eye), 0.0, 1.0);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+    let fresnel = water.froth.a + (1.0 - water.froth.a) * pow(1.0 - facing, 5.0);
     // Light goes into foam and comes out all over it: it is brighter than
     // a matt white surface turned from the sun would be.
-    let glow = lit * foam * froth.thick * 0.3;
+    let glow = lit * foam * froth.thick * 0.3 * water.froth.rgb;
     out.color = vec4<f32>(out.color.rgb + body + caustics + glow + mirrored.rgb * mirrored.a * fresnel, out.color.a);
+
+    // A thin film on it (oil) shows bands of colour: light reflected off
+    // its top and its bottom adds or cancels by the film's thickness, which
+    // the liquid swirls, and by the angle it is seen at.
+    if water.film.x > 0.0 {
+        let film_at = rest - run * time * 0.85;
+        let swirl = textureSample(ripple_texture, ripple_sampler, film_at * 0.13 + vec2<f32>(time * 0.004, 0.0)).z
+            + 0.5 * textureSample(ripple_texture, ripple_sampler, film_at * 0.41 - vec2<f32>(0.0, time * 0.006)).z;
+        let path = swirl * 2.4 + (1.0 - facing) * 0.8 + wake.x * 1.5;
+        // It lies in slicks, thicker here and gone there.
+        let slick = smoothstep(0.35, 0.75, textureSample(ripple_texture, ripple_sampler, film_at * 0.07 + vec2<f32>(0.0, time * 0.002)).z);
+        let bands = 0.5 + 0.5 * cos(6.2832 * (path * vec3<f32>(1.0, 1.21, 1.47) + vec3<f32>(0.0, 0.25, 0.55)));
+        let shows = water.film.x * slick * (1.0 - foam) * (1.0 - layers) * (0.15 + 0.85 * fresnel);
+        out.color = vec4<f32>(out.color.rgb + lit * bands * bands * shows * 0.06 + mirrored.rgb * mirrored.a * (bands - 0.5) * shows, out.color.a);
+    }
+
+    // A liquid that is hot gives off light: in nits, through the camera's
+    // exposure, as an emissive surface's. As a hot body's, its colour goes
+    // with its temperature, and its light as a high power of it: the middle
+    // of a crack is yellow and bright, its edges a dull red.
+    if water.glow.a > 0.0 {
+        let heat = clamp(crust.heat, 0.0, 1.0);
+        var colour = water.glow.rgb;
+        if water.liquid.x > 0.0 {
+            colour = blackbody(water.liquid.x * mix(0.55, 1.08, heat));
+        }
+        // Foam and a film of froth over it hide it.
+        let shown = (1.0 - foam * froth.thick) * select(1.0, 0.25, !is_front);
+        out.color = vec4<f32>(out.color.rgb + colour * water.glow.a * pow(heat, 4.0) * shown * view.exposure, out.color.a);
+    }
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
@@ -648,7 +1243,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // no line where the sheet meets the sand, and none where it meets a
     // wall. The band is wider far off, where a few centimetres are less
     // than a pixel.
-@if(DEPTH_PREPASS) {
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) {
     if is_front {
         let there = smoothstep(0.0, SOFT_EDGE + distance * 0.0015, deep);
         let dry = textureSampleLevel(

@@ -1,5 +1,5 @@
 //! `cargo xtask fidelity <reference> <candidate>`: compares two capture runs
-//! (`BISTRO_PLAN`, docs/capture-plan.md) screenshot by screenshot.
+//! (`BRT_PLAN`, docs/capture-plan.md) screenshot by screenshot.
 //!
 //! Each input is a run's JSON lines file or a folder. A folder's `*.jsonl`
 //! files are read; a folder without any is taken as `<name>.png` files.

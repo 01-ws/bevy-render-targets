@@ -37,7 +37,10 @@
 
 use bevy::{
     camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
-    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    core_pipeline::{
+        prepass::DepthPrepass,
+        tonemapping::{DebandDither, Tonemapping},
+    },
     pbr::{AtmosphereSettings, DistanceFog},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
@@ -235,6 +238,10 @@ pub(crate) fn maintain(
                 RenderTarget::from(picture),
                 Hdr,
                 Msaa::Off,
+                // Forward decals read the depth prepass in every view that draws them;
+                // without one here a scene with both water and decals fails to build the
+                // decal pipeline for the mirror ("no declaration `prepass_depth`").
+                DepthPrepass,
                 // The scene's light as it is: the water's shader adds it to
                 // its own.
                 Tonemapping::None,

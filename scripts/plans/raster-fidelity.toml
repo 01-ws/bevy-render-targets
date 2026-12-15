@@ -1,9 +1,9 @@
 # Raster fidelity sweep: every static camera at native resolution (the
 # reference), every upscaler at every quality, and every AO technique.
 #
-#   $env:BISTRO_PLAN = "scripts/plans/raster-fidelity.toml"
-#   $env:BISTRO_PLAN_OUT = "captures/<gpu>-<api>/raster-fidelity.jsonl"
-#   cargo run -p bistro_demo --release
+#   $env:BRT_PLAN = "scripts/plans/raster-fidelity.toml"
+#   $env:BRT_PLAN_OUT = "captures/<gpu>-<api>/raster-fidelity.jsonl"
+#   cargo run -p demo --release
 #
 # 245 captures; each is a camera cut, at least 90 frames and 1.5 s to settle
 # (and until the picture is still, at most 20 s) and 240

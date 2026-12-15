@@ -16,8 +16,14 @@
 //! no denoiser of its own (it expects DLSS Ray Reconstruction; TAA or a
 //! temporal upscaler averages some of the noise), rays treat every surface as
 //! opaque (see [`SolariSceneRules`] for what that means for cut-out foliage),
-//! and point and spot lights do not light anything; emissive meshes,
-//! directional lights, the atmosphere and environment maps do. A material's
+//! and point, spot and area lights do not light anything; emissive meshes,
+//! directional lights, the atmosphere and environment maps do. So while a
+//! camera uses Solari, every area light (`RectLight`) and point light gets an
+//! emissive stand-in of its shape and light ([`SolariLightStandIn`]): a panel
+//! facing the way the light does, or a small ball. It is in the raytraced
+//! scene only (no `Mesh3d`): it lights, and the camera does not see it, as the
+//! light itself is not seen. [`NoSolariStandIn`] keeps one from a light whose
+//! glow is already a mesh (a lamp's glass); spot lights get none. A material's
 //! `emissive` is radiance in the scene's own units there: it is multiplied by
 //! the camera's exposure, whatever `emissive_exposure_weight` says.
 //!
@@ -96,6 +102,27 @@ pub struct SolariMesh;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct NoRaytracing;
 
+/// Put this on a point or area light whose light Solari already has from an
+/// emissive mesh (a lamp's glowing glass): it gets no stand-in.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct NoSolariStandIn;
+
+/// The emissive mesh that lights for a point or area light under Solari,
+/// which does not light with those lights itself. A child of its light.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct SolariLightStandIn {
+    /// The light's radiance per lumen: 1 / (pi * area) for a panel, the same
+    /// over a ball's surface for a point light.
+    per_lumen: f32,
+}
+
+/// On a light that has a [`SolariLightStandIn`]: that entity.
+#[derive(Component, Clone, Copy, Debug)]
+struct StandInOf(Entity);
+
+/// A point light with no radius of its own gets a ball this big, in metres.
+const POINT_STAND_IN_RADIUS: f32 = 0.05;
+
 /// On a camera whose [`RenderFeatures::lighting`] is Solari: everything is
 /// set up for Solari (the raytraced scene, a main texture a compute pass can
 /// write, no MSAA, and whatever an application stages for it), but Solari's
@@ -117,7 +144,135 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<SolariSceneRules>()
         .init_resource::<SolariSceneProgress>()
         .add_systems(Update, sync_lighting.after(crate::sync_ao_technique))
-        .add_systems(PostUpdate, sync_raytracing_meshes);
+        .add_systems(PostUpdate, (sync_raytracing_meshes, sync_light_stand_ins));
+}
+
+/// Radiance per lumen of a one-sided panel `width` by `height`: what Bevy gives a `RectLight`
+/// (its lumens over pi times its area).
+pub fn panel_radiance_per_lumen(width: f32, height: f32) -> f32 {
+    1.0 / (std::f32::consts::PI * (width * height).max(1e-6))
+}
+
+/// Radiance per lumen of a ball of `radius` that sends its light out evenly: the lumens over
+/// 4 pi are its candela, over pi r^2 its radiance.
+pub fn ball_radiance_per_lumen(radius: f32) -> f32 {
+    1.0 / (4.0 * std::f32::consts::PI * std::f32::consts::PI * radius.max(1e-3).powi(2))
+}
+
+/// The stand-in's shapes: a square a metre across facing +Z, and a ball a metre across, in
+/// Solari's vertex layout.
+#[derive(Default)]
+struct StandInShapes(Option<(Handle<Mesh>, Handle<Mesh>)>);
+
+/// Gives every point and area light an emissive stand-in while a camera uses Solari, keeps its
+/// light the light's (its lumens, its colour, whether it is shown), and takes the stand-ins
+/// away afterwards.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn sync_light_stand_ins(
+    mut commands: Commands,
+    cameras: Query<(), With<SolariCamera>>,
+    rects: Query<
+        (Entity, &bevy::light::RectLight, &InheritedVisibility, Option<&StandInOf>),
+        Without<NoSolariStandIn>,
+    >,
+    points: Query<
+        (Entity, &PointLight, &InheritedVisibility, Option<&StandInOf>),
+        Without<NoSolariStandIn>,
+    >,
+    had: Query<(Entity, &StandInOf)>,
+    stand_ins: Query<(&SolariLightStandIn, &MeshMaterial3d<StandardMaterial>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut shapes: Local<StandInShapes>,
+) {
+    if cameras.is_empty() {
+        for (light, of) in &had {
+            commands.entity(of.0).despawn();
+            commands.entity(light).remove::<StandInOf>();
+        }
+        return;
+    }
+    let (square, ball) = shapes
+        .0
+        .get_or_insert_with(|| {
+            let mut square = Rectangle::new(1.0, 1.0).mesh().build();
+            let mut ball = Sphere::new(0.5).mesh().ico(2).expect("a small icosphere");
+            make_ready(&mut square);
+            make_ready(&mut ball);
+            (meshes.add(square), meshes.add(ball))
+        })
+        .clone();
+
+    // What each light gives: its colour times its lumens, none while it is hidden.
+    let emitted = |color: Color, lumens: f32, shown: bool| -> LinearRgba {
+        let linear = color.to_linear();
+        let lumens = if shown { lumens.max(0.0) } else { 0.0 };
+        LinearRgba::rgb(linear.red * lumens, linear.green * lumens, linear.blue * lumens)
+    };
+    let mut keep = |light: Entity,
+                    of: Option<&StandInOf>,
+                    light_out: LinearRgba,
+                    make: &dyn Fn() -> (Transform, Handle<Mesh>, f32)| {
+        match of.and_then(|of| stand_ins.get(of.0).ok()) {
+            Some((stand_in, material)) => {
+                let wanted = light_out * stand_in.per_lumen;
+                if materials
+                    .get(&material.0)
+                    .is_some_and(|current| current.emissive != wanted)
+                {
+                    if let Some(mut current) = materials.get_mut(&material.0) {
+                        current.emissive = wanted;
+                    }
+                }
+            }
+            None => {
+                let (transform, mesh, per_lumen) = make();
+                let material = materials.add(StandardMaterial {
+                    base_color: Color::BLACK,
+                    emissive: light_out * per_lumen,
+                    unlit: true,
+                    ..default()
+                });
+                let stand_in = commands
+                    .spawn((
+                        SolariLightStandIn { per_lumen },
+                        RaytracingMesh3d(mesh),
+                        MeshMaterial3d(material),
+                        transform,
+                        ChildOf(light),
+                        Name::new("Solari light stand-in"),
+                    ))
+                    .id();
+                commands.entity(light).insert(StandInOf(stand_in));
+            }
+        }
+    };
+    for (light, rect, shown, of) in &rects {
+        let (width, height) = (rect.width.max(1e-3), rect.height.max(1e-3));
+        keep(light, of, emitted(rect.color, rect.intensity, shown.get()), &|| {
+            (
+                // The square faces +Z; the light shines along its -Z.
+                Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI))
+                    .with_scale(Vec3::new(width, height, 1.0)),
+                square.clone(),
+                panel_radiance_per_lumen(width, height),
+            )
+        });
+    }
+    for (light, point, shown, of) in &points {
+        let radius = if point.radius > 0.0 {
+            point.radius
+        } else {
+            POINT_STAND_IN_RADIUS
+        };
+        keep(light, of, emitted(point.color, point.intensity, shown.get()), &|| {
+            (
+                Transform::from_scale(Vec3::splat(radius * 2.0)),
+                ball.clone(),
+                ball_radiance_per_lumen(radius),
+            )
+        });
+    }
 }
 
 /// The device features Solari needs, in words.

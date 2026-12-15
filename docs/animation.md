@@ -10,10 +10,8 @@ gives it the file's first clip, repeating
 The Proving Ground's flag is one: a skinned strip of cloth, in
 `range.glb`.
 
-Intel's animated knight was a layer of Sponza, converted from a baked
-animation to morph targets and their weights. It was dropped on 13 December
-2026, with its conversion scripts; Bevy's morph targets
-are still tested with every upscaler (`crates/bevy_upscalers/tests/app.rs`).
+The Proving Ground has no morph-target animation. Bevy's morph targets are
+tested with every upscaler (`crates/bevy_upscalers/tests/app.rs`).
 
 ## What it does not do yet
 

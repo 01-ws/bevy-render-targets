@@ -1,20 +1,34 @@
 //! What a pack's manifest says of ground made by the engine, and of what
 //! grows on it: `[terrain]` with its layers and shapes, `[[species]]`,
 //! `[[rock]]` and `[[growth]]`. bevy_render_targets' `dress` makes them
-//! into bevy_terrain's ground, bevy_vegetation's plants and the scatter
+//! into bevy_terrain2's ground, bevy_vegetation's plants and the scatter
 //! crate's copies.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// Ground made by the engine (bevy_terrain): rolling hills from noise and
-/// shapes laid over them by hand.
+/// Ground made by the engine (bevy_terrain2): rolling hills from noise and
+/// shapes laid over them by hand, or ground brought in whole (`heightmap`):
+/// a heightfield from an image and layers laid by their own weight images,
+/// as an Unreal landscape is exported.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainSpec {
-    /// Width (x) and length (z), in metres, about the scene's origin.
+    /// Width (x) and length (z), in metres, about its centre. With a
+    /// `heightmap`, the metres from its first column (row) to its last.
     pub size: [f32; 2],
+    /// A 16-bit greyscale PNG in the pack: the ground's heights, its first
+    /// row at the least z, its first column at the least x. Makes the ground
+    /// imported: no noise and no shapes, and each layer needs `weights`.
+    #[serde(default)]
+    pub heightmap: Option<String>,
+    /// The metres the heightmap's black and white stand for.
+    #[serde(default = "TerrainSpec::default_height_range")]
+    pub height_range: [f32; 2],
+    /// Where the ground's centre is, (x, z) in metres.
+    #[serde(default)]
+    pub centre: [f32; 2],
     /// Metres between two heights of its grid.
     #[serde(default = "TerrainSpec::default_spacing")]
     pub spacing: f32,
@@ -41,6 +55,12 @@ pub struct TerrainSpec {
     /// How far two layers blend where they meet, in their height maps.
     #[serde(default = "TerrainSpec::default_blend")]
     pub blend: f32,
+    /// How the layers' textures are laid, as a `[[material]]`'s `textured`
+    /// says. Left out, imported ground is drawn as authored (its repeat at
+    /// every distance, no cells, no wander) and ground made by the engine
+    /// keeps bevy_terrain2's laying.
+    #[serde(default)]
+    pub textured: Option<crate::Textured>,
     #[serde(default, rename = "layer")]
     pub layers: Vec<GroundLayer>,
     #[serde(default, rename = "shape")]
@@ -50,6 +70,9 @@ pub struct TerrainSpec {
 impl TerrainSpec {
     fn default_spacing() -> f32 {
         0.5
+    }
+    fn default_height_range() -> [f32; 2] {
+        [0.0, 1.0]
     }
     fn default_relief() -> f32 {
         6.0
@@ -82,9 +105,22 @@ pub struct GroundLayer {
     /// Its textures, in the pack: `<textures>_colour.jpg`, `_normal.jpg`
     /// and `_data.jpg` (red roughness, green height, blue occlusion).
     pub textures: String,
+    /// Their file kind: `jpg` or `png`.
+    #[serde(default = "GroundLayer::default_extension")]
+    pub extension: String,
+    /// On imported ground: an 8-bit greyscale image in the pack, how much of
+    /// this layer lies where, laid over the heightmap's whole area (first row
+    /// at the least z). The layers' weights are shared out to sum to one.
+    #[serde(default)]
+    pub weights: Option<String>,
     /// The metres one repeat of them covers.
     #[serde(default = "GroundLayer::default_metres")]
     pub metres: f32,
+    /// The metres one repeat of its normal and data maps covers, where it is
+    /// not `metres` (an exported landscape layer whose normals repeat finer
+    /// than its colour).
+    #[serde(default)]
+    pub normal_metres: Option<f32>,
     /// The slopes it lies on, degrees.
     #[serde(default = "GroundLayer::default_slope")]
     pub slope: [f32; 2],
@@ -109,6 +145,9 @@ pub struct GroundLayer {
 impl GroundLayer {
     fn default_metres() -> f32 {
         2.5
+    }
+    fn default_extension() -> String {
+        "jpg".into()
     }
     fn default_slope() -> [f32; 2] {
         [0.0, 90.0]
@@ -266,7 +305,7 @@ impl SpeciesSpec {
     }
 }
 
-/// Boulders, made by the engine (bevy_terrain's rocks).
+/// Boulders, made by the engine (bevy_terrain2's rocks).
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RockSpec {
@@ -382,7 +421,35 @@ pub(crate) fn check(
         {
             return Err(at("size, spacing and chunk must be above 0"));
         }
-        if (terrain.size[0].max(terrain.size[1]) / terrain.spacing) > 4096.0 {
+        if let Some(heightmap) = &terrain.heightmap {
+            // Imported ground: its grid is the image's, checked when it loads.
+            if !crate::safe_relative(heightmap) || !heightmap.to_ascii_lowercase().ends_with(".png") {
+                return Err(at("heightmap: a .png path inside the pack"));
+            }
+            if !finite(&terrain.height_range)
+                || terrain.height_range[0] >= terrain.height_range[1]
+                || !finite(&terrain.centre)
+            {
+                return Err(at("height_range: least then most, in metres"));
+            }
+            if !terrain.shapes.is_empty() {
+                return Err(at("imported ground (heightmap) takes no [[terrain.shape]]"));
+            }
+            for layer in &terrain.layers {
+                match &layer.weights {
+                    Some(weights) if crate::safe_relative(weights) => {}
+                    _ => {
+                        return Err(at(&format!(
+                            "layer `{}`: imported ground needs `weights`, an image in the pack",
+                            layer.name
+                        )));
+                    }
+                }
+                if !layer.marks.is_empty() {
+                    return Err(at(&format!("layer `{}`: imported ground has no marks", layer.name)));
+                }
+            }
+        } else if (terrain.size[0].max(terrain.size[1]) / terrain.spacing) > 4096.0 {
             return Err(at("more than 4096 heights a side: a larger spacing"));
         }
         if terrain.layers.is_empty() || terrain.layers.len() > 8 {
@@ -409,6 +476,9 @@ pub(crate) fn check(
             return Err(at("its shapes leave more than 8 marks"));
         }
         for layer in &terrain.layers {
+            if !matches!(layer.extension.as_str(), "jpg" | "png") {
+                return Err(at(&format!("layer `{}`: extension is jpg or png", layer.name)));
+            }
             if layer.metres <= 0.0
                 || !finite(&[
                     layer.metres,
@@ -418,6 +488,12 @@ pub(crate) fn check(
                 ])
             {
                 return Err(at(&format!("layer `{}`: metres above 0", layer.name)));
+            }
+            if layer
+                .normal_metres
+                .is_some_and(|metres| !(metres.is_finite() && metres > 0.0))
+            {
+                return Err(at(&format!("layer `{}`: normal_metres above 0", layer.name)));
             }
             if let Some(mark) = layer
                 .marks

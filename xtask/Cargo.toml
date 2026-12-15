@@ -2,7 +2,7 @@
 name = "xtask"
 version = "0.1.0"
 edition = "2024"
-description = "Workspace tasks: `cargo xtask dist` builds and packages the Bistro release."
+description = "Workspace tasks: `cargo xtask dist` builds and packages the demo."
 license = "MIT"
 authors = ["ZERO ONE WORKS <ops@01.ws>"]
 repository = "https://github.com/01-ws/bevy-render-targets"

@@ -617,7 +617,6 @@ const RUNTIME: Dll = Dll {
     name: DLL,
     what: WHAT,
     variable: "BEVY_RENDER_TARGETS_XESS_DLL",
-    legacy: "CORTAO_XESS_DLL",
     provisioned: &crate::runtime_pins::XESS,
 };
 

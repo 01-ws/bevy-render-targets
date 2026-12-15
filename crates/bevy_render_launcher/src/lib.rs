@@ -222,8 +222,8 @@ fn driver_version(driver: &str, driver_info: &str) -> String {
 /// `launcher.toml`, next to the launcher.
 ///
 /// ```toml
-/// title = "Bistro"
-/// game = "bistro_demo"
+/// title = "brt-demo"
+/// game = "demo"
 /// backends = ["vulkan", "dx12", "metal"]
 /// preferred_backend = "vulkan"
 ///
@@ -519,8 +519,8 @@ mod tests {
     fn config_reads_the_documented_example() {
         let config: LauncherConfig = toml::from_str(
             r#"
-            title = "Bistro"
-            game = "bistro_demo.exe"
+            title = "brt-demo"
+            game = "demo.exe"
             backends = ["vulkan", "dx12"]
             preferred_backend = "vulkan"
             [notes]
@@ -564,7 +564,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("launcher-any-{}.toml", std::process::id()));
         std::fs::write(
             &path,
-            "game = \"bistro_demo\"\nbackends = [\"vulkan\", \"dx12\", \"metal\"]\n",
+            "game = \"demo\"\nbackends = [\"vulkan\", \"dx12\", \"metal\"]\n",
         )
         .unwrap();
         let config = LauncherConfig::load(&path);
@@ -593,10 +593,10 @@ mod tests {
     #[test]
     fn config_with_a_byte_order_mark_loads() {
         let path = std::env::temp_dir().join(format!("launcher-bom-{}.toml", std::process::id()));
-        std::fs::write(&path, "\u{feff}title = \"Bistro\"\n").unwrap();
+        std::fs::write(&path, "\u{feff}title = \"brt-demo\"\n").unwrap();
         let config = LauncherConfig::load(&path);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(config.unwrap().title, "Bistro");
+        assert_eq!(config.unwrap().title, "brt-demo");
     }
 
     #[test]

@@ -20,7 +20,7 @@ that cannot run is kept as selected, the camera renders as with `None`, and
 | `Svgf`, shown as `SVGF` | the workspace's filter in WGSL (`shaders/solari_svgf.wgsl`) | every GPU and API that runs Solari: seen on AMD and NVIDIA with Vulkan and on Apple with Metal | no, the camera's upscaler or TAA follows |
 | `MetalFxDenoiser`, shown as `MetalFX Denoiser` | Apple's `MTLFXTemporalDenoisedScaler` through the MetalFX binding | Apple GPUs, Metal, macOS 26 or later, built with `metalfx` | yes, replaces the upscaler |
 
-In the demo: `BISTRO_SOLARI_DENOISER=dlss-rr`, `svgf` or `metalfx-denoiser`
+In the demo: `BRT_SOLARI_DENOISER=dlss-rr`, `svgf` or `metalfx-denoiser`
 (default `none`).
 The benchmark line reports `solari_denoiser`, `solari_denoiser_running`,
 `solari_denoiser_unavailable` and `solari_restir`.
@@ -70,7 +70,7 @@ needs no ray tracing. Left out is primary surface replacement: Solari's
 version follows a mirror's reflection and describes the reflected surface to
 the denoiser. Ours describes the mirror, and the reflection moves with the
 mirror's motion vectors. Rough and diffuse surfaces, which is nearly all of
-the Bistro, are unaffected.
+a typical scene, are unaffected.
 
 ### How it is wired
 
@@ -171,7 +171,8 @@ when there is no denoiser.
 
 ### Measurements
 
-Dev build with `--features full`, 1600x900 window, Bistro courtyard camera,
+Dev build with `--features full`, 1600x900 window, one view of a large dense
+test scene (since removed),
 standing still, Vulkan. Each run: 8 s warm-up, 2 s measured. Runs overlapped
 by another build or demo run were repeated. Frame rates in FPS.
 
@@ -211,7 +212,7 @@ rays are what this GPU is slow at.
 ### Decision
 
 `SolariDenoiser::default_restir()` holds the default per denoiser, and the
-demo now follows it unless `BISTRO_SOLARI_RESTIR` is set.
+demo now follows it unless `BRT_SOLARI_RESTIR` is set.
 
 | Denoiser | ReSTIR default | Why |
 |---|---|---|
@@ -225,7 +226,7 @@ demo now follows it unless `BISTRO_SOLARI_RESTIR` is set.
 ReSTIR's reuse helps most when the camera moves and history is thin. The
 defaults above were therefore checked on the camera tour (51 s around the square,
 through dusk into night), with pictures taken along the way
-(`BISTRO_BENCH_MOTION=tour BISTRO_TOUR_SHOTS=n`).
+(`BRT_BENCH_MOTION=tour BRT_TOUR_SHOTS=n`).
 
 | GPU | Denoiser | Upscaling | ReSTIR off | ReSTIR on |
 |---|---|---|---|---|
@@ -327,7 +328,7 @@ is kept for when the denoiser is switched off.
 - Test on the Mac: `the_denoiser_keeps_a_flat_wall_flat` (a grey wall goes
   in at 0.25 with noise-free guides and comes out between 0.2498 and 0.2510).
 
-A18 Pro, 2816x1762, MetalFX Performance (render size 1408x881), Courtyard
+A18 Pro, 2816x1762, MetalFX Performance (render size 1408x881), the same
 view, Solari, `dist` build:
 
 | Denoiser | ReSTIR | FPS | 1% low |
@@ -375,7 +376,7 @@ averages over time, and a little grain stays in foliage.
 Two changes came out of running behind upscalers and on the Mac, where the
 first version left black speckles on sunlit ground:
 
-- Without ReSTIR Solari looked at 8 lights per pixel. With the Bistro's
+- Without ReSTIR Solari looked at 8 lights per pixel. With the test scene's
   hundreds of lamps those rarely include the sun, so sunlit ground got one
   very bright sample every twenty-odd frames. `solari.rs` now asks for 32
   when ReSTIR is off (`primary_di_samples`). It costs no rays: 21.5 to 21.2
@@ -384,7 +385,8 @@ first version left black speckles on sunlit ground:
   A pixel whose samples had all been black was sure of being black. It now
   uses the variance of the 3x3 pixels around it, as the SVGF paper does.
 
-One benchmark per GPU, Solari with SVGF, ReSTIR off, the camera tour with its
+One benchmark per GPU, Solari with SVGF, ReSTIR off, the camera tour of a large
+dense test scene (since removed) with its
 day and night cycle (51 s, dev build on Windows, release build on the Mac):
 
 | GPU | API | Output | Upscaler | FPS | p95 frame | Screenshot |
@@ -452,6 +454,29 @@ the filter it has the brightness of the Ray Reconstruction picture. Against
 Ray Reconstruction it is a little softer in contact shadows and foliage keeps
 a trace of grain. Reflections in motion were not examined.
 
+## Point and area lights (2026-12-14)
+
+Solari lights with emissive meshes, directional lights, the atmosphere and
+environment maps; Bevy's point, spot and area lights light nothing under it.
+The Unreal levels are lit mostly by area lights (the Bunker by 65 of them), so
+under Solari they were black. While a camera uses Solari, every `RectLight` and
+`PointLight` now gets an emissive stand-in (`bevy_render_targets::SolariLightStandIn`):
+a panel of the light's size facing the way it shines, or a ball (5 cm unless the
+light has a radius). It is in the raytraced scene only (`RaytracingMesh3d`, no
+`Mesh3d`), so it lights and is not seen, as the light is not. Its radiance is what
+Bevy gives the light in the rasterised lighting: lumens / (pi * area) for a panel,
+lumens / (4 pi^2 r^2) for a ball; it follows the light's lumens, colour and
+visibility (a night-only lamp is dark by day). Spot lights get none.
+`NoSolariStandIn` keeps one from a light whose glow is already a mesh: the demo's
+practical lamps, whose glass is their light under Solari.
+
+The stand-ins have no range: they light as far as their light reaches, where
+the rasterised light stops at its `range` and Unreal's at its attenuation radius.
+At night that shows: the Beach House's lamps (scaled with the scene's sun to
+millions of lumens) light the palms outside through the windows, and cut-out
+leaves are not in the raytraced scene (`SolariSceneRules`), so nothing shades them;
+the palms glow as if sunlit. The rasterised night is right. Open: a stand-in that
+falls off at its light's range would need Solari's light sampling to know it.
 ## Per machine
 
 | Machine | Solari | DLSS-RR | SVGF | MetalFX Denoiser |
@@ -463,7 +488,7 @@ a trace of grain. Reflections in motion were not examined.
 | RTX 4090, Vulkan | runs (4K, 2026-12-09) | runs | runs | not Apple, reason reported |
 | BC-250 (Linux) | not tested yet | not an NVIDIA GPU | not tested | not Apple, reason reported |
 
-The Mac was built from this tree (`cargo build --release -p bistro_demo`) and
+The Mac was built from this tree (`cargo build --release -p demo`) and
 run over SSH with a watchdog; no process was left there.
 
 **Open on the Mac: only the sun lights the scene.** Lamps glow and light
@@ -473,8 +498,8 @@ first Mac pictures of 2026-12-06 already show it (`mac_svgf2_tour.png` is a
 street in the shade, nearly black); the view that was judged then was sunlit.
 Switched off in turn without effect on 2026-12-06: auto exposure,
 translucency, cloud shade, clouds, the atmosphere, glass and its
-transmission step, the street's and the room's probes, the dining room, the
-reduced scene profile, the upscaler, the metalness maps, flat materials. The
+transmission step, the scene's reflection probes, parts of the scene, the
+reduced scene profile, the upscaler and the scene's material variants. The
 sun's direct light and its shadows are right, and so are sky reflections on
 glossy surfaces, so rays and the acceleration structure work. What fails is
 what needs a hit's mesh and material data (emissive triangles as lights,
@@ -488,7 +513,7 @@ the world cache's bounce). Not looked into further.
   brightness stops rising (`cam5-long.toml`, 32768 to 131072 samples, about
   25 minutes at 4K on the RTX 4090), then score camera 5 again.
 - Settings panel: done 2026-12-06 (Denoiser and ReSTIR rows, see
-  `docs/bistro.md`, "Controls").
+  `docs/demo.md`, "Controls").
 - Locking: done 2026-12-06. `RenderTargetPolicy` locks `dlss-rr` and `svgf`
   (`RenderTarget::Denoiser`); a locked DLSS also disables Ray Reconstruction.
 - Solari on the A18 Pro lights with the sun only ("Per machine").
@@ -546,10 +571,10 @@ All small and additive.
 - `crates/bevy_upscalers/src/technique.rs`:
   `FrameGenSupport::dlss_ray_reconstruction`,
   `UpscalerStatus::dlss_ray_reconstruction`.
-- `crates/bistro_demo/src/main.rs`: `solari_denoiser: cli.solari_denoiser()`
+- `crates/demo/src/main.rs`: `solari_denoiser: cli.solari_denoiser()`
   and the ReSTIR default following the denoiser.
-- `crates/bistro_demo/src/cli.rs`: `Cli::solari_denoiser()`.
-- `crates/bistro_demo/src/bench.rs`: four fields in the result line;
+- `crates/demo/src/cli.rs`: `Cli::solari_denoiser()`.
+- `crates/demo/src/bench.rs`: four fields in the result line;
   `lighting_reasons` became a tuple parameter with the denoiser reasons,
   because the system was at Bevy's limit of 16 parameters.
 

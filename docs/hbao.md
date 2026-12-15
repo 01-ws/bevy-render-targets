@@ -10,13 +10,14 @@ separate, DX12-only target ([targets.md](targets.md)).
 extraction and preparation systems and the pass setup.
 `crates/bevy_render_targets/src/shaders/hbao.wgsl` holds the four compute
 entry points. The technique is selectable as `AoTechnique::Hbao`, as
-`BISTRO_AO=hbao` in the demo and as the lock name `hbao`. `O` in the demo
+`BRT_AO=hbao` in the demo and as the lock name `hbao`. `O` in the demo
 cycles CORTAO -> VBAO -> CACAO -> HBAO -> Off.
 
 It has run on the RX 6850M XT under Vulkan and DX12, the RTX 3050 Ti and the
 Iris Xe under Vulkan, and the A18 Pro under Metal. GPU time has been measured
-on the RX 6850M XT only: 0.46 ms at half resolution and 0.88 ms at full, in the
-Courtyard view at 1600x900 ([Cost](#cost)).
+on the RX 6850M XT only: 0.46 ms at half resolution and 0.88 ms at full, in
+one view of a large dense test scene (since removed) at 1600x900
+([Cost](#cost)).
 
 ## What it computes
 
@@ -208,7 +209,7 @@ taken as it is, and the sky is written as fully visible.
 
 At half resolution the sampling cost is roughly a quarter and the two-pass blur
 is seven texels wide, fourteen full-resolution pixels, which is the width
-`bistro.md` quotes. It is also why the occlusion here spreads further from a
+`demo.md` quotes. It is also why the occlusion here spreads further from a
 ledge or a kerb than ray-traced occlusion does. A 7-tap blur at half resolution
 is a wide kernel by the standards of the other techniques in this workspace.
 
@@ -280,7 +281,8 @@ selector does not own.
 
 ## Measured quality
 
-Against the ray-traced reference in the Courtyard view (RX 6850M XT, Vulkan,
+Against the ray-traced reference in one view of a large dense test scene that
+has since been removed from the project (RX 6850M XT, Vulkan,
 1600x900, 2026-12-06, CORTAO at slope 2, CACAO and HBAO at half resolution).
 1.000 is the reference; below it is too dark.
 
@@ -310,7 +312,7 @@ Against the ray-traced reference in the Courtyard view (RX 6850M XT, Vulkan,
 
 The demo runs it at the component defaults: radius 0.75, intensity 1.5, High
 quality, half resolution. CORTAO has the same radius there and runs at full
-resolution unless `BISTRO_CORTAO_HALF=1` is set.
+resolution unless `BRT_CORTAO_HALF=1` is set.
 
 ## Cost
 
@@ -330,8 +332,7 @@ the upsample pass that half resolution adds.
 Within the noise of a single run the frame rate against CORTAO is unchanged:
 89.1 FPS against 89.0 on the RX 6850M XT under DX12, 55.5 against 55.7 on the
 RTX 3050 Ti under Vulkan, 22.2 against 21.8 on Iris Xe under Vulkan, and 20.1
-against 19.8 on the A18 Pro in a still view
-([perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md)). The GPU times
+against 19.8 on the A18 Pro in a still view of the same scene. The GPU times
 above are the measurement; the frame rates are a whole-frame comparison and
 cannot resolve a pass under a millisecond.
 
@@ -383,7 +384,7 @@ intensity 1.5, and the 1/40 blur sharpness read as metres.
 NVIDIA holds US 8,878,849 B2, "Horizon split ambient occlusion" (filed 2007,
 granted 2014, listed as active). Whether it covers this algorithm is a legal
 question that the project has not examined; it is left as an open decision
-in [bistro.md](bistro.md) and [remaining-work.md](remaining-work.md). This
+in [demo.md](demo.md) and [remaining-work.md](remaining-work.md). This
 document records the patent's existence and nothing more.
 
 ## References
@@ -393,9 +394,8 @@ document records the patent's existence and nothing more.
   distance-attenuation terms this implementation follows.
 - `nvpro-samples/gl_ssao` (Apache-2.0), the public reference sample, for the
   defaults named above.
-- [bistro.md](bistro.md), "HBAO": the demo's panel rows and the patent note.
+- [demo.md](demo.md), "HBAO": the demo's panel rows and the patent note.
 - [cortao.md](cortao.md), "Measured against ray-traced occlusion": the other
   techniques against the same reference.
-- [support_matrix.md](support_matrix.md), [targets.md](targets.md) and
-  [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md): status, selection
-  names and benchmark rows.
+- [support_matrix.md](support_matrix.md) and [targets.md](targets.md): status,
+  selection names and benchmark rows.

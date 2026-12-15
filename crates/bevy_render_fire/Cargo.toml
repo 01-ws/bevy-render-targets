@@ -1,0 +1,15 @@
+[package]
+name = "bevy_render_fire"
+version = "0.1.0"
+edition = "2024"
+description = "Fire for Bevy: flames that lick and redden, a bed of coals, sparks carried up by the heat, smoke and a flickering light, as GPU particles (bevy_hanabi), in presets from a candle to a bonfire."
+license = "MIT"
+authors = ["ZERO ONE WORKS <ops@01.ws>"]
+repository = "https://github.com/01-ws/bevy-render-targets"
+readme = "README.md"
+keywords = ["bevy", "fire", "particles", "vfx", "rendering"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy = "0.20.1"
+bevy_hanabi = { version = "0.20.0", default-features = false, features = ["3d"] }

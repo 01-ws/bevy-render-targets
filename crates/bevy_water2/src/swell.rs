@@ -64,6 +64,12 @@ const AT_SHORE: f32 = 0.35;
 /// How high over the level a wave runs up dry ground before it is spent,
 /// in metres.
 const RUN_UP: f32 = 0.5;
+/// With [`Water::viscosity`] at 1, a wave half as long is this power of a
+/// half lower again than in water.
+const THICK_DAMPS: f32 = 2.0;
+/// With [`Water::viscosity`] at 1, the waves go at this share less than
+/// their speed in water.
+const THICK_SLOWS: f32 = 0.6;
 
 /// The share of its height a wave has left in water `depth` metres deep
 /// (under 0: over dry ground), where `reach` is the depth it first feels
@@ -132,7 +138,13 @@ impl Swell {
         let towards = water.swell_towards.try_normalize().unwrap_or(Vec2::X);
         let length = water.swell_length.max(0.1);
         let chop = water.chop.clamp(0.0, 1.0);
-        let weights = LENGTHS.map(|share| share.powf(FALL));
+        // A thick liquid damps a wave as the square of its wave number: the
+        // short waves die and the long ones carry the swell. The heights
+        // are still shared out to stand as high as asked.
+        let thick = water.viscosity.clamp(0.0, 1.0);
+        let weights = LENGTHS.map(|share| share.powf(FALL + THICK_DAMPS * thick));
+        // And it is heavy and slow to move.
+        let slow = 1.0 - THICK_SLOWS * thick;
         let carried: f32 = weights[..CARRIED].iter().sum();
         let unit = water.swell.max(0.0) * SUM / carried;
         let mut waves = [Wave::default(); WAVES];
@@ -151,7 +163,7 @@ impl Swell {
                     0.0
                 },
                 // Deep water: a long wave travels faster than a short one.
-                speed: (GRAVITY * number).sqrt(),
+                speed: (GRAVITY * number).sqrt() * slow,
                 phase: PHASES[index],
                 reach: length * LENGTHS[index] * FEELS_GROUND,
             };
@@ -300,6 +312,8 @@ pub fn surface_of(
         return None;
     }
     let level = transform.translation().y;
+    // The water's own clock, as the shader has it.
+    let time = time * water.pace;
     let swell = Swell::of(water);
     let (moved, deep) = match bed {
         Some(bed) => swell.over_bed(point.xz(), time, bed, level),
@@ -502,6 +516,51 @@ mod tests {
             "asked {}, stood {stood}",
             water.swell
         );
+    }
+
+    #[test]
+    fn a_thick_liquid_has_slower_heavier_waves() {
+        let water = sea();
+        let lava = Water {
+            viscosity: 1.0,
+            ..sea()
+        };
+        let (thin, thick) = (Swell::of(&water), Swell::of(&lava));
+        // Water is as it was without the setting.
+        assert_eq!(
+            Swell::of(&Water {
+                viscosity: 0.0,
+                ..sea()
+            }),
+            thin
+        );
+        // The short waves die, the long ones carry it; all of them slower.
+        let share = |swell: &Swell, index: usize| swell.waves[index].height / swell.waves[0].height;
+        assert!(share(&thick, 4) < share(&thin, 4) * 0.2);
+        assert!(thick.waves[0].height > thin.waves[0].height);
+        for (one, other) in thin.waves.iter().zip(&thick.waves) {
+            assert!((other.speed / one.speed - 0.4).abs() < 1e-5);
+            assert_eq!(one.number, other.number);
+        }
+        // It still stands about as high as asked, and never folds.
+        let (low, high) = samples().fold((f32::MAX, f32::MIN), |(low, high), (at, time)| {
+            let height = thick.over(at, time).by.y;
+            (low.min(height), high.max(height))
+        });
+        assert!(
+            high - low > lava.swell * 0.7 && high - low < lava.swell * 1.6,
+            "{}",
+            high - low
+        );
+        for (rest, time) in samples() {
+            assert!(thick.moved(rest, time, WAVES).squeeze < 1.0);
+        }
+        // And the game is told the surface that is drawn.
+        for (rest, time) in samples().take(50) {
+            let drawn = thick.moved(rest, time, CARRIED);
+            let over = rest + drawn.by.xz();
+            assert!((thick.over(over, time).by.y - drawn.by.y).abs() < 1e-3);
+        }
     }
 
     #[test]

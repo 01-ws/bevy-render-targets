@@ -291,7 +291,6 @@ const RUNTIME: Dll = Dll {
     name: DLL,
     what: WHAT,
     variable: "BEVY_RENDER_TARGETS_FSR4_DLL",
-    legacy: "CORTAO_FSR4_DLL",
     provisioned: &crate::runtime_pins::FSR4,
 };
 

@@ -443,6 +443,8 @@ pub fn unpack_dropped(
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == EXTENSION))
+        // A sealed pack is read where it lies, not unpacked.
+        .filter(|path| !crate::sealed::is_sealed(path))
         .collect();
     paks.sort();
     paks.into_iter()

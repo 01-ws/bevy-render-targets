@@ -41,8 +41,8 @@ commands.spawn(Scatter {
   copies on every machine. `ScatterTable::from_copies` makes the table.
 - **Parts made in code.** `ScatterParts<M>` gives each kind its levels as
   meshes and materials of any material `M`, in place of a glTF file
-  (`ScatterMaterialPlugin<M>` adds the systems for it). The Forest's plants
-  are `bevy_vegetation`'s, drawn with its swaying material
+  (`ScatterMaterialPlugin<M>` adds the systems for it). Plants from
+  `bevy_vegetation` come this way, drawn with its swaying material
   ([vegetation.md](vegetation.md)); a pack says where they grow with
   `[[growth]]` ([packs.md](packs.md)).
 
@@ -61,6 +61,27 @@ scatter is put to them:
 | `least_pixels` | Below this size nothing is drawn. |
 | `shadow_pixels` | At this size and above a copy casts shadows. |
 | `most_triangles`, `most_entities` | What all scatters may come to together. The rule alone follows the scene: where plants stand thick, or the view is a narrow one, it asks for more than a GPU has. Then it is scaled down for all of them alike, a fifth at a time, until it fits: everything is still there, coarser and thinner. |
+
+### Drawn whole within the author's distance
+
+A kind can carry the distance within which its author drew every copy
+(`Kind::whole_within`): Unreal's cull distance of a landscape grass variety
+or a foliage type, written by the Unreal pack builder (0 in Unreal, never
+culled, is infinity). Within it every copy is drawn, however small, at the
+finest of its levels its size can show (else its coarsest): the share and
+the least size do not apply (`ScatterDetail::whole`). The rule above thins
+small things by design, and the Unreal levels' grass (2 clumps a square metre), the
+pebbles of a path (8 a square metre, 758 triangles each) and a market's
+barrels came out sparse or gone at Medium where Unreal draws them all.
+Beyond the distance the rule decides as for any kind.
+
+What the kinds drawn whole come to is still held to `most_triangles` and
+`most_entities`: the budget is shared out fairly between them (a kind that
+needs less than an equal share keeps all of its distance, the rest share
+what is left), so one heavy kind without coarser levels (a converted
+level's pines, 40,000 triangles each) is drawn whole over less of its
+distance and cannot take the grass with it. Where all scatters together are
+still over, the distances shorten with the rule's scale.
 
 There are four settings of it, `ScatterDetail::LOW` to `ULTRA`
 (`DetailPreset` names them for a menu). They differ more in how many copies
@@ -107,10 +128,10 @@ A `.scatter` file, little-endian:
 
 | Bytes | What |
 | --- | --- |
-| 8 | `BRTSCAT2` |
+| 8 | `BRTSCAT3` (a `BRTSCAT2` file, which has no "whole within", is still read) |
 | 4 | the side of a cell, in metres (f32) |
 | 4 + 4 + 4 | kinds, runs, copies (u32 each) |
-| a kind | the length of its name (u16), the name (UTF-8), the radius of its bounding sphere as modelled (f32, metres), its levels (u16), and for each level, finest first: the length of its mesh's name (u16), the name, its triangles (u32) |
+| a kind | the length of its name (u16), the name (UTF-8), the radius of its bounding sphere as modelled (f32, metres), the distance it is drawn whole within (f32, metres; 0 none, infinity everywhere), its levels (u16), and for each level, finest first: the length of its mesh's name (u16), the name, its triangles (u32) |
 | 20 a run | cell x and z (i32 each), its kind, its first copy and its copies (u32 each) |
 | 32 a copy | position (f32 x 3), rotation as a quaternion x, y, z, w (f32 x 4), scale (f32) |
 
@@ -140,8 +161,8 @@ The numbers here were taken on a converted scene of 8,674,676 copies of 53
 meshes over a terrain four kilometres across: Intel's Jungle Ruins, made for
 path tracing (a tree a third of a million triangles, no levels of detail),
 with every mesh given its levels by one rule, a third of the triangles at
-each step. The scene was dropped on 13 December, when the Forest replaced
-it; what they say of the crate stands.
+each step. The scene was dropped on 13 December; what they say of the crate
+stands.
 
 On an RTX 4090 at 1600x900, offscreen, clear sky, from the scene's authored
 view (a 37 degree lens, where the rule asks for most) and from high over
@@ -179,7 +200,7 @@ What they say:
   to there is not the triangles and copies this rule decides. It was
   measured the same day: pixels. A quarter of them is worth 37% on the A18
   Pro and 38% on the Iris Xe, shadows and ambient occlusion 12 to 27% each,
-  and Sponza, which has no plants, is the slower scene on both. A small GPU
+  and a scene with no plants at all was the slower one on both. A small GPU
   wants fewer pixels before it wants fewer plants.
 - **Where to start is not a matter of whose memory the GPU uses.** The demo
   starts at Low on a GPU that shares the system's memory. The BC-250 is one

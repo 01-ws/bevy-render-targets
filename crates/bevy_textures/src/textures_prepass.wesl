@@ -19,7 +19,7 @@ import bevy_pbr::{
     prepass::io as prepass_io,
 };
 import bevy_textures::lay::{turned_tangent, distance_to};
-import bevy_textures::laying::{laid_readings, laid_count};
+import bevy_textures::laying::{laid_readings, laid_count, laid_detail};
 
 @if(PREPASS_FRAGMENT)
 @fragment
@@ -84,6 +84,8 @@ fn fragment(
 }
 }
 }
+        // The detail normal (detail.rs), as the main pass lays it.
+        normal = laid_detail(normal, in.world_position.xyz);
 
         out.normal = vec4<f32>(normal * 0.5 + vec3<f32>(0.5), 1.0);
     } else {

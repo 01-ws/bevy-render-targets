@@ -21,7 +21,7 @@ Intel; the RDNA 2 RX 6850M XT reported a 4.1.2 provider.
 | **GTAO** | three.js `GTAOShader` via `gtao-pass-wgpu` 0.1.1 (MIT) | Candidate | Raw wgpu render pass, not a Bevy plugin. Needs an adapter for Bevy's reverse-Z prepass depth and the ambient-only AO bridge. |
 | **XeGTAO** | Intel XeGTAO (MIT) | Candidate | No Bevy 0.20 crate exists; requires a WGSL/render-graph port. |
 | **CACAO** | AMD FidelityFX CACAO (MIT) | Implemented (WGSL port) | Adaptive horizon slices, depth/normal denoise, full or half resolution with joint-bilateral upsample. Selectable as `AoTechnique::Cacao`; uses the ambient bridge. Smoke-tested on AMD, Intel and NVIDIA DX12. |
-| **HBAO** | Horizon-based AO as published (Bavoil, Sainz, Dimitrov 2008); written here, with NVIDIA's `nvpro-samples/gl_ssao` (Apache-2.0) as the public reference sample | Implemented (WGSL) | Selectable as `AoTechnique::Hbao`, `BISTRO_AO=hbao`, lock name `hbao`; uses the ambient bridge. 4 to 8 screen directions of 4 or 8 steps by quality preset (8 of 4 by default), normal rebuilt from depth, depth-aware blur in two passes, full or half resolution with a depth-aware upsample. Controls: radius, intensity, quality, resolution. 0.46 ms at half resolution and 0.88 ms at full on the RX 6850M XT (Vulkan, 1600x900, Bistro Courtyard camera), where CACAO at half resolution took 0.68 ms. Also run on DX12 (RX 6850M XT), on the RTX 3050 Ti and the Iris Xe (Vulkan) and on the A18 Pro (Metal). HBAO+ is a separate, planned target (row below). A patent note is in `docs/bistro.md` ("HBAO"). |
+| **HBAO** | Horizon-based AO as published (Bavoil, Sainz, Dimitrov 2008); written here, with NVIDIA's `nvpro-samples/gl_ssao` (Apache-2.0) as the public reference sample | Implemented (WGSL) | Selectable as `AoTechnique::Hbao`, `BRT_AO=hbao`, lock name `hbao`; uses the ambient bridge. 4 to 8 screen directions of 4 or 8 steps by quality preset (8 of 4 by default), normal rebuilt from depth, depth-aware blur in two passes, full or half resolution with a depth-aware upsample. Controls: radius, intensity, quality, resolution. 0.46 ms at half resolution and 0.88 ms at full on the RX 6850M XT (Vulkan, 1600x900, one view of a large dense test scene since removed), where CACAO at half resolution took 0.68 ms. Also run on DX12 (RX 6850M XT), on the RTX 3050 Ti and the Iris Xe (Vulkan) and on the A18 Pro (Metal). HBAO+ is a separate, planned target (row below). A patent note is in `docs/demo.md` ("HBAO"). |
 | **ASSAO** | Intel ASSAO (MIT) | Candidate | Older, superseded by XeGTAO; kept as an optional comparison target. |
 | **RTAO** | Hardware ray queries / Bevy Solari | Candidate | Separate hardware-RT path, not screen-space. `bevy_solari` 0.20.1 provides ray-traced lighting/GI, not a drop-in AO component. |
 | **HBAO+** | NVIDIA GameWorks | Not built | A binary library with DX11 and DX12 entry points (no Vulkan, no Metal), planned as a DX12-only opt-in; licence and notices are cleared. Plan: `remaining-work.md`, "Platform work". |
@@ -56,7 +56,7 @@ classic AO options require ports into `bevy_render_targets`.
 | Target | Source | Status | Notes |
 | --- | --- | --- | --- |
 | **Raster** | Bevy 0.20 PBR | Implemented | The default: shadow maps, clustered point and spot lights, light probes. |
-| **Solari** | Bevy 0.20 `bevy_solari` 0.20.1 (MIT/Apache-2.0), `solari` feature of `bevy_render_targets` (in `full`) | Implemented | Raytraced direct and indirect lighting with ReSTIR. The crate switches the camera (`SolariLighting`, storage-capable main texture, no MSAA), makes opaque materials deferred only while a camera uses it, and gives every fitting mesh a `RaytracingMesh3d` after fixing its vertex layout (UVs, tangents, 32-bit indices). Runs on Vulkan (RX 6850M XT, RTX 3050 Ti) and Metal (A18 Pro); not on DX12 (wgpu has no arrays of buffers there) and not on the Iris Xe (no ray queries): `LightingReasons::solari` says why, and the camera stays rasterised. Denoisers are a selection of their own (`RenderFeatures::solari_denoiser`: SVGF, DLSS RR, MetalFX Denoiser; `solari-denoising.md`). No point or spot lights, opaque rays only; see `bistro.md`. |
+| **Solari** | Bevy 0.20 `bevy_solari` 0.20.1 (MIT/Apache-2.0), `solari` feature of `bevy_render_targets` (in `full`) | Implemented | Raytraced direct and indirect lighting with ReSTIR. The crate switches the camera (`SolariLighting`, storage-capable main texture, no MSAA), makes opaque materials deferred only while a camera uses it, and gives every fitting mesh a `RaytracingMesh3d` after fixing its vertex layout (UVs, tangents, 32-bit indices). Runs on Vulkan (RX 6850M XT, RTX 3050 Ti) and Metal (A18 Pro); not on DX12 (wgpu has no arrays of buffers there) and not on the Iris Xe (no ray queries): `LightingReasons::solari` says why, and the camera stays rasterised. Denoisers are a selection of their own (`RenderFeatures::solari_denoiser`: SVGF, DLSS RR, MetalFX Denoiser; `solari-denoising.md`). No point or spot lights, opaque rays only; see `demo.md`. |
 
 ## Sky / cloud targets
 
@@ -64,12 +64,12 @@ classic AO options require ports into `bevy_render_targets`.
 | --- | --- | --- | --- |
 | **Bevy Atmosphere** | Bevy 0.20 `Atmosphere` | Implemented | Built-in physical sky, sun disk, and atmosphere-driven IBL; no external crate. |
 | **Sun/moon cycle** | This workspace | Implemented | 240-second day; sun and moon crossfade through twilight, and the moon is always the night light opposite the sun. |
-| **Volumetric clouds** | This workspace (`crates/bistro_demo/src/clouds.rs`, `clouds.wesl`) | Implemented | A cloud layer marched in the transparent pass over Bevy's atmosphere, lit by the scene's sun and moon; see `bistro.md`. |
+| **Volumetric clouds** | This workspace (`crates/demo/src/clouds.rs`, `clouds.wesl`) | Implemented | A cloud layer marched in the transparent pass over Bevy's atmosphere, lit by the scene's sun and moon; see `demo.md`. |
 | **bevy-volumetric-clouds** | `bevy-volumetric-clouds` 0.2.0 (MIT) | Not used | Targets Bevy 0.18 only; needs a 0.20 port. Its own docs note that it does not integrate with Bevy atmosphere and only works from ground level. |
 | **bevy_elements clouds** | `bevy_elements` 0.8.1 (MIT/Apache-2.0) | Not used | Targets Bevy 0.20 and includes volumetric clouds/day-night, but is a full environment system with its own camera, exposure, terrain and weather. Needs a scoped integration test. |
 | **bevy_weather** | `bevy_weather` 0.2.0 | Blocked | Targets Bevy 0.19; not compatible with 0.20. |
 
-The Bistro demo uses Bevy's built-in atmosphere, with its own clouds on top
+The demo uses Bevy's built-in atmosphere, with its own clouds on top
 (2026-12-06). Neither cloud crate was taken: `bevy-volumetric-clouds` needs a
 render-graph port to Bevy 0.20 and replaces the sky instead of composing with
 the atmosphere, and `bevy_elements` is a whole environment system. The demo's
@@ -108,7 +108,7 @@ clouds are one material on one mesh, so they need no render-graph code.
   or refused with a reason, never switched on to fail (`GpuMemoryGate`,
   [`gpu-memory.md`](gpu-memory.md)). Solari is not offered on a discrete GPU
   with less than 5 GiB: a measured limit, not a guess from its name.
-- Validate each target on the Bistro scene at the same camera and exposure.
+- Validate each target on the same pack, camera and exposure on every machine.
 - Record the target's licence and required runtime files in
   [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) and
   [`shipping.md`](shipping.md).

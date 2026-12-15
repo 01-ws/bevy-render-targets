@@ -439,7 +439,7 @@ pub(crate) fn finish(app: &mut App) {
 ///
 /// Solari needs its working set (about 1 GB at 1920x1200, 1.8 GB at 4K), its
 /// scene's acceleration structures (a few hundred MB) and the rasterised
-/// scene beside it (the Bistro: about 2.4 GB on the RTX 3050 Ti), and the
+/// scene beside it (a large street scene: about 2.4 GB on the RTX 3050 Ti), and the
 /// driver keeps some of the memory for itself: about 4 GB at the least. A
 /// 4 GB GPU cannot hold it; a 6 GB one can, at moderate sizes. The line is
 /// between the two.

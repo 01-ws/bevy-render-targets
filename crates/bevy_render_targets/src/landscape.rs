@@ -1,6 +1,6 @@
 //! Ground the engine makes, and what grows on it, from a pack's manifest:
-//! `[terrain]` (bevy_terrain), `[[species]]` (bevy_vegetation), `[[rock]]`
-//! (bevy_terrain's boulders) and `[[growth]]` (the scatter crate's growth
+//! `[terrain]` (bevy_terrain2), `[[species]]` (bevy_vegetation), `[[rock]]`
+//! (bevy_terrain2's boulders) and `[[growth]]` (the scatter crate's growth
 //! rules). [`spawn_landscape`] puts the ground in the world with what is to
 //! grow on it as its children; once the ground's shape is worked out and
 //! every species is grown, [`plant`] places them all as one scatter, a
@@ -17,21 +17,21 @@ use bevy_render_scatter::{
     grow::{grow, Fitness, GrowthRule},
     Kind, Level, Scatter, ScatterParts, ScatterTable,
 };
-use bevy_terrain::{
+use bevy_terrain2::{
     noise::fractal, rocks, LayerRule, Shaping, Terrain, TerrainLayer, TerrainMap, TerrainShape,
 };
 use bevy_vegetation::{FoliageMaterial, Form, Grown, Shape, Species, SpeciesTextures, Sway, Tip};
 use bevy_water2::{Bed, BedGiven, Fills, Water};
 
-pub use bevy_terrain::{TerrainDetail, TerrainViewer};
+pub use bevy_terrain2::{TerrainDetail, TerrainViewer};
 pub use bevy_vegetation::Wind;
 
 pub(crate) struct LandscapePlugin;
 
 impl Plugin for LandscapePlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<bevy_terrain::TerrainPlugin>() {
-            app.add_plugins(bevy_terrain::TerrainPlugin);
+        if !app.is_plugin_added::<bevy_terrain2::TerrainPlugin>() {
+            app.add_plugins(bevy_terrain2::TerrainPlugin);
         }
         if !app.is_plugin_added::<bevy_vegetation::VegetationPlugin>() {
             app.add_plugins(bevy_vegetation::VegetationPlugin);
@@ -40,7 +40,7 @@ impl Plugin for LandscapePlugin {
             .add_systems(
                 Update,
                 (plant, lay_water)
-                    .after(bevy_terrain::TerrainSystems)
+                    .after(bevy_terrain2::TerrainSystems)
                     .after(bevy_vegetation::VegetationSystems)
                     .before(bevy_water2::WaterSystems),
             );
@@ -198,10 +198,12 @@ pub fn spawn_landscape(
         .iter()
         .map(|layer| TerrainLayer {
             tint: Color::srgb(layer.tint[0], layer.tint[1], layer.tint[2]),
-            ..TerrainLayer::load(
+            normal_metres: layer.normal_metres,
+            ..TerrainLayer::load_with(
                 assets,
                 &layer.name,
                 &pack.asset(&layer.textures),
+                &layer.extension,
                 layer.metres,
                 LayerRule {
                     slope: layer.slope,
@@ -214,6 +216,35 @@ pub fn spawn_landscape(
             )
         })
         .collect();
+    // Imported ground (an exported Unreal landscape): heights and weights from
+    // images; its grid is centred where `centre` says.
+    let imported = spec.heightmap.as_ref().map(|heightmap| {
+        let weights: Vec<String> = spec
+            .layers
+            .iter()
+            .filter_map(|layer| layer.weights.as_ref().map(|path| pack.asset(path)))
+            .collect();
+        bevy_terrain2::ImportedGround::load(
+            assets,
+            &pack.asset(heightmap),
+            spec.height_range,
+            Vec2::from(spec.size),
+            &weights,
+        )
+    });
+    // How the layers' textures are laid. Imported ground is drawn as it was
+    // authored unless the manifest says otherwise: at its own repeat at every
+    // distance, as the engine it came from draws it, with no cells or wander
+    // the author did not ask for. Ground made here keeps bevy_terrain2's.
+    let laying = match (&spec.textured, &imported) {
+        (Some(laid), _) => crate::dress::laying(laid),
+        (None, Some(_)) => bevy_textures::Textured {
+            cells: None,
+            scales: None,
+            wander: None,
+        },
+        (None, None) => Terrain::default().laying,
+    };
     let ground = commands
         .spawn((
             Terrain {
@@ -221,13 +252,15 @@ pub fn spawn_landscape(
                 layers,
                 chunk_metres: spec.chunk,
                 blend: spec.blend,
+                imported,
+                laying,
                 ..default()
             },
             Landscape {
                 growth: manifest.growth.clone(),
                 seed: spec.seed,
             },
-            Transform::default(),
+            Transform::from_xyz(spec.centre[0], 0.0, spec.centre[1]),
         ))
         .id();
     for kind in &manifest.species {
@@ -306,6 +339,7 @@ fn rock_prototypes(
                         name: format!("{}-{variant}", spec.id),
                         radius: spec.radius,
                         levels: kind_levels,
+                        whole_within: 0.0,
                     },
                     levels,
                 }
@@ -321,7 +355,7 @@ fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
 
 /// How well a growth rule's plants do at `at` on the ground of `map`.
 fn fitness_of(
-    map: &bevy_terrain::TerrainData,
+    map: &bevy_terrain2::TerrainData,
     rule: &GrowthSpec,
     seed: u32,
     at: Vec2,
@@ -409,6 +443,7 @@ pub(crate) fn plant(
                                 triangles: *triangles,
                             })
                             .collect(),
+                        whole_within: 0.0,
                     },
                     levels: variant.levels.clone(),
                 });
@@ -484,7 +519,7 @@ pub(crate) fn plant(
             .collect();
         commands
             .entity(entity)
-            .insert(bevy_terrain::TerrainShade::of_crowns(
+            .insert(bevy_terrain2::TerrainShade::of_crowns(
                 field.origin,
                 (field.size - UVec2::ONE).as_vec2() * field.spacing,
                 1.0,

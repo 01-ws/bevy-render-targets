@@ -1,18 +1,18 @@
 # Capture the visible contents of a window with PrintWindow(PW_RENDERFULLCONTENT).
 #
-# This is the validation capture path used for the Bistro scene: it reads the
+# This is the validation capture path: it reads the
 # window's swapchain content directly, so it also works on a local display and
 # does not need a desktop screenshot. Do not use this for frame-time numbers.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\capture_window.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\capture_window.ps1 -ProcessName bistro_demo -Out captures\bookshop_cacao.png
+#   powershell -ExecutionPolicy Bypass -File scripts\capture_window.ps1 -ProcessName demo -Out captures\bookshop_cacao.png
 #   powershell -ExecutionPolicy Bypass -File scripts\capture_window.ps1 -Delay 10
 #
 # The process must already be running. Output defaults to captures\<process>-<timestamp>.png.
 
 param(
-    [string]$ProcessName = "bistro_demo",
+    [string]$ProcessName = "demo",
     [string]$Out = "",
     [int]$Delay = 3
 )
@@ -24,7 +24,7 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class BistroWindowCapture
+public static class DemoWindowCapture
 {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
@@ -63,12 +63,12 @@ $handle = $process.MainWindowHandle
 
 # An occluded Vulkan swapchain may stop presenting; bring the window forward
 # before PrintWindow reads it.
-[BistroWindowCapture]::ShowWindow($handle, 9) | Out-Null
-[BistroWindowCapture]::SetForegroundWindow($handle) | Out-Null
+[DemoWindowCapture]::ShowWindow($handle, 9) | Out-Null
+[DemoWindowCapture]::SetForegroundWindow($handle) | Out-Null
 Start-Sleep -Milliseconds 750
 
-$rect = New-Object BistroWindowCapture+RECT
-if (-not [BistroWindowCapture]::GetWindowRect($handle, [ref]$rect)) {
+$rect = New-Object DemoWindowCapture+RECT
+if (-not [DemoWindowCapture]::GetWindowRect($handle, [ref]$rect)) {
     throw "GetWindowRect failed for '$ProcessName'."
 }
 
@@ -85,7 +85,7 @@ $hdc = $graphics.GetHdc()
 try {
     # PW_RENDERFULLCONTENT = 2. This asks DWM for the composed window content,
     # which is what a GPU-accelerated swapchain needs.
-    if (-not [BistroWindowCapture]::PrintWindow($handle, $hdc, 2)) {
+    if (-not [DemoWindowCapture]::PrintWindow($handle, $hdc, 2)) {
         throw "PrintWindow failed for '$ProcessName'."
     }
 } finally {

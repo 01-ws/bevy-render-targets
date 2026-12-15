@@ -1,6 +1,6 @@
 // How textures are laid over a surface (see lib.rs): the functions, for
 // any shader to use. A material of this crate uses them through its own
-// settings (laying.wesl); another material (bevy_terrain's ground, for one)
+// settings (laying.wesl); another material (bevy_terrain2's ground, for one)
 // calls them with settings of its own.
 //
 // A reading is one place to read a material's textures at, and the share it

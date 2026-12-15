@@ -11,9 +11,6 @@ file lists them, with the notice files that carry their texts.
 | Code written here (the crates, shaders, scripts, documents) | MIT | yes | compiled in |
 | `bevy_framegen` 0.1.1 (Nils van Lück), the base of `crates/bevy_upscalers` | MIT | yes, as modified source | compiled in |
 | Bevy 0.20.1, wgpu 30 and the other Rust crates | mostly MIT OR Apache-2.0; see "Rust crates" | no (cargo fetches them); four patched copies in `patches/` | compiled in |
-| The Classroom (Christophe Seux's Blender demo), the bundled scene pack | CC0 1.0 | yes, `assets/packs/classroom` | yes |
-| Five materials from ambientCG, on the surfaces of the Harbour demo | CC0 1.0 | yes, at a reduced size, in `assets/packs/harbour/harbour.glb` | yes |
-| Ten materials from ambientCG, the ground, bark, leaves, needles and grass of the Forest demo | CC0 1.0 | yes, at a reduced size, in `assets/packs/forest/textures` | yes |
 | Prefiltered environment maps (DGriffin91/bevy_bistro_scene) | Apache-2.0 | yes, `assets/environment_maps` | yes |
 | San Giuseppe Bridge HDRI (Poly Haven), prefiltered | CC0 | yes, `assets/environment_maps` | yes |
 | AMD FSR SDK 2.4 (FSR 4 runtime) | AMD's SDK licence | **no** | yes, if supplied |
@@ -165,7 +162,7 @@ source files or binaries are vendored by this repository, and NVIDIA HBAO+
 Reference sample: <https://github.com/nvpro-samples/gl_ssao>
 
 A note on a patent that may concern this technique is in
-[`docs/bistro.md`](docs/bistro.md), "HBAO".
+[`docs/demo.md`](docs/demo.md), "HBAO".
 
 ## SVGF (Solari's denoiser)
 
@@ -193,7 +190,7 @@ of Illinois/NCSA Open Source License (it is built on LLVM and Clang).
 
 ## Rust crates
 
-The executables are built from about 620 crates, fetched by cargo and named
+The executables are built from about 680 crates, fetched by cargo and named
 with their versions in `Cargo.lock`. Their licences, as the crates declare
 them:
 
@@ -202,8 +199,11 @@ them:
   their companions).
 - Zlib: `foldhash`, `slotmap`, `const_panic`, `typewit`, `zlib-rs`.
 - BSL-1.0: `clipboard-win`, `error-code`, `lhash`.
-- ISC: `libloading`.
-- BSD-3-Clause: `ogg`.
+- ISC: `libloading`, `inotify`, `inotify-sys`.
+- BSD-3-Clause: `ogg`, `tiny-skia`, `tiny-skia-path`; and the sealed packs'
+  signatures (`bevy_render_packs`, `src/sealed.rs`): `ed25519-dalek`,
+  `curve25519-dalek`, `subtle`.
+- BSD-2-Clause: `arrayref`.
 - MPL-2.0: `fsr-sdk` and `fsr-sdk-sys`, the Rust bindings to AMD's FSR SDK
   (used unmodified; their source is on crates.io).
 - `epaint_default_fonts` (the launcher's fonts, through egui): Ubuntu Light
@@ -273,36 +273,13 @@ None of the assets is covered by the repository's MIT licence.
 ## Scene packs
 
 The scenes the demo shows are packs ([`docs/packs.md`](docs/packs.md)). One is
-in this repository; every other is a repository of its own and carries its own
-licence and attribution files, which travel with it and are not repeated here
-(the Bistro's are in `bevy-brt-demo-bistro`).
-
-## The Classroom
-
-"Classroom" by Christophe Seux, a Blender demo file, **CC0 1.0**, in the glTF
-export of <https://github.com/ErfanMo77/gltf-research-scenes>, used as
-downloaded. [`assets/packs/classroom/ATTRIBUTION.md`](assets/packs/classroom/ATTRIBUTION.md)
-has the sources and the file's checksum.
-
-## ambientCG
-
-The Harbour demo's sand, stone, wood, rock and rust are materials created
-by ambientCG (<https://ambientcg.com>, Lennart Demes), **CC0 1.0**: Ground
-054, Bricks 076 C, Planks 023 A, Rock 058 and Rust 009. Their colour, normal
-and roughness maps are in `assets/packs/harbour/harbour.glb` at a reduced
-size; `scripts/harbour/make_harbour.py` takes them from ambientCG's own
-archives, each held against its size and SHA-256.
-[`assets/packs/harbour/ATTRIBUTION.md`](assets/packs/harbour/ATTRIBUTION.md)
-has the links.
-
-The Forest demo's ground, bark, leaves, needles and grass are ambientCG's
-too, **CC0 1.0**: Ground 078, Ground 037, Rock 064, Ground 076, Gravel 042,
-Bark 001, Bark 006, Leaf Set 024, Leaf Set 019 and Foliage 001. Their maps
-are in `assets/packs/forest/textures` at a reduced size;
-`scripts/forest/make_forest.py` takes them from ambientCG's own archives,
-each held against its size and SHA-256.
-[`assets/packs/forest/ATTRIBUTION.md`](assets/packs/forest/ATTRIBUTION.md)
-has the links and what each is on.
+in this repository, the Proving Ground, made by this repository's scripts
+(MIT). Every other is a repository or a download of its own and carries its
+own licence and attribution files, which travel with it and are not repeated
+here. Packs converted from
+third-party Unreal Engine content are not part of this repository: they are
+installed into the git-ignored `packs/` folder and remain under their
+publishers' licences.
 
 ## DGriffin91/bevy_bistro_scene
 
@@ -313,9 +290,6 @@ copy of the licence is in
 Files taken from it, unchanged:
 `assets/environment_maps/san_giuseppe_bridge_4k_diffuse.ktx2` and
 `san_giuseppe_bridge_4k_specular.ktx2`, the prefiltered environment maps.
-
-Also used as a reference for the upstream sun transform, the bookshop camera
-preset and the dielectric/alpha-clip handling of the Bistro's materials.
 
 ## San Giuseppe Bridge HDRI
 

@@ -1,7 +1,10 @@
-# The Proving Ground: the demo that comes with bevy-render-targets. Two yards
-# along one wall, both made by scripts, so everything in them has an answer
-# that can be written down:
+# The Proving Ground: the demo that comes with bevy-render-targets. Three yards
+# side by side, all made by scripts, so everything in them has an answer that
+# can be written down:
 #
+#   the liquids  a pool of every liquid the water crate has, each stirred by a
+#                ball (scripts/liquids/make_liquids.py, docs/liquids.md), 40 m
+#                to the left of the range;
 #   the range    things that move at known speeds (scripts/range/make_range.py,
 #                docs/range.md), about the origin;
 #   the gallery  surfaces side by side (scripts/gallery/
@@ -11,19 +14,19 @@
 format = 1
 id = "proving-ground"
 name = "Proving Ground"
-version = "1.0.1"
-summary = "Two yards along one wall, both made by script: a range of things that move at speeds one can name, and a gallery of surfaces side by side."
+version = "1.1.0"
+summary = "Three yards, all made by script: a pool of every liquid, a range of things that move at speeds one can name, and a gallery of surfaces side by side."
 card = "card.jpg"
 license = "MIT"
 
 [page]
-tagline = "A range of moving targets and a gallery of surfaces"
+tagline = "Liquids, a range of moving targets and a gallery of surfaces"
 about = """
 The demo that comes with the engine, made by its own scripts so that \
 everything in it has an answer that can be written down. On the left, \
 the range: charts on carts at fixed speeds, a fan, a flag, sparks, a \
 chain-link fence, and thin posts and wires. On the right, the gallery: benches \
-of materials under their own lamps. Fly between them, or step through \
+of materials under their own lamps. Further left, the liquids: sixteen \nshallow pools, from clear water to lava, tar, oil, mud and blood, each \nstirred by a ball on a path of its own. Fly between them, or step through \
 the cameras; each station has one."""
 demonstrates = [
     "Physically based materials in steps: roughness, metal, clear coat, brushed metal",
@@ -33,14 +36,17 @@ demonstrates = [
     "Cut-outs, tinted panes that filter what is behind them, a paper screen",
     "Animation: carts at 1, 4 and 16 m/s, a turning fan, a skinned flag, sparks",
     "Thin geometry: wires, posts and a chain-link fence",
+    "Liquids from one water shader: tinted water, swamp, poison, lava with crust and slag, tar, oil, blood, mud, acid, molten metal, mercury",
+    "Liquids answering a ball that stirs them: rings, folds that close up, a furrow in mud, lava's crust opening and healing",
 ]
 tests = [
     "Whether a mover leaves a ghost or a trail, and whether thin things survive motion",
     "Whether a surface looks the same from one GPU and graphics API to the next",
     "Depth of field, motion blur and haze, from the Graphics menu",
     "Light and shadow through thin and transparent things",
+    "Whether a liquid's glow, crust and film survive an upscaler while the surface moves",
 ]
-features = ["Physically based materials", "Area lights", "Decals", "Parallax mapping", "Refraction", "Emissive surfaces", "Alpha cut-outs", "Blended and filtered transparency", "Skeletal animation", "Keyframed animation"]
+features = ["Liquids", "Physically based materials", "Area lights", "Decals", "Parallax mapping", "Refraction", "Emissive surfaces", "Alpha cut-outs", "Blended and filtered transparency", "Skeletal animation", "Keyframed animation"]
 
 # Measured on an RTX 4090, Vulkan, 1600x900, offscreen.
 [needs]
@@ -60,6 +66,14 @@ elevation_deg = 40.0
 [[file]]
 path = "range.glb"
 animated = true
+
+# The liquids, to the left of the range: the floor, the basins, the signs and
+# the balls. The water in the basins is in the [[water]] sheets below; the
+# animation moves the balls, and the [[float]] makes them stir what they are in.
+[[file]]
+path = "liquids.glb"
+animated = true
+translation = [-40.0, 0.0, -4.0]
 
 # The gallery, to the right of the range and against the same wall. Where a
 # comment below places a part of the gallery by x or z, it is in the
@@ -357,3 +371,129 @@ look_at = [42.9, 0.9, -5.5]
 name = "Paper screen"
 position = [42.0, 1.2, -10.0]
 look_at = [42.0, 1.2, -12.62]
+
+# The liquids: a sheet in each basin, made by the engine, written out by
+# `python scripts/liquids/make_liquids.py --manifest` (docs/liquids.md). None
+# mirrors the scene: sixteen mirrors would draw it sixteen more times.
+[[water]]
+liquid = "water"
+centre = [-52.25, -0.12, -4.00]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "ocean"
+centre = [-48.75, -0.12, -4.00]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "emerald"
+centre = [-45.25, -0.12, -4.00]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "diamond"
+centre = [-41.75, -0.12, -4.00]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "swamp"
+centre = [-38.25, -0.12, -4.00]
+size = [3.0, 3.0]
+flow = [0.03, 0.0]
+reflect = false
+
+[[water]]
+liquid = "poison"
+centre = [-34.75, -0.12, -4.00]
+size = [3.0, 3.0]
+flow = [0.03, 0.0]
+reflect = false
+
+[[water]]
+liquid = "lava"
+centre = [-31.25, -0.12, -4.00]
+size = [3.0, 3.0]
+flow = [0.08, 0.03]
+reflect = false
+
+[[water]]
+liquid = "tar"
+centre = [-27.75, -0.12, -4.00]
+size = [3.0, 3.0]
+flow = [0.02, 0.01]
+reflect = false
+
+[[water]]
+liquid = "oil"
+centre = [-52.25, -0.12, -8.50]
+size = [3.0, 3.0]
+flow = [0.02, 0.01]
+reflect = false
+
+[[water]]
+liquid = "blood"
+centre = [-48.75, -0.12, -8.50]
+size = [3.0, 3.0]
+flow = [0.02, 0.01]
+reflect = false
+
+[[water]]
+liquid = "mud"
+centre = [-45.25, -0.12, -8.50]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "acid"
+centre = [-41.75, -0.12, -8.50]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "molten_metal"
+centre = [-38.25, -0.12, -8.50]
+size = [3.0, 3.0]
+flow = [0.08, 0.03]
+reflect = false
+
+[[water]]
+liquid = "glacial"
+centre = [-34.75, -0.12, -8.50]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "hot_spring"
+centre = [-31.25, -0.12, -8.50]
+size = [3.0, 3.0]
+reflect = false
+
+[[water]]
+liquid = "mercury"
+centre = [-27.75, -0.12, -8.50]
+size = [3.0, 3.0]
+reflect = false
+
+# The balls: the animation carries them round their pools; this makes them
+# stir what they are in (rings, and the trail a thick liquid holds).
+[[float]]
+node = "LiquidBall"
+size = [0.5, 0.5]
+stirs = 0.9
+
+[[camera]]
+# The two rows of pools, from in front and above.
+name = "The liquids"
+position = [-40.0, 6.5, 6.5]
+look_at = [-40.0, -0.4, -6.2]
+
+[[camera]]
+# Low over the lava (x = -31.25, z = -4), the tar beside it and the rows
+# behind: the forms and their outlines.
+name = "The liquids, low"
+position = [-32.4, 0.6, -0.9]
+look_at = [-30.0, -0.15, -5.5]

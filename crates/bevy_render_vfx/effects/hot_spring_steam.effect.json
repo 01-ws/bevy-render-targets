@@ -1,0 +1,21 @@
+{
+    "format": 1,
+    "name": "Hot spring steam",
+    "source": "written by hand for bevy_water2's hot spring (docs/water.md): place it at the middle of a 6 m pool, at its surface",
+    "emitters": [{
+        "name": "Steam",
+        "texture": null,
+        "blend": "alpha",
+        "lit": true,
+        "rate": 6,
+        "lifetime": [3.0, 6.0],
+        "shape": {"kind": "box", "min": [-2.8, 0.0, -2.8], "max": [2.8, 0.15, 2.8]},
+        "velocity": {"min": [-0.05, 0.15, -0.05], "max": [0.05, 0.35, 0.05]},
+        "acceleration": [0.06, 0.04, 0.02],
+        "size": {"min": [0.6, 0.6], "max": [1.2, 1.2]},
+        "size_over_life": [[0, 0.5, 0.5], [1, 2.5, 2.5]],
+        "color_over_life": [[0, 0.9, 0.92, 0.95], [1, 0.95, 0.96, 1.0]],
+        "alpha_over_life": [[0, 0], [0.25, 0.22], [1, 0]],
+        "rotation": "random"
+    }]
+}

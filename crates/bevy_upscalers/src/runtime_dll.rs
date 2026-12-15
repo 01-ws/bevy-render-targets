@@ -8,20 +8,12 @@
 //!    target directory the executable was built in, `vendor-runtimes/<SDK>/`,
 //!    and only when its SHA-256 is the pinned one (runtime_pins.rs).
 //!
-//! The `CORTAO_*` names the variables replace came from this workspace's first
-//! prototype, which was CORTAO (now one of its ambient-occlusion techniques).
-//! The old names still work, with a warning, so a script that sets one does
-//! not silently lose its runtime.
-//!
 //! When none is there the runtime is *missing*: not something this GPU cannot
 //! do, but a machine the runtime was not deployed on.
 //! [`FrameGenError::RuntimeMissing`] says so, and [`Unavailable`] carries it to
 //! [`UpscalerStatus`](crate::UpscalerStatus).
 
-use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 
 use crate::FrameGenError;
 use crate::runtime_pins::Runtime;
@@ -34,8 +26,6 @@ pub(crate) struct Dll {
     pub what: &'static str,
     /// The variable that names the file.
     pub variable: &'static str,
-    /// The variable's former name.
-    pub legacy: &'static str,
     /// Where `auto-install` provisions it from.
     #[cfg_attr(not(feature = "auto-install"), allow(dead_code))]
     pub provisioned: &'static Runtime,
@@ -66,7 +56,7 @@ impl From<FrameGenError> for Unavailable {
 
 /// The file to load for `dll`, in the order in the module documentation.
 pub(crate) fn find(dll: &Dll) -> Result<PathBuf, FrameGenError> {
-    if let Some(path) = override_path(dll.variable, dll.legacy) {
+    if let Some(path) = std::env::var_os(dll.variable) {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
@@ -99,42 +89,6 @@ pub(crate) fn find(dll: &Dll) -> Result<PathBuf, FrameGenError> {
         dll: dll.name,
         variable: dll.variable,
     })
-}
-
-/// -> the value of `name`, else of `legacy` (warning once that it is renamed).
-pub(crate) fn override_path(name: &str, legacy: &'static str) -> Option<OsString> {
-    pick(
-        std::env::var_os(name),
-        std::env::var_os(legacy),
-        name,
-        legacy,
-    )
-}
-
-fn pick(
-    current: Option<OsString>,
-    old: Option<OsString>,
-    name: &str,
-    legacy: &'static str,
-) -> Option<OsString> {
-    if current.is_some() {
-        return current;
-    }
-    let old = old?;
-    // The first lookup is an early capability probe, made before Bevy's log
-    // subscriber exists, so a log line alone is lost there: the notice goes
-    // to stderr once, and to the log on every lookup (a few per run).
-    static WARNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let first = WARNED
-        .get_or_init(Default::default)
-        .lock()
-        .map(|mut warned| warned.insert(legacy))
-        .unwrap_or(false);
-    if first {
-        eprintln!("warning: {legacy} is deprecated: set {name} instead");
-    }
-    bevy::log::warn!("{legacy} is deprecated: set {name} instead");
-    Some(old)
 }
 
 /// The copy `auto-install` cached in the target directory.
@@ -282,15 +236,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_new_name_wins_and_the_old_one_still_works() {
-        let new = Some(OsString::from("new.dll"));
-        let old = Some(OsString::from("old.dll"));
-        assert_eq!(pick(new.clone(), old.clone(), "NEW", "OLD_A"), new);
-        assert_eq!(pick(None, old.clone(), "NEW", "OLD_B"), old);
-        assert_eq!(pick(None, None, "NEW", "OLD_C"), None);
-    }
-
-    #[test]
     fn a_missing_runtime_is_told_apart_from_a_refusal() {
         let missing = Unavailable::from(FrameGenError::RuntimeMissing {
             what: "XeSS",
@@ -318,7 +263,6 @@ mod tests {
             name: "libxess.dll",
             what: "XeSS",
             variable: "BEVY_UPSCALERS_TEST_UNSET_XESS_DLL",
-            legacy: "BEVY_UPSCALERS_TEST_UNSET_XESS_DLL_OLD",
             provisioned: &crate::runtime_pins::XESS,
         };
         let path = find(&dll).unwrap();
@@ -334,7 +278,6 @@ mod tests {
             name: "bevy_upscalers_no_such_runtime.dll",
             what: "Nothing",
             variable: "BEVY_UPSCALERS_TEST_NO_SUCH_DLL",
-            legacy: "BEVY_UPSCALERS_TEST_NO_SUCH_DLL_OLD",
             provisioned: &crate::runtime_pins::XESS,
         };
         assert!(matches!(

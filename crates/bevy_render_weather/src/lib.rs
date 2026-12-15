@@ -580,6 +580,35 @@ fn find_shelter(
     }
 }
 
+/// The fog a [`WeatherCamera`] has when the weather is clear: the air's own haze (an
+/// application keeps it, from a level's height fog, say). In clear weather it is the camera's
+/// [`DistanceFog`]; the weather's mist and rain are laid on top of it. Exponential falloff is
+/// what is read of it (any other counts as none under the weather).
+#[derive(Component, Clone, Debug)]
+pub struct ClearFog(pub DistanceFog);
+
+/// The weather's fog laid over a clear day's: the air holds both, so their densities add, and
+/// the light is each one's by its share of the density.
+fn over_clear_fog(weather: &DistanceFog, clear: &DistanceFog) -> DistanceFog {
+    let density = |fog: &DistanceFog| match fog.falloff {
+        FogFalloff::Exponential { density } => density.max(0.0),
+        _ => 0.0,
+    };
+    let (ours, theirs) = (density(weather), density(clear));
+    let total = ours + theirs;
+    if total <= 0.0 {
+        return weather.clone();
+    }
+    let ours_color = weather.color.to_linear().to_vec3();
+    let theirs_color = clear.color.to_linear().to_vec3();
+    let color = (ours_color * ours + theirs_color * theirs) / total;
+    DistanceFog {
+        color: Color::linear_rgb(color.x, color.y, color.z),
+        falloff: FogFalloff::Exponential { density: total },
+        ..weather.clone()
+    }
+}
+
 #[allow(clippy::type_complexity)]
 fn fog(
     weather: Res<Weather>,
@@ -590,6 +619,7 @@ fn fog(
             Option<&Exposure>,
             Option<&Shelter>,
             Option<&mut DistanceFog>,
+            Option<&ClearFog>,
         ),
         With<WeatherCamera>,
     >,
@@ -598,10 +628,18 @@ fn fog(
     let visibility = weather.conditions().visibility;
     let foggy = visibility < CLEAR_AIR;
     let light = daylight_nits(&weather, &lights);
-    for (camera, exposure, shelter, fog) in &mut cameras {
+    for (camera, exposure, shelter, fog, clear) in &mut cameras {
         if !foggy {
-            if fog.is_some() {
-                commands.entity(camera).remove::<DistanceFog>();
+            // A clear day's fog is the air's own haze, where the camera has one.
+            match (clear, fog) {
+                (Some(clear), Some(mut fog)) => *fog = clear.0.clone(),
+                (Some(clear), None) => {
+                    commands.entity(camera).insert(clear.0.clone());
+                }
+                (None, Some(_)) => {
+                    commands.entity(camera).remove::<DistanceFog>();
+                }
+                (None, None) => {}
             }
             continue;
         }
@@ -609,7 +647,7 @@ fn fog(
         // by the shader, so it is exposed here.
         let exposure = exposure.copied().unwrap_or_default().exposure();
         let color = light * exposure;
-        let wanted = DistanceFog {
+        let mut wanted = DistanceFog {
             color: Color::linear_rgb(color.x, color.y, color.z),
             // No glow towards the lights: it would march every directional
             // light's shadow for every pixel, the rain cover's too.
@@ -619,6 +657,9 @@ fn fog(
                 visibility / (1.0 - (1.0 - INDOOR_MIST) * shelter.map_or(0.0, Shelter::sheltered)),
             ),
         };
+        if let Some(clear) = clear {
+            wanted = over_clear_fog(&wanted, &clear.0);
+        }
         match fog {
             Some(mut fog) => *fog = wanted,
             None => {
@@ -697,6 +738,47 @@ mod tests {
         // Half the density is twice the distance.
         assert!((half.visibility - 90.0).abs() < 0.01, "{half:?}");
         assert_eq!(clear.toward(clear, 0.5).visibility, f32::INFINITY);
+    }
+
+    #[test]
+    fn a_clear_day_s_fog_is_the_haze_and_the_weather_s_is_laid_over_it() {
+        let mut app = App::new();
+        app.init_resource::<Weather>().add_systems(Update, fog);
+        let haze = DistanceFog {
+            color: Color::linear_rgb(0.2, 0.3, 0.4),
+            directional_light_color: Color::NONE,
+            directional_light_exponent: 8.0,
+            falloff: FogFalloff::Exponential { density: 0.001 },
+        };
+        let camera = app
+            .world_mut()
+            .spawn((WeatherCamera, ClearFog(haze.clone())))
+            .id();
+        let plain = app.world_mut().spawn(WeatherCamera).id();
+        app.update();
+        let fog = app.world().get::<DistanceFog>(camera).expect("the haze");
+        assert_eq!(fog.color, haze.color);
+        assert!(app.world().get::<DistanceFog>(plain).is_none());
+
+        app.world_mut()
+            .resource_mut::<Weather>()
+            .set(WeatherKind::Fog, 0.0);
+        app.update();
+        let mist = app.world().get::<DistanceFog>(plain).unwrap().clone();
+        let both = app.world().get::<DistanceFog>(camera).unwrap();
+        let density = |fog: &DistanceFog| match fog.falloff {
+            FogFalloff::Exponential { density } => density,
+            _ => 0.0,
+        };
+        assert!((density(both) - (density(&mist) + 0.001)).abs() < 1e-6);
+
+        // Clear again: the haze, and no fog where there is none.
+        app.world_mut()
+            .resource_mut::<Weather>()
+            .set(WeatherKind::Clear, 0.0);
+        app.update();
+        assert_eq!(density(app.world().get::<DistanceFog>(camera).unwrap()), 0.001);
+        assert!(app.world().get::<DistanceFog>(plain).is_none());
     }
 
     #[test]

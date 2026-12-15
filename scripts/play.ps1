@@ -10,7 +10,7 @@
 $root = Split-Path -Parent $PSScriptRoot
 $bin = Join-Path $root 'target\debug'
 $launcher = Join-Path $bin 'launcher.exe'
-$game = Join-Path $bin 'bistro_demo.exe'
+$game = Join-Path $bin 'demo.exe'
 # Half the cores, below normal priority: the desktop stays usable while it builds.
 # Cargo and the compilers take this shell's priority; the game is started at normal.
 $jobs = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2))
@@ -19,7 +19,7 @@ $shell.PriorityClass = 'BelowNormal'
 Push-Location $root
 try {
     foreach ($build in @(
-            @('build', '-p', 'bistro_demo', '--features', 'dev-api,full', '-j', "$jobs"),
+            @('build', '-p', 'demo', '--features', 'dev-api,full', '-j', "$jobs"),
             @('build', '-p', 'bevy_render_launcher', '-j', "$jobs"))) {
         & cargo @build
         if ($LASTEXITCODE -ne 0) {
@@ -33,7 +33,7 @@ try {
 }
 Write-Host ("Development build of {0:yyyy-MM-dd HH:mm}" -f (Get-Item $game).LastWriteTime)
 # The launcher reads launcher.toml from beside itself.
-Copy-Item (Join-Path $root 'crates\bistro_demo\dist\launcher.toml') (Join-Path $bin 'launcher.toml') -Force
+Copy-Item (Join-Path $root 'crates\demo\dist\launcher.toml') (Join-Path $bin 'launcher.toml') -Force
 # The game looks for assets/ and packs/ under this folder, not beside its own executable.
 $env:BEVY_ASSET_ROOT = $root.Replace('\', '/')
 & $launcher

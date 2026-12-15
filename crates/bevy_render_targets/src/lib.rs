@@ -48,7 +48,7 @@ pub use ao::*;
 pub use bevy_upscalers;
 pub use cacao::{Cacao, CacaoQuality};
 pub use denoiser::{active_solari_denoiser, SolariDenoiser, SolariDenoiserReasons};
-pub use effects::{Air, CameraEffects, Focus, Grade, Shutter};
+pub use effects::{Air, CameraEffects, Focus, Grade, Haze, HazeElsewhere, HazeFog, HazeLight, Shutter};
 pub use gpu_memory::{
     gate::PriceRefusal, GpuLocalMemory, GpuMemoryBudget, GpuMemoryGate, GpuMemoryGateSettings,
     Refusal as GpuMemoryRefusal,
@@ -63,8 +63,9 @@ pub use readiness::{
 #[cfg(feature = "solari")]
 pub use solari::{
     make_ready as make_mesh_raytraceable, material_blocks_rays, material_emits,
-    material_joins as material_joins_raytracing, solari_wanted, NoRaytracing, SolariCamera,
-    SolariLightingOff, SolariMesh, SolariSceneProgress, SolariSceneRules,
+    material_joins as material_joins_raytracing, solari_wanted, NoRaytracing, NoSolariStandIn,
+    SolariCamera, SolariLightStandIn, SolariLightingOff, SolariMesh, SolariSceneProgress,
+    SolariSceneRules,
 };
 
 /// What lights a camera's picture.
@@ -436,7 +437,7 @@ impl RendererCompatibility {
 /// Whether the installed Intel DX12 driver is in the TDR-affected branch.
 ///
 /// `32.x` is the 2026 branch that hung (TDR) in the WGSL FSR compute path while
-/// Bistro frames took 200+ ms; `31.x` is the 2022 branch. The gate only applies
+/// heavy frames took 200+ ms; `31.x` is the 2022 branch. The gate only applies
 /// when `BEVY_RENDER_TARGETS_BLOCK_INTEL_DX12_UPSCALERS` is set (see
 /// [`RenderExtrasPlugin`]). Anything unrecognised blocks.
 #[cfg(feature = "upscaling")]

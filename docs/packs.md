@@ -15,34 +15,35 @@ executable's folder in a package):
 
 | Folder | What | Read as |
 | --- | --- | --- |
-| `assets/packs/<id>/` | Bundled: shipped with the demo. The Proving Ground whole (the Range and the Gallery, two yards of one pack); the Classroom and Sponza as manifests that say where their files are downloaded from. | `packs/<id>/<file>` |
-| `packs/<id>/` | Installed afterwards: a download, or a clone of a pack's repository. Not part of this repository. | `packs://<id>/<file>` |
+| `assets/packs/<id>/` | Bundled: shipped with the demo. The Proving Ground whole (the Range, the Gallery and the liquids, three yards of one pack), the only pack in the repository. It is a test ground: the main menu lists it only with `--debug` or `BRT_DEBUG=1`, it opens by name at any time (`--scene proving-ground`), and it is what automated runs (the dev API, a plan, a benchmark) open on. | `packs/<id>/<file>` |
+| `packs/<id>/` | Installed afterwards. The official scene packs are here: signed (sealed) packs, several converted from Unreal showcase levels. They are not in the repository, being too large, and are placed here by hand until they are hosted on a CDN. A pack with a `[[source]]` is downloaded here. | `packs://<id>/<file>` |
 
 `BRT_PACKS=<folder>` names another folder for the installed packs. A pack is
 gigabytes, and a machine has more than one build on it (a developer's tree, a
 package, the next package). With the variable they share one folder of packs,
-and what one of them downloaded the others have. Without it each build has
+and what one of them installed the others have. Without it each build has
 its own `packs` and knows nothing of another's. A package built on a machine
-whose tree has Sponza installed offers to download Sponza. It does not list a
-pack whose manifest is not bundled (the Bistro) at all. For a
-package that is tried where it was built, `cargo xtask dist --link-packs`
-links the tree's installed packs into it.
+whose tree has a downloadable pack installed offers to download it. It does
+not list a pack whose manifest is not bundled at all. For a package that is
+tried where it was built, `cargo xtask dist --link-packs` links the tree's
+installed packs into it.
 
 An installed pack replaces a bundled one of the same id. A folder whose
 manifest does not read is reported at start and left out; the demo runs with
 the rest.
 
-Every pack but the bundled one is a repository of its own, with its own
-licence and attribution files: nothing about a pack's licence is kept here.
+Every pack but the bundled one carries its own licence and attribution
+files: nothing about a pack's licence is kept here.
 
 ## Installing a pack
 
 A pack's repository is small: its manifest and its notices. The heavy files
 do not travel with it. The manifest says where each comes from, a
 `[[source]]` with a URL, a size and a SHA-256, and which files of that archive
-the pack wants. Installing downloads them from their own publisher. Sponza's
-scene comes from Intel's download, as Intel publishes it, and nothing of it
-is hosted or passed on by this project.
+the pack wants. Installing downloads them from their own publisher, as the
+publisher publishes them, and nothing of them is hosted or passed on by this
+project. (No official pack is downloadable yet: they are installed by hand,
+see "Where packs are".)
 
 A pack the demo has a manifest for but not the files of is **available**. It
 is in the main menu with its download size, and asking for it installs it:
@@ -50,7 +51,7 @@ is in the main menu with its download size, and asking for it installs it:
 | How | What happens |
 | --- | --- |
 | The main menu's **Download** button | The pack is downloaded in the background, as published. The button shows the stage and the percentage. The demo stays in the main menu, and the pack is run when the person says. |
-| `bistro.scene` in the dev API | The pack is downloaded in the background while the scene that is up stays up. The demo changes to the pack when it is in. |
+| `demo.scene` in the dev API | The pack is downloaded in the background while the scene that is up stays up. The demo changes to the pack when it is in. |
 | `--scene <id>` | The pack is downloaded before the window opens, with its progress on the console: its first run. |
 | `--install <id>` | The pack is downloaded, and the demo exits. For scripts and test machines. |
 
@@ -94,10 +95,10 @@ download's staging, a repository's own folder) is not the pack's and is left
 out.
 
 ```
-cargo run -p bevy_render_packs --bin brt-pack -- make packs/sponza sponza.pak
-brt-pack list sponza.pak              # what it says of itself
-brt-pack check sponza.pak             # read all of it, every file against its checksum
-brt-pack unpack sponza.pak <packs>    # install it: <packs>/sponza
+cargo run -p bevy_render_packs --bin brt-pack -- make packs/<id> <id>.pak
+brt-pack list <id>.pak              # what it says of itself
+brt-pack check <id>.pak             # read all of it, every file against its checksum
+brt-pack unpack <id>.pak <packs>    # install it: <packs>/<id>
 ```
 
 A pak becomes a pack in three ways: `brt-pack unpack`; the demo's
@@ -109,15 +110,60 @@ installed before is still there if anything fails. A pak with a file its
 checksums do not name is refused. A pack's folder that is a link is not
 replaced. A pack that is this very pak already is left as it is.
 
-| Pack | Files | As a folder | As a pak |
+| Pack (both since removed) | Files | As a folder | As a pak |
 | --- | --- | --- | --- |
-| Bistro 1.0.3 | 570 | 1,975 MB | 1,845 MB |
-| Sponza 0.5.0, with every layer | 177 | 4,985 MB | 4,247 MB |
+| A large dense street scene | 570 | 1,975 MB | 1,845 MB |
+| A palace atrium, with every layer | 177 | 4,985 MB | 4,247 MB |
 
 (RTX 4090 machine, one core.) What it is not yet: read in place. A pak is
 unpacked to be used, so an installed pack takes its size twice while the pak
 is kept. Mounting one as the asset source, and a compression that does
 better than deflate on scene buffers, are the next steps.
+
+## Sealed packs: official packs, protected
+
+A pak is a ZIP anyone can open, which is what a community pack wants:
+people build them, pass them on and look inside. A publisher's own packs
+(the official demos, its artists' work) are **sealed** instead
+(`bevy_render_packs::sealed`):
+
+- every file is encrypted (ChaCha20-Poly1305) under a key made for that
+  pack, and the files' names are in an encrypted index that also holds each
+  file's SHA-256, checked as the file is read;
+- the pack's key is wrapped with a **distribution key**, which the
+  publisher's builds carry: compiled in from `BRT_SEAL_KEY` when they are
+  built, never in the source. A build without it lists nothing of the pack
+  and says why ("an official pack: it opens in the publisher's build");
+- the manifest, the wrapped key and the index are **signed** (Ed25519). A
+  pack is official when its signer is one of `sealed::OFFICIAL_SIGNERS`;
+  `BRT_TRUSTED_SIGNERS` (public keys in hex, separated by commas) adds
+  signers a machine trusts. A changed byte fails the signature or the file;
+- it is **read where it lies**: a sealed `<id>.pak` in the folder of
+  installed packs is opened when the application starts and its files are
+  served to `packs://<id>/...` out of the file, decrypted in memory. It is
+  not unpacked, so it does not take its size twice. The manifest stays in
+  the clear, for the menus.
+
+```
+brt-pack keygen <folder> [<key id>]       a signing key and a distribution key (keep both out of every repository)
+brt-pack seal <pack folder> <out.pak> <signing key file> <distribution key file>
+brt-pack list <file.pak>                  what it says of itself and who signed it
+brt-pack check <file.pak>                 open it (with BRT_SEAL_KEY) and read every file
+```
+
+The public half of the publisher's signing key goes into
+`sealed::OFFICIAL_SIGNERS`; there is none yet. A working folder of the same
+id installed beside a sealed pack is the one shown.
+
+| Beach House 0.1.0 | Files | As a folder | Sealed | Sealing | Loading the scene |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4090 machine | 197 | 1,303 MB | 1,303 MB | 2.5 s | 17.9 s (13 s from the folder) |
+
+What it is not: secret from someone who takes the distribution key out of
+a build, or the pictures out of the GPU. It keeps a downloaded pack from
+being unzipped and its files reused, as a benchmark's packs are, and it
+says whose a pack is. A sealed pack cannot hold a geometry cache's
+sequence, which is streamed from disk.
 
 ## Layers
 
@@ -126,24 +172,22 @@ add-ons. A `[[layer]]` names one, and each `[[file]]` that belongs to it says
 so. Every layer is downloaded with the pack, and its files are loaded with
 the scene. So switching one is putting its entities into the world or taking
 them out, not a load. The Scene menu has a button for each layer of the
-shown scene, and `bistro.layer` does the same from the dev API. A layer that
+shown scene, and `demo.layer` does the same from the dev API. A layer that
 is off is not in the world at all. One too heavy to hold in memory unasked
 says `preload = false`, and is loaded when it is first switched on. A layer
 is off when the scene opens unless its `on` says otherwise.
 
-Sponza has five. Four are Intel's curtains, ivy, cypress and candles add-ons,
-each from its own archive (`into` keeps their files apart in the pack). The
-candles say `preload = false`: ten thousand point lights and 19.5 million
-triangles, loaded in a couple of seconds when first switched on. They are
-given a reach (`light_range`), without which they cannot be drawn at all. The
-fifth is High water, the engine's own water ([`water.md`](water.md)). The
-volumetric explosion is not in, and the animated knight was in and was
-dropped.
+A layer's files can come from an archive of their own (`into` keeps them
+apart in the pack). A layer of ten thousand candles (point lights) and 19.5
+million triangles, measured in a scene since removed, said `preload = false`
+and loaded in a couple of seconds when first switched on. Its files' lights
+were given a reach (`light_range`), without which they cannot be drawn at
+all. A layer can also be the engine's own water ([`water.md`](water.md)).
 
-A layer can be more than the GPUs of the reduced variant can draw: the
-candles are 5 fps on a 5 GB shared-memory GPU. Such a layer says
+A layer can be more than the GPUs of the reduced variant can draw: those
+candles were 5 fps on a 5 GB shared-memory GPU. Such a layer says
 `full_only = true`. Where the pack's fit is not "full" the Scene menu lists
-it as "not on this GPU" and does not switch it on, and `bistro.layer` reports
+it as "not on this GPU" and does not switch it on, and `demo.layer` reports
 `"offered": false` with the reason. The dev API switches it on all the same,
 which is how it is tested there.
 
@@ -180,14 +224,14 @@ colour; data textures (normals, roughness) as the numbers they hold. A pack
 installed as published can be reduced afterwards; to have it as published
 again, remove `packs/<id>/` and install it again.
 
-Sponza, measured on an RTX 4090 at 1600x900: 5,441 MiB of GPU memory as
-published, 1,069 MiB with its 72 textures at 1024, the pass taking 3 seconds.
+A large scene (since removed), measured on an RTX 4090 at 1600x900: 5,441 MiB
+of GPU memory as published, 1,069 MiB with its 72 textures at 1024, the pass
+taking 3 seconds.
 
 A pack whose files are prepared (converted, re-encoded) and cannot be
-downloaded in that form is a whole folder in `packs/<id>/`. The Bistro is
-one for now, and it is not hosted yet.
-[`scripts/packs/README.md`](../scripts/packs/README.md) has its small files
-and says which script makes the large ones.
+downloaded in that form is a whole folder in `packs/<id>/`, or a sealed
+`<id>.pak` there. The official packs are such packs, placed by hand until
+they are hosted on a CDN.
 
 ## The main menu
 
@@ -198,9 +242,8 @@ chosen demo's picture fills the screen.
 - **The chosen demo**, over the picture's left: its name, what it is, and
   its features as tags, all from the manifest's `[page]`. Nothing in the menu
   is written for one demo. **Run demo** runs it. **Benchmark** runs it and
-  measures it: the tour where the scene has one (the Bistro's street), and
-  otherwise twenty seconds from where the scene is looked at, the view
-  swaying. While the pack's files are not here the first button is
+  measures it: twenty seconds from where the scene is looked at, the view
+  swaying, never the camera tour. While the pack's files are not here the first button is
   **Download** with the size. It downloads them as they are published;
   nothing is reduced for the machine. A pack that uses more GPU memory than
   the GPU has says so in a notice over the buttons and can be run all the
@@ -231,7 +274,7 @@ on one.
 Running a demo closes the menu. From a demo, the Esc menu's "Main menu"
 leaves the demo and comes back here: the menu never has a scene behind it,
 and has no way back into one but to run it. It does not come up under
-`--scene`, a benchmark, a capture plan or the dev API. There `bistro.set
+`--scene`, a benchmark, a capture plan or the dev API. There `demo.set
 main_menu=on` shows it, `main_menu_demo=<id>` chooses a demo, `main_menu_view`
 puts up `demos`, `all` or `system`, and `main_menu_details` opens the panel.
 `--scene menu` starts such a run on the menu's own empty scene.
@@ -239,9 +282,9 @@ puts up `demos`, `all` or `system`, and `main_menu_details` opens the panel.
 Where its first form was seen (12 December 2026, offscreen; the layout has
 changed since, the checks behind it have not): an RTX 4090 and an RTX 3050 Ti (Vulkan), a BC-250 (RADV)
 and an A18 Pro (Metal). The GPU memory mark and notice came up where they
-should: Sponza on the 4 GB RTX 3050 Ti (3.3 GB there), on the BC-250 and on
-the A18 Pro (7.8 GB asked, 5.3 there). The
-Classroom was downloaded through its source on Windows, Linux and macOS in
+should, for a pack (since removed) on the 4 GB RTX 3050 Ti (3.3 GB there),
+on the BC-250 and on the A18 Pro (7.8 GB asked, 5.3 there). A pack (since
+removed) was downloaded through its source on Windows, Linux and macOS in
 seven to ten seconds, and its file matched the pinned SHA-256 on each.
 
 Its present form (13 December 2026) was seen offscreen on the RTX 4090
@@ -253,21 +296,23 @@ API has no pointer), and it has not been seen in a window or on the test machine
 
 ## Showing a pack
 
-- `--scene <id>` (or `BISTRO_SCENE=<id>`) opens the demo on it. Without it the
+- `--scene <id>` (or `BRT_SCENE=<id>`) opens the demo on it. Without it the
   demo opens on its main menu, with no scene. A run that is not a person's
-  (the dev API, a plan, a benchmark) opens on the Proving Ground.
+  (the dev API, a plan, a benchmark) opens on the Proving Ground. The
+  Proving Ground opens by name at any time, though the main menu lists it
+  only with `--debug` or `BRT_DEBUG=1`.
 - The main menu (from a scene, the Esc menu's "Main menu") is where a demo is
   chosen. A scene's own menus are about the scene that is shown: they list no
   other and have no way to another.
-- The dev API: `bistro.scenes` lists the packs (id, name, bundled or
-  installed, cameras), `bistro.scene` changes to one ([`dev-api.md`](dev-api.md)).
+- The dev API: `demo.scenes` lists the packs (id, name, bundled or
+  installed, cameras), `demo.scene` changes to one ([`dev-api.md`](dev-api.md)).
 
 ## The manifest
 
 ```toml
 format = 1
-id = "classroom"            # lower case letters, digits, dashes
-name = "Classroom"          # what the menus show
+id = "reading-room"         # lower case letters, digits, dashes
+name = "Reading Room"       # what the menus show
 version = "1.0.0"
 summary = "A closed room lit through one wall of windows."
 card = "card.jpg"           # the pack's title picture, in its folder
@@ -283,7 +328,7 @@ azimuth_deg = 59.05         # 0 has the sun over +Z, 90 over +X
 elevation_deg = 27.2        # above the horizon
 
 [[file]]
-path = "classroom2.glb"     # inside the pack, forward slashes
+path = "reading-room.glb"   # inside the pack, forward slashes
 lamps = true
 
 # What the scene needs as published, and the variant for a smaller GPU.
@@ -303,7 +348,7 @@ take = ["scene/main.gltf", "scene/main.bin", "scene/textures/*"]
 strip = "scene/"
 
 [[camera]]
-name = "A pupil's desk"
+name = "A desk by the window"
 position = [2.576, 1.094, 4.466]
 forward = [-0.252, 0.011, -0.968]
 ```
@@ -313,17 +358,20 @@ forward = [-0.252, 0.011, -0.968]
 | `format` | The manifest format. This build reads 1 and refuses any other. |
 | `id`, `name`, `version`, `summary`, `license` | Who the pack is. `id` is what `--scene` and the dev API take. |
 | `card` | The pack's title picture, a file in its folder (16:9, 800 pixels wide is plenty): what the main menu shows it by. |
-| `profile` | Behaviour the pack's assets need beyond the manifest, by a name the application knows. Left out, the manifest is the whole scene. A pack whose profile the build does not know is refused. |
-| `[view]` | The view the scene opens with: `fov_degrees`, `far`, `exposure_ev100`. Every scene opens in Fly from its first camera and can be walked and flown; `free_camera`, which kept the view on a pack's cameras, is still read and no longer does anything. |
-| `[sun]` | Where the sun stands when the scene opens: `azimuth_deg` (0 has the sun over +Z, 90 over +X) and `elevation_deg` (above the horizon). The clock (day and night) starts from there. `color`, the sunlight's colour as sRGB before the atmosphere reddens it (default white: a scene graded warm, as the Bistro is, says so). |
+| `profile` | Behaviour the pack's assets need beyond the manifest, by a name the application knows. Left out, the manifest is the whole scene. A pack whose profile the build does not know is refused; the demo knows none (see "Profiles"). |
+| `[view]` | The view the scene opens with: `fov_degrees`, `far`, `exposure_ev100`. Every scene opens in Fly from its first camera and can be walked and flown; `free_camera`, which kept the view on a pack's cameras, is still read and no longer does anything. `interior = true`: the scene is inside and lit by its own lamps only (a bunker, a cave; not a house with windows, which needs its sky): no atmosphere, sky light, sun, moon or clouds, no day and night (N does nothing), its lamps always on, and `exposure_ev100` held with no auto exposure. Cheaper to draw, and its dark stays dark: the outdoor sky's light would reach every corner of a room. `exposure_range = [low, high]`: how far auto exposure may move from `exposure_ev100`, in stops (below 0 brighter); `[0, 0]` holds the exposure as an Unreal level's post-process volume does. Left out, the application's wide range. `sky_light`: how strongly the sky lights the scene against the application's own (1), 0 to 20; for a level converted from Unreal, its sky light's intensity over 5 (the Beach House's 5 is the application's own). |
+| `[sun]` | Where the sun stands when the scene opens: `azimuth_deg` (0 has the sun over +Z, 90 over +X) and `elevation_deg` (above the horizon). The clock (day and night) starts from there. `color`, the sunlight's colour as sRGB before the atmosphere reddens it (default white: a scene graded warm says so). This sun is the scene's day. |
+| `[probe]` | A point the scene is captured from as it runs, whose picture then lights it: `position` (somewhere open in the middle of the space) and `strength` (0 to 4, default 1). The picture (a cubemap, its lamps lit) is the scene's surroundings: the light walls, floor and ceiling throw back and what glossy surfaces reflect, which the rasterised lighting has no other way to get. Unreal's sky light that captures the scene does the same. For a scene that is mostly one room or hall (it has no parallax: a reflection is right in direction, roughly in place). Solari traces that light itself and does not use it. |
+| `[sun.night]` | The night the day/night change (N, the Scene menu's Day/Night button) takes the sun to, and back from to the day: `azimuth_deg` and `elevation_deg` (-90 to 0; -6 is the end of dusk, -18 full night; left out, -20 on the day sun's own arc, past the horizon nearest it), `seconds` (each way, 1 to 120; default 16), `clouds_faster` (how much faster the clouds drift at the height of the change, 1 to 100; default 20) and `exposure_ev100` (the camera's exposure at night: about 6 for a street of lamps, 9 to 10 for moonlight and a fire; left out, the engine's 6). The sun swings round and sinks together; the moon is always opposite it, so the night's azimuth decides where the moonlight comes from. |
+| `[sky]` | The sky as a picture, in place of the engine's atmosphere (an Unreal level's HDRI Backdrop): `hdri` (a KTX2 cubemap in the pack, six square HDR faces; what is seen of the sky), `light` (a smaller copy of it, square and a power of two on a side, without the sun, that the scene is lit by; left out, the picture itself), `brightness` (cd/m² of the picture's 1, against the scene's lamps and sun; default 5000), `yaw_deg` (the picture turned about the vertical, the way `[sun] azimuth_deg` goes) and `clouds` (the engine's clouds over it; default off, as a picture of a sky has its own). The `[sun]` is still the sun: the picture's own sun is not a light. The sky lights the scene at the share the atmosphere's does (`[view] sky_light`), and goes down with the sun at night. Not with `interior`. |
 | `[[file]]` | A glTF file of the scene: `path`, and optionally `translation`, `rotation_deg` (about Y, X, Z), `scale`. `lamps = true` has its materials searched for lamps, which come on at night. `indoors = true` says what is in the file is under a roof: the weather does not wet it ([`weather.md`](weather.md)). `animated = true` plays the file's first animation, repeating ([`animation.md`](animation.md)). `optional = true` lets the pack be whole without the file: one that is not hosted yet and is put in by hand, whose layer says "not installed" where it is missing. `layer` is the id of the layer it belongs to. `light_range` is how far its point lights reach, in metres, where the file gives them no reach of their own. A camera or a directional light in the file is taken out: the view and the sun are the engine's. |
-| `[[water]]` | A sheet of water, which the engine makes ([`water.md`](water.md)): `centre` (x, the height of its level, z) and `size` (x, z), and optionally `flow` (x, z, metres a second), `color` (sRGB, what deep water looks like), `clarity` (metres one sees into it), `waves` (how rough with ripples, 0 to 1), and `rise_from` with `rise_seconds` (it comes up from that far under its height). `above_ground` puts its level that many metres over the pack's `[terrain]` at its centre, in place of `centre`'s height; a sheet with a shore over the terrain, or one that fills, takes its bed from the terrain's heights and does not read the scene's meshes. A swell: `swell` (metres from trough to crest; 0 is level), `swell_length` (metres, the longest wave), `swell_towards` (x, z) and `chop` (how sharp the crests, 0 to 1). `shore = true` has the ground under it read, so its waves ease in the shallows and foam washes its shore; `endless = true` draws it on to the horizon. `fills = true` makes it water that fills the ground under it from the scene's springs: `centre`'s height is then its brim, `cell` the side of a cell of it in metres, and `filled_to` the height it stands at when the scene opens (without one it starts dry). `layer` is the id of the layer it belongs to; without one it is part of the scene. |
+| `[[water]]` | A sheet of water, which the engine makes ([`water.md`](water.md)): `centre` (x, the height of its level, z) and `size` (x, z), and optionally `flow` (x, z, metres a second), `color` (sRGB, what deep water looks like), `clarity` (metres one sees into it), `waves` (how rough with ripples, 0 to 1), `wave_length` (metres, the larger ripples; 1.6), and `rise_from` with `rise_seconds` (it comes up from that far under its height). How it looks: `foam` (0 to 1; 0.5, and 0.5 and over is all the foam it makes), `reflect` (the scene mirrored in it: without the key the GPU's fit decides, on where the pack runs as published; `false` never; `true` asks for it, and a GPU that runs the pack with reduced textures still goes without), `reflection` (how much of the mirror shows, 0 to 1; 1), `edge_foam` (foam where the water meets something, 0 to 2; 0.8), `edge_foam_depth` (how far under the surface that something has to come, 0 to 2 metres; 0.1) and `shore_foam` (foam a shore's waves leave, 0 to 2; 1). `above_ground` puts its level that many metres over the pack's `[terrain]` at its centre, in place of `centre`'s height; a sheet with a shore over the terrain, or one that fills, takes its bed from the terrain's heights and does not read the scene's meshes. A swell: `swell` (metres from trough to crest; 0 is level), `swell_length` (metres, the longest wave), `swell_towards` (x, z) and `chop` (how sharp the crests, 0 to 1), `pace` (how fast the water's clock runs, 0.25 to 4; 1 as nature has it, 2 a livelier sea, much past 3 a film run fast). `shore = true` has the ground under it read, so its waves ease in the shallows and foam washes its shore; `endless = true` draws it on to the horizon. `fills = true` makes it water that fills the ground under it from the scene's springs: `centre`'s height is then its brim, `cell` the side of a cell of it in metres, and `filled_to` the height it stands at when the scene opens (without one it starts dry). `layer` is the id of the layer it belongs to; without one it is part of the scene. What it is made of: `liquid` (`water`, `ocean`, `emerald`, `diamond`, `swamp`, `poison`, `lava`, `tar`, `oil`, `blood`, `mud`, `acid`, `molten_metal`, `glacial`, `hot_spring`, `mercury`), a preset of every key of its look; any key the sheet also gives wins ([`water.md`](water.md#liquids)). Unsaid, the look keys are water's as before. A liquid's keys: `roughness` (0 to 1), `ior` (1 to 3), `viscosity` (0 to 1), `foam_color` (sRGB), `glow` (nits, 0 to 1000000), `temperature` (0, or 600 to 4000 kelvin) or `glow_color` (sRGB), `crust` (0 to 1), `crust_size` (metres) and `crust_color`, `slag` (0 to 1), `slag_size` and `slag_color`, `rim` (0 to 2 metres) and `rim_color`, `bubbles` (0 to 1) and `bubble_size` (metres, at most 5), `shimmer` (0 to 1), `shallow_color` (sRGB), `silt` (0 to 1), `sheen` (0 to 1), `metallic` (0 to 1), `form` (`ripples`, `lumps`, `swells`, `folds`, `ropes`, `still`) with `relief` (0 to 2 metres), `relief_size` (metres) and `relief_speed` (0 to 4), and `trail` (0 to 7 seconds). Colours are sRGB, each from 0 to 1. |
 | `[[float]]` | Nodes of the scene's files that ride the water: `node` (every node whose name starts with this), and optionally `draught` (metres its origin sits under the surface), `size` (its own x and z on the water, metres; the surface is read across it), `lean` (how much it leans with the surface, 0 to 1), `lag` (seconds it takes to follow: a heavy thing), `keel` (metres its lowest point is under its origin: it sits on the ground where the water is too shallow) and `stirs` (how much it stirs the water as it moves, 0 to 1 and over: rings and a wake). |
 | `[[spring]]` | Lets water into a sheet that fills, or out of it: `position` and `rate` (cubic metres a second; under 0 it drains), and optionally `radius` (metres) and a turn: `every` (seconds), with `from` and `until` within it. `layer` is the id of the layer it belongs to. |
 | `[[sequence]]` | A geometry cache, a mesh that is a different mesh every frame ([`geometry-cache.md`](geometry-cache.md)): `path` (a `.geocache` in the pack), and optionally `speed` (against the speed it was made for), `repeat` (default true) and `hold` (seconds on its last frame before it starts again). `layer` is the id of the layer it belongs to. Its file may be missing where the pack is otherwise whole: the layer is then listed as not installed. |
 | `[[scatter]]` | Many copies of a few meshes ([`scatter.md`](scatter.md)): `table` (a `.scatter` file in the pack, every copy the scene places) and `prototypes` (the glTF file whose named meshes it copies, each with its levels of detail). What is drawn of it is the engine's to decide as it runs; a pack says nothing about that. `layer` is the id of the layer it belongs to; without one it is part of the scene. |
-| `[terrain]` | Ground the engine makes ([`terrain.md`](terrain.md)): `size` (x, z, metres, about the origin), and optionally `spacing` (metres between heights, default 0.5), `seed`, `relief` (how far the noise lifts and lowers it, metres, default 6), `feature` (how wide its largest hills are, default 120 m), `roughness` and `ridges` (0 to 1), `warp` (how far hills are pushed out of round, default 20 m), `chunk` (the side of a chunk of its mesh, default 32 m) and `blend` (how far two layers blend where they meet, in their height maps, default 0.25). A pack with `[terrain]` needs no `[[file]]`. |
-| `[[terrain.layer]]` | A layer of the ground's look, up to eight; the first lies wherever no other does: `name`, `textures` (a path in the pack to `<textures>_colour.jpg`, `_normal.jpg` and `_data.jpg`: red roughness, green height, blue occlusion), `metres` (one repeat, default 2.5), and where it lies: `slope` (degrees, from and to), `height` (metres, from and to), `marks` (the shapes' marks it lies on, whatever else), `patches` (0 to 1) with `patch_metres`, `strength`; and `tint` (what its colour is multiplied by, sRGB). |
+| `[terrain]` | Ground the engine makes ([`terrain.md`](terrain.md)): `size` (x, z, metres, about the origin), and optionally `spacing` (metres between heights, default 0.5), `seed`, `relief` (how far the noise lifts and lowers it, metres, default 6), `feature` (how wide its largest hills are, default 120 m), `roughness` and `ridges` (0 to 1), `warp` (how far hills are pushed out of round, default 20 m), `chunk` (the side of a chunk of its mesh, default 32 m) and `blend` (how far two layers blend where they meet, in their height maps, default 0.25). Ground brought in whole (an exported Unreal landscape) has `heightmap` (a 16-bit greyscale PNG in the pack, first row at the least z), `height_range` (the metres its least and greatest values stand for) and `centre` (x, z, where the ground's middle is; default the origin); `size` is then the metres from its first column (row) to its last, noise and spacing are not used, there are no `[[terrain.shape]]`, and every layer has `weights`. `textured` (as a `[[material]]`'s) says how the layers' textures are laid; left out, imported ground is drawn as authored (its own repeat at every distance, no cells, no wander) and ground made by the engine keeps bevy_terrain2's laying (cells, sizes that grow past 12 m, wander). A pack with `[terrain]` needs no `[[file]]`. |
+| `[[terrain.layer]]` | A layer of the ground's look, up to eight; the first lies wherever no other does: `name`, `textures` (a path in the pack to `<textures>_colour.jpg`, `_normal.jpg` and `_data.jpg`: red roughness, green height, blue occlusion), `metres` (one repeat, default 2.5), and where it lies: `slope` (degrees, from and to), `height` (metres, from and to), `marks` (the shapes' marks it lies on, whatever else), `patches` (0 to 1) with `patch_metres`, `strength`; and `tint` (what its colour is multiplied by, sRGB). `extension` is `jpg` (the default) or `png`. On imported ground, `weights` (an image in the pack, how much of the layer lies where over the heightmap's area, first row at the least z) takes the place of the rules. `normal_metres`: the repeat of its normal and data maps where it is not `metres` (an exported landscape layer that reads its normals at another tiling than its colour). |
 | `[[terrain.shape]]` | A shape laid over the ground by hand, by `kind`. `hill`: `at` (x, z), `radius`, `height` (under 0 a hollow), `mark`. `flat`: `at`, `radius`, `height` (without one, the ground's own there), `edge` (metres it eases over), `mark`. `stream`: `course` (points, x and z, from its source down), `width`, `depth`, `banks` (metres each side), `mark` for its bed and `banks_mark`; its bed only ever falls. `path`: `course`, `width`, `mark`; level across. `rim`: `width` and `height`, higher ground along the edge to close the view. |
 | `[[species]]` | A kind of plant the engine grows ([`vegetation.md`](vegetation.md)): `id`, `form` (`conifer`, `broadleaf` or `grass`), `height` (metres), and optionally `crown` (how far it reaches out, a share of its height; for grass how far its blades spread), `crown_base` (where the crown begins, a share of its height), `card` (a leaf card's length, metres), `leafiness` (0 to 1), `bark` (`_colour.jpg` and `_normal.jpg` in the pack) with `bark_tile` (metres) and `bark_tint`, `foliage` (the leaves' atlas: `_colour.jpg`, `_normal.jpg`, `_opacity.jpg`), `tip` (`up` or `right`: which way a leaf points on the atlas), `tint`, `variants` (how many differently grown ones, default 3) and `seed`. |
 | `[[rock]]` | Boulders the engine makes: `id`, `textures` (`_colour.jpg` and `_normal.jpg`), and optionally `radius` (metres at scale 1), `variants` and `seed`. |
@@ -334,11 +382,13 @@ forward = [-0.252, 0.011, -0.968]
 | `[low_end]` | The variant for a GPU that cannot hold the scene as published: `texture_size`, the pixels on the longer side every larger texture is reduced to, and `gpu_memory_mib` for the reduced scene. Left out, the pack is installed one way. |
 | `[[source]]` | A download the pack's files are taken from: `url` (`https://`, or `file://` for a local archive), `size` in bytes and `sha256`. A zip (the default) names the files it wants in `take`, as globs over the names in the archive (`*` within a folder, `**` across folders), what to drop from the front of each in `strip`, and the folder of the pack they go in in `into`. `archive = "file"` is a single file used as it is, put at `path`. |
 | `[[camera]]` | A static camera: `name`, and `position` with `look_at` or `forward`; or `orbit = { centre, radius, period, tilt_deg }`, a camera that turns by itself on a circle, looking outwards; `inwards = true` has it look at the centre, and `swing_deg` has it go to and fro over that arc of the circle (about the side towards +Z) and not round it. `fov_degrees` where the camera's own field of view differs from the view's. The first is where the scene opens. A pack without one is looked at from standing height. |
-| `[[light]]` | A lamp the scene file does not hold: `kind` (`point`, `spot` or `area`), `position`, `lumens`; `look_at` for a spot and an area light; `size` (width and height in metres) for an area light; `color` (linear RGB), `range`, `cone_deg` (a spot's half angle), `shadows` (point and spot; Bevy's area lights cast none), `name`, `layer`. |
+| `[[light]]` | A lamp the scene file does not hold: `kind` (`point`, `spot` or `area`), `position`, `lumens`; `look_at` for a spot and an area light; `size` (width and height in metres) for an area light; `color` (linear RGB), `range`, `cone_deg` (a spot's half angle), `shadows` (point and spot; Bevy's area lights cast none), `night` (on only at night, as a lamp: off by day, coming on one by one as the sun goes down), `name`, `layer`. |
 | `[[decal]]` | An image laid on whatever surface is there: `image` (a file in the pack, with transparency), `position` (a point on the surface), `normal` (the way the surface faces), `size` in metres, `turn_deg` about the normal, `name`, `layer`. The image's top is up a wall and away from the view on a floor. |
 | `[[fog]]` | Fog with depth in a box: `centre`, `size`, `density` (the share of light it sends another way in each metre: 0.02 a haze, 0.1 a mist), `color`, `name`, `layer`. The sun's shafts show in it. |
-| `[[material]]` | What a material has that a scene file cannot say, by the material's `name` in the file: `depth_map` (a height map in the pack, white is high) with `parallax_depth` for parallax mapping; `diffuse_transmission` (0 to 1) for paper, leaves and cloth, through which shadows then show; `blend` (`multiply` for a filter such as tinted glass, which is then unlit: its colour is what it lets through; `add` for light), where a scene file can only say "blended"; `textured` for how its textures are laid ([`bevy_textures`](../crates/bevy_textures/README.md)): `textured = {}` lays the surface in hexagonal cells that each shift and turn their own copy of the material's textures, so it does not repeat; draws the texture larger past a distance, so the surface has shapes from afar; and lets its brightness wander over metres. Each part has its numbers and is left out by a 0: `cells` (to one repeat; 0 is what bricks and planks want), `turn_deg`, `contrast`; `scales_from` (metres up to which the texture is its own size), `scales_step`, `relief`; `wander` and `wander_metres`. |
-| `[effects]` | What the scene's cameras do to the picture: `[effects.focus]` (`distance`, `f_stops`, `bokeh`), `[effects.shutter]` (`angle`, `samples`), `[effects.air]` (`density`, `color`, `reach`, `shafts`: fog round the view), `vignette`, `chromatic_aberration`, `[effects.grade]` (`temperature` and `tint`, where 0.02 is plain to see; `saturation`). What is left out is not done. |
+| `[[material]]` | What a material has that a scene file cannot say, by the material's `name` in the file: `depth_map` (a height map in the pack, white is high) with `parallax_depth` for parallax mapping; `diffuse_transmission` (0 to 1) for paper, leaves and cloth, through which shadows then show; `blend` (`multiply` for a filter such as tinted glass, which is then unlit: its colour is what it lets through; `add` for light), where a scene file can only say "blended"; `textured` for how its textures are laid ([`bevy_textures`](../crates/bevy_textures/README.md)): `textured = {}` lays the surface in hexagonal cells that each shift and turn their own copy of the material's textures, so it does not repeat; draws the texture larger past a distance, so the surface has shapes from afar; and lets its brightness wander over metres. Each part has its numbers and is left out by a 0: `cells` (to one repeat; 0 is what bricks and planks want), `turn_deg`, `contrast`; `scales_from` (metres up to which the texture is its own size), `scales_step`, `relief`; `wander` and `wander_metres`. `detail_normal` (a normal map in the pack) with `detail_metres` (one repeat in the world, default 1), `detail_strength` (default 1) and `detail_green_down` (its green points down, as Unreal's and DirectX's normal maps do): a second normal map laid over the surface from the world, on three planes, as engines give large rocks and buildings their fine relief (bevy_textures' `DetailNormal`). |
+| `[[fire]]` | A fire the engine makes ([`fire.md`](fire.md)): `kind` (`candle`, `torch`, `brazier`, `campfire`, `bonfire`), `position` (its base), and optionally `name`, `scale` (0.05 to 20), `brightness` (0 to 100), `light` and `smoke` (default on), `fuel` (logs, coals and stones; default off, as a scene brings its own), `wind` (metres a second), `night` (lit only at night: out by day) and `layer`. The flames are a fire simulated as the application starts, played on cards; the sparks and smoke are particles. |
+| `[[effect]]` | An effect as its author made it ([`vfx.md`](vfx.md)): `file` (an `*.effect.json` in the pack, converted from Unreal's particle systems; its textures lie beside it), `position`, and optionally `name`, `brightness` (0 to 100), `night` (only at night: by day it makes no new particles, so a fire dies down, and it starts again at dusk) and `layer`. |
+| `[effects]` | What the scene's cameras do to the picture: `[effects.focus]` (`distance`, `f_stops`, `bokeh`), `[effects.shutter]` (`angle`, `samples`), `[effects.air]` (`density`, `color`, `reach`, `shafts`: fog round the view), `[effects.haze]` (haze over distance, thinner higher up, as an Unreal level's exponential height fog: `density`, how much of the light it takes in each metre at `height` (y, metres), `falloff` per metre, so that at height y it takes `density * e^(-falloff * (y - height))`, and what is d metres off keeps e^(-that * d); `color` (linear) and `brightness` (cd/m² of `color` 1; default 5000), and a `second = { density, height, falloff }` layer on top. Drawn as Bevy's distance fog at the thickness it has at the camera's height; the sky is not hazed), `vignette`, `chromatic_aberration`, `[effects.grade]` (`temperature` and `tint`, where 0.02 is plain to see; `saturation`). What is left out is not done. |
 
 A field the format does not have is an error, not ignored: a manifest that
 reads is a manifest the build understands whole.
@@ -352,21 +402,17 @@ shown; coming and going with the layer is not built.
 
 ## Profiles
 
-A profile is engine-side behaviour that is not data yet. There is one.
-
-`profile = "bistro"`: the Bistro's two scene files are fitted to one scale,
-the dining room's copy of the building taken out, the materials repaired
-(normal maps, finishes, glass, drinks), the street and the dining room given
-their light probes, and the cameras are the seven the tour and the benchmark
-are measured on. These are to move out of the engine: the repairs into the
-pack's prepared assets, the cameras and the tour into its manifest.
+A profile is engine-side behaviour that is not data: a name the application
+knows, which a pack asks for with `profile`. The key remains in the format,
+but the demo knows no profile now. Everything a scene needs is in its
+manifest and its prepared files, and a pack that asks for a profile is
+refused.
 
 ## What is still to come
 
 - **More preparing.** Textures to GPU block formats with mip chains, and a
-  scene file's repairs, as further fixed steps: what lets the Bistro be
-  downloaded from its source.
+  scene file's repairs, as further fixed steps of the install: what lets a
+  scene that needs them be downloaded from its source.
+- **Hosting.** The official packs on a CDN, in place of installing them by
+  hand.
 - **Weather and tours** as manifest entries.
-- **The Bistro's tools.** `scripts/fetch_bistro.ps1`, `scripts/prepare_bistro.js`
-  and `crates/bistro_texprep` prepare the Bistro's assets and still live here;
-  they belong with the pack.

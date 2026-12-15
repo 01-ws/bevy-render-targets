@@ -1413,11 +1413,23 @@ pub fn queue_prepass_material_meshes(
                 continue;
             };
 
-            let deferred = match material.properties.render_method {
+            let material_deferred = match material.properties.render_method {
                 OpaqueRendererMethod::Forward => false,
                 OpaqueRendererMethod::Deferred => true,
                 OpaqueRendererMethod::Auto => unreachable!(),
             };
+            // Deferred only when this view draws a deferred prepass, as
+            // `specialize_prepass_material_meshes` decides (`DeferredPrepass` on the
+            // view and the material not forward). A deferred material seen by a view
+            // with only a depth or normal prepass (Solari makes every material
+            // deferred; a second camera can have a plain prepass) goes into that
+            // view's forward prepass phase instead of unwrapping a phase it lacks.
+            let deferred = material_deferred
+                && match material.properties.render_phase_type {
+                    RenderPhaseType::Opaque => opaque_deferred_phase.is_some(),
+                    RenderPhaseType::AlphaMask => alpha_mask_deferred_phase.is_some(),
+                    _ => false,
+                };
 
             match material.properties.render_phase_type {
                 RenderPhaseType::Opaque => {

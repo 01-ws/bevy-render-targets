@@ -9,7 +9,7 @@
 //! [`with_mips`] adds the levels to an image of four 8-bit channels; ask
 //! for it as images load with [`WantMips`]. [`stacked`] makes several
 //! images of one size into one texture array, with its levels, for a
-//! material that picks among them (bevy_terrain's ground does).
+//! material that picks among them (bevy_terrain2's ground does).
 //!
 //! A colour texture (an sRGB format) is averaged in linear light; any
 //! other is averaged as the numbers it holds. A normal map's averaged
@@ -32,6 +32,11 @@ impl WantMips {
     /// `image` is given its levels when it has loaded.
     pub fn add(&mut self, image: &Handle<Image>) {
         self.0.insert(image.id());
+    }
+
+    /// The image with this id is given its levels when it has loaded.
+    pub fn add_id(&mut self, image: AssetId<Image>) {
+        self.0.insert(image);
     }
 }
 

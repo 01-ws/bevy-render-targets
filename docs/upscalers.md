@@ -20,8 +20,9 @@ keeps its selection, renders at native resolution and reports the reason.
 | Off | every backend | none | Native resolution |
 
 The platform and validation cells for each are in
-[support_matrix.md](support_matrix.md); measurements are in
-[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md).
+[support_matrix.md](support_matrix.md). Measurements are in each upscaler's own
+document: [fsr1.md](fsr1.md), [fsr31.md](fsr31.md), [fsr4.md](fsr4.md),
+[xess.md](xess.md), [dlss.md](dlss.md) and [metalfx.md](metalfx.md).
 
 ## Requirements
 

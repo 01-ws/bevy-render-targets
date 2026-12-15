@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Drive a running Bistro demo through its dev API (docs/dev-api.md).
+"""Drive a running demo through its dev API (docs/dev-api.md).
 
 Start the demo once with the API switched on:
 
-    BISTRO_DEV_API=1 cargo run -p bistro_demo --release --features dev-api
+    BRT_DEV_API=1 cargo run -p demo --release --features dev-api
 
 then, from another shell (Python 3 standard library only):
 
@@ -17,6 +17,9 @@ then, from another shell (Python 3 standard library only):
     python3 scripts/dev-api.py camera Carts
     python3 scripts/dev-api.py camera --position 10,2,5 --look-at 0,1,0 --fov 50
     python3 scripts/dev-api.py sun 30 45
+    python3 scripts/dev-api.py sun --time 17.8 --orbit 90
+    python3 scripts/dev-api.py water '{"foam": 0.25, "reflection": 0.6}'
+    python3 scripts/dev-api.py water '{"liquid": "lava", "temperature": 1500}'
     python3 scripts/dev-api.py shot out/carts.png --camera Carts --clean
     python3 scripts/dev-api.py sweep --upscalers off,fsr31 --ao cortao,hbao --cameras 0,2 --out runs/a
     python3 scripts/dev-api.py quit
@@ -52,8 +55,8 @@ class Unreachable(Exception):
 
 
 def default_port():
-    """The port BISTRO_DEV_API names, as the demo reads it."""
-    value = os.environ.get("BISTRO_DEV_API", "").strip().lower()
+    """The port BRT_DEV_API names, as the demo reads it."""
+    value = os.environ.get("BRT_DEV_API", "").strip().lower()
     if value.isdigit() and int(value) >= 1024:
         return int(value)
     return DEFAULT_PORT
@@ -153,7 +156,7 @@ def sweep(client, args):
     if str(fixed.get("lighting", "")).lower() == "solari":
         raise SystemExit("error: sweep does not run Solari; it is manual only")
     # No menu bar or overlay in the screenshots, as a plan does.
-    client.call("bistro.set", {"menu_bar": "off", "performance_overlay": "off", **fixed})
+    client.call("demo.set", {"menu_bar": "off", "performance_overlay": "off", **fixed})
     varying = [len(values) > 1 for _, values, _ in axes]
     settle = pairs(args.settle or [])
     started = time.time()
@@ -170,18 +173,18 @@ def sweep(client, args):
             print(f"[{index}/{len(combinations)}] {name}", file=sys.stderr)
             line = {"step": name, "capture_index": index, "requested": {**fixed, **wanted}}
             try:
-                applied = client.call("bistro.set", wanted)
+                applied = client.call("demo.set", wanted)
                 line["unavailable"] = applied.get("unavailable", [])
                 if not applied.get("applied"):
                     line["refused"] = applied.get("refused")
                     lines.write(json.dumps(line) + "\n")
                     lines.flush()
                     continue
-                settled = client.call("bistro.settle", settle or None)
+                settled = client.call("demo.settle", settle or None)
                 shot = client.call(
-                    "bistro.screenshot", {"path": os.path.join(out, f"{name}.png")}
+                    "demo.screenshot", {"path": os.path.join(out, f"{name}.png")}
                 )
-                measured = client.call("bistro.measure", {"frames": args.frames})
+                measured = client.call("demo.measure", {"frames": args.frames})
             except ApiError as error:
                 line["error"] = error.message
                 lines.write(json.dumps(line) + "\n")
@@ -234,7 +237,7 @@ def vec3(text, name):
 
 
 def pose(args):
-    """`bistro.camera`'s params from the command line; None reads the pose."""
+    """`demo.camera`'s params from the command line; None reads the pose."""
     params = {}
     if args.preset is not None:
         params["camera"] = int(args.preset) if args.preset.isdigit() else args.preset
@@ -255,22 +258,22 @@ def shot(client, args):
     """Scene, view, settle, screenshot: what looking at a place takes."""
     answer = {}
     if args.scene:
-        answer["scene"] = client.call("bistro.scene", {"scene": args.scene})
+        answer["scene"] = client.call("demo.scene", {"scene": args.scene})
     where = pose(args)
     if where:
-        answer["camera"] = client.call("bistro.camera", where)
+        answer["camera"] = client.call("demo.camera", where)
     before = None
     if args.clean:
-        before = client.call("bistro.state")["settings"]
-        client.call("bistro.set", {"menu_bar": "off", "performance_overlay": "off"})
+        before = client.call("demo.state")["settings"]
+        client.call("demo.set", {"menu_bar": "off", "performance_overlay": "off"})
     try:
-        settled = client.call("bistro.settle")
+        settled = client.call("demo.settle")
         answer["converged"] = settled.get("converged")
-        answer["screenshot"] = client.call("bistro.screenshot", {"path": os.path.abspath(args.path)})
+        answer["screenshot"] = client.call("demo.screenshot", {"path": os.path.abspath(args.path)})
     finally:
         if before is not None:
             client.call(
-                "bistro.set",
+                "demo.set",
                 {key: before[key] for key in ("menu_bar", "performance_overlay") if key in before},
             )
     show(answer)
@@ -278,9 +281,9 @@ def shot(client, args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Drive a running Bistro demo through its dev API (docs/dev-api.md)."
+        description="Drive a running demo through its dev API (docs/dev-api.md)."
     )
-    parser.add_argument("--port", type=int, default=default_port(), help="default: BISTRO_DEV_API's port, else 15702")
+    parser.add_argument("--port", type=int, default=default_port(), help="default: BRT_DEV_API's port, else 15702")
     parser.add_argument("--timeout", type=float, default=900, help="seconds to wait for an answer (default 900)")
     parser.add_argument("--connect-wait", type=float, default=60, help="seconds to wait for the demo to start listening (default 60)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -299,7 +302,7 @@ def main():
     command.add_argument("--step-ms", type=float, help="with --clip: how long each of those frames is (default 16.667)")
     command = commands.add_parser("measure", help="measure frames")
     command.add_argument("frames", type=int, nargs="?", default=240)
-    command = commands.add_parser("scene", help="switch scene (bistro, classroom, forest, harbour, proving-ground, sponza) and wait until it is ready")
+    command = commands.add_parser("scene", help="switch scene (a pack id: proving-ground, or any pack installed into packs/; see `scenes`) and wait until it is ready")
     command.add_argument("name")
     command.add_argument("--no-wait", action="store_true", help="answer once the change is made, not when it is ready")
     commands.add_parser("scenes", help="the scenes and their static cameras")
@@ -311,9 +314,18 @@ def main():
     command = commands.add_parser("camera", help="the view's pose; or put it on a static camera (index or name) or at a position")
     command.add_argument("preset", nargs="?", help="a static camera of the shown scene: its index or its name")
     add_pose(command)
-    command = commands.add_parser("sun", help="where the sun is; or place it: azimuth and elevation in degrees")
+    command = commands.add_parser("sun", help="where the sun is; or place it: azimuth and elevation in degrees; "
+                                  "or move it along the scene's arc: --time, --orbit, --noon")
     command.add_argument("azimuth", type=float, nargs="?")
     command.add_argument("elevation", type=float, nargs="?")
+    command.add_argument("--time", type=float, metavar="HOURS", help="hold the clock at this hour on the scene's arc (0 to 24)")
+    command.add_argument("--orbit", type=float, metavar="DEGREES", help="swing the sun round the scene at its hour (0 is the scene's own sun)")
+    command.add_argument("--noon", type=float, metavar="DEGREES", help="the sun's height at noon on the arc (1 to 90)")
+    command.add_argument("--swap", action="store_true", help="day to the scene's night or back, as N does ([sun.night])")
+    command = commands.add_parser("fire", help="the shown scene's fires; or light one: JSON in the words of a manifest's [[fire]], or {\"clear\": true}")
+    command.add_argument("json", nargs="?", help='e.g. {"kind": "campfire", "position": [21, 3.4, 24]}')
+    command = commands.add_parser("water", help="the shown scene's water; or change it: JSON in the words of a manifest's [[water]] (a \"liquid\" is poured first: water, ocean, emerald, diamond, swamp, poison, lava, tar, oil, blood, mud, acid, molten_metal, glacial, hot_spring, mercury)")
+    command.add_argument("json", nargs="?", help="e.g. {\"foam\": 0.25, \"reflection\": 0.6} or {\"liquid\": \"tar\", \"bubbles\": 0.5}")
     command = commands.add_parser("shot", help="place the view, settle and save a PNG, in one go")
     command.add_argument("path")
     command.add_argument("--scene", help="switch to this scene first")
@@ -335,11 +347,11 @@ def main():
     client = Client(args.port, args.timeout, args.connect_wait)
     try:
         if args.command == "set":
-            show(client.call("bistro.set", pairs(args.pairs)))
+            show(client.call("demo.set", pairs(args.pairs)))
         elif args.command == "state":
-            show(client.call("bistro.state", {"frames": args.frames} if args.frames else None))
+            show(client.call("demo.state", {"frames": args.frames} if args.frames else None))
         elif args.command == "settle":
-            show(client.call("bistro.settle", pairs(args.pairs) or None))
+            show(client.call("demo.settle", pairs(args.pairs) or None))
         elif args.command == "screenshot":
             params = {"path": os.path.abspath(args.path)}
             if args.clip is not None:
@@ -348,40 +360,53 @@ def main():
                 params["frames"] = args.frames
             if args.step_ms is not None:
                 params["step_ms"] = args.step_ms
-            show(client.call("bistro.screenshot", params))
+            show(client.call("demo.screenshot", params))
         elif args.command == "measure":
-            show(client.call("bistro.measure", {"frames": args.frames}))
+            show(client.call("demo.measure", {"frames": args.frames}))
         elif args.command == "scene":
-            show(client.call("bistro.scene", {"scene": args.name, "wait": not args.no_wait}))
+            show(client.call("demo.scene", {"scene": args.name, "wait": not args.no_wait}))
         elif args.command == "scenes":
-            show(client.call("bistro.scenes"))
+            show(client.call("demo.scenes"))
         elif args.command == "layer":
             if (args.id is None) != (args.state is None):
                 parser.error("layer: an id and on|off, or neither to list them")
             params = None if args.id is None else {"layer": args.id, "on": args.state == "on"}
-            show(client.call("bistro.layer", params))
+            show(client.call("demo.layer", params))
         elif args.command == "effects":
-            show(client.call("bistro.effects", None if args.json is None else json.loads(args.json)))
+            show(client.call("demo.effects", None if args.json is None else json.loads(args.json)))
         elif args.command == "camera":
-            show(client.call("bistro.camera", pose(args)))
+            show(client.call("demo.camera", pose(args)))
         elif args.command == "sun":
             if (args.azimuth is None) != (args.elevation is None):
                 parser.error("sun: both the azimuth and the elevation, or neither")
-            params = None
+            arc = {
+                key: value
+                for key, value in (("time_hours", args.time), ("orbit_deg", args.orbit), ("noon_elevation_deg", args.noon))
+                if value is not None
+            }
+            if arc and args.azimuth is not None:
+                parser.error("sun: an azimuth and an elevation, or --time/--orbit/--noon, not both")
+            if args.swap and (arc or args.azimuth is not None):
+                parser.error("sun: --swap alone")
+            params = {"swap": True} if args.swap else (arc or None)
             if args.azimuth is not None:
                 params = {"azimuth_deg": args.azimuth, "elevation_deg": args.elevation}
-            show(client.call("bistro.sun", params))
+            show(client.call("demo.sun", params))
+        elif args.command == "fire":
+            show(client.call("demo.fire", None if args.json is None else json.loads(args.json)))
+        elif args.command == "water":
+            show(client.call("demo.water", None if args.json is None else json.loads(args.json)))
         elif args.command == "shot":
             shot(client, args)
         elif args.command == "quit":
-            show(client.call("bistro.quit"))
+            show(client.call("demo.quit"))
         elif args.command == "sweep":
             sweep(client, args)
     except ApiError as error:
         print(f"error: {error.message}", file=sys.stderr)
         return 1
     except Unreachable as error:
-        print(f"error: the demo does not answer at {error} (started with BISTRO_DEV_API and --features dev-api?)", file=sys.stderr)
+        print(f"error: the demo does not answer at {error} (started with BRT_DEV_API and --features dev-api?)", file=sys.stderr)
         return 2
     return 0
 

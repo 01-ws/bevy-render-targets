@@ -6,7 +6,7 @@ on real hardware and that it can select: ambient occlusion, upscaling and
 frame generation, ray-traced lighting and presentation. It also carries the
 benchmark and visual-fidelity suite that shows they work. The suite is part
 of this workspace today. Planned: the suite as the core of a separate
-benchmarking project with more scenes than Bistro.
+benchmarking project with scenes of its own.
 
 This document covers three things: the structure needed to get there, the
 contract a game relies on, and how the suite measures. The principles are in
@@ -35,7 +35,7 @@ one.
 
 | Layer | Crates (today -> intended) | Rule |
 | --- | --- | --- |
-| 5. Benchmark and fidelity | `bistro_demo`, `xtask` -> `bevy_render_bench` (scene-agnostic harness: capture plans, determinism, metrics, result schema) plus scene packages (`bench_scene_bistro`, more later) | Can depend on everything. Nothing depends on it. It can move to its own repository and use the layers below as published crates. |
+| 5. Benchmark and fidelity | `demo`, `xtask` -> `bevy_render_bench` (scene-agnostic harness: capture plans, determinism, metrics, result schema) plus the scenes as packs ([packs.md](packs.md)) | Can depend on everything. Nothing depends on it. It can move to its own repository and use the layers below as published crates. |
 | 4. Shipping | `bevy_render_launcher`, `xtask dist` | Used by a game's release, not by its renderer. |
 | 3. Integration facade | `bevy_render_targets` | **The crate a game adds.** One plugin, one settings model (`RenderFeatures`), `RenderTargetPolicy`, and the capability and reason resources. Features select techniques. |
 | 2. Vendor SDK and runtime | inside `bevy_upscalers` today: DLSS (NGX), FSR 4, XeSS, MetalFX bindings, plus runtime provisioning | Each vendor sits behind its own feature, isolated so that a game that turns it off compiles none of its code and fetches none of its files. |
@@ -70,11 +70,11 @@ player, [animation.md](animation.md), and has no crate here).
    FSR 1 and FSR 3.1 (portable WGSL) next to vendor FFI. Vendor bindings in
    crates of their own (in the style of `-sys` crates) keep their unsafe
    code, licences and runtime provisioning away from code that needs none.
-4. **Extract the benchmark harness** from `bistro_demo` into
+4. **Extract the benchmark harness** from `demo` into
    `bevy_render_bench`. It holds the capture plan, determinism mode, frame
    statistics, screenshots, the result schema and the fidelity metrics now in
-   `xtask`. `bistro_demo` becomes "Bistro scene + harness", and a new scene
-   is a small crate.
+   `xtask`. `demo` then shows packs through the harness, and a new scene
+   is a pack, not code.
 5. **Version policy.** Move to each Bevy minor release in one step, all crates
    together. The local patches (CHALLENGES section 1) are a cost on every
    upgrade, so upstreaming them is part of the roadmap, not a side task.
@@ -151,7 +151,7 @@ What adopting the crate means, and what it promises:
   - a perceptual metric (NVIDIA FLIP), SSIM, PSNR, and mean and max colour
     difference (delta E), each against a reference;
   - for raster: the same GPU at native resolution with no upscaler;
-  - for AO: the ray-traced AO reference (`BISTRO_AO_REFERENCE`);
+  - for AO: the ray-traced AO reference (`BRT_AO_REFERENCE`);
   - for ray-traced lighting: a converged, high-sample render.
 - **Expected deviation, the pass/fail bounds:**
   - the same GPU on another graphics API should be essentially identical;
@@ -169,7 +169,7 @@ Ray-traced lighting is classified per GPU from measurements:
 - **tech demo:** under 15 FPS;
 - **unsupported.**
 
-Measured 2026-12-09, Bistro, Solari:
+Measured 2026-12-09 on a large dense test scene (since removed), Solari:
 
 | GPU and API | Result | Class |
 | --- | --- | --- |
@@ -195,22 +195,22 @@ Measured 2026-12-09, Bistro, Solari:
 
 ### Scenes
 
-Bistro is the first scene, not the only one. Each new scene should cover
-what Bistro does not:
+Every scene is a pack ([packs.md](packs.md)). The Proving Ground ships in
+the repository; the official scene packs are installed beside it. Each new
+scene should cover what the others do not:
 
-- a simple scene that loads fast, for quick checks: the Classroom and
-  Sponza (in, with six layers), both downloaded from their publishers;
-- dense foliage, alpha, weather and effects: the Forest, grown by the
-  engine as it runs (in; [forest.md](forest.md));
+- a simple scene that loads fast, for quick checks: the Proving Ground;
+- large, dense scenes with foliage, alpha and effects: the official packs,
+  several of them converted from Unreal showcase levels;
 - a synthetic AO and edge test scene with known answers (not built);
-- an interior that is heavy on indirect light, for ray tracing (the
-  Classroom is the interior there is; it has not been set up for this).
+- an interior that is heavy on indirect light, for ray tracing (not set
+  up).
 
-Those scenes stand still. What the upscalers and
+Most scenes stand still. What the upscalers and
 frame generation are judged on is motion, and that has a scene of its own
 since 12 December: the Range ([range.md](range.md)), which a script makes.
-It is one of the two yards of the Proving Ground, the demo that comes with
-the engine. A picture of it can be taken at a known
+It is one of the yards of the Proving Ground, the one pack that ships in
+the repository. A picture of it can be taken at a known
 moment, so two upscalers are compared on the same one.
 
 ## 4. Recommendations
@@ -254,4 +254,4 @@ moment, so two upscalers are compared on the same one.
 | An unavailable Solari denoiser still changes the ReSTIR default | `crates/bevy_render_targets/src/denoiser.rs` (`default_restir`) | open |
 | 1% low under motion is about 45% of the mean on the BC-250 | investigation | open |
 | Solari on Apple at about 1 FPS fullscreen; 19-20 FPS at low resolution | section 1 | offered again as a tech demo |
-| The project was branded CORTAO (window, variables, folders, root crate) | | fixed |
+| The AO technique's name, CORTAO, was used as the project's name (window, variables, folders, root crate) | | fixed |

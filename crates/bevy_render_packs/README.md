@@ -8,5 +8,5 @@ The manifest, `pack.toml`, is data only: the glTF files that make the scene,
 its static cameras, where its sun stands, the view's field of view, far plane
 and exposure. [`docs/packs.md`](../../docs/packs.md) has every field.
 
-`bistro_demo` in this workspace is built on this crate and nothing more
+`demo` in this workspace is built on this crate and nothing more
 private than it: what the demo does with a pack, a game can do.

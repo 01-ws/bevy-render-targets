@@ -1,6 +1,6 @@
-# Runs the Bistro upscaler matrix one process at a time.
+# Runs the upscaler matrix one process at a time.
 #
-# Every cell starts a fresh bistro_demo, so the adapter, backend, upscaler and
+# Every cell starts a fresh demo, so the adapter, backend, upscaler and
 # history state cannot leak between cells. AO is off for the control matrix;
 # the scene is allowed to finish loading before the capture (-Seconds).
 #
@@ -31,7 +31,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$validate = Join-Path $PSScriptRoot "validate_bistro.ps1"
+$validate = Join-Path $PSScriptRoot "validate.ps1"
 
 function Cell([string]$Adapter, [string]$Backend, [string]$Upscaler, [string]$Name, [string]$Quality = "quality") {
     [pscustomobject]@{

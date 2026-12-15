@@ -1,8 +1,9 @@
 # Support matrix and feature options
 
 Status: **December 2026**, Bevy 0.20.1 / wgpu 30. Rows marked *unvalidated*
-are implemented or planned but have not been run on that platform. Measurements
-are in [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md).
+are implemented or planned but have not been run on that platform. Unless a
+row says otherwise, measurements were taken on a large dense test scene that
+has since been removed.
 
 ## Validation hardware
 
@@ -22,7 +23,7 @@ are in [perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md).
 | **Bevy VBAO** | Bevy `ScreenSpaceAmbientOcclusion` | Implemented, validated Vulkan + DX12 | Smoother without temporal filtering; no WebGPU support in Bevy |
 | **Off** | n/a | Implemented | A/B reference |
 | **CACAO** | AMD FidelityFX CACAO (WGSL port) | Implemented; D3D12 smoke-tested on AMD, Intel, NVIDIA | MIT; adaptive horizon slices, depth/normal denoise, full/half resolution with joint-bilateral upsample; ambient-only bridge |
-| **HBAO** | Horizon-based AO as published in 2008 (WGSL, written here) | Implemented; run on the RX 6850M XT (Vulkan, DX12), the RTX 3050 Ti and the Iris Xe (Vulkan) and the A18 Pro (Metal) | 8 directions of 4 steps by default, normal rebuilt from depth, depth-aware blur, full/half resolution with depth-aware upsample; ambient-only bridge; patent note in `docs/bistro.md` |
+| **HBAO** | Horizon-based AO as published in 2008 (WGSL, written here) | Implemented; run on the RX 6850M XT (Vulkan, DX12), the RTX 3050 Ti and the Iris Xe (Vulkan) and the A18 Pro (Metal) | 8 directions of 4 steps by default, normal rebuilt from depth, depth-aware blur, full/half resolution with depth-aware upsample; ambient-only bridge; patent note in `docs/demo.md` |
 | **RTAO** | Hardware ray queries / Solari | Research only | Needs a different renderer path; not screen-space AO |
 | **HBAO+** | NVIDIA GameWorks (binary library) | Not built | DX12 only; tracked under Platform work in [remaining-work.md](remaining-work.md) |
 | **ASSAO / XeGTAO** | Obsolete samples | Skip | Bevy VBAO already covers this ground |
@@ -63,11 +64,10 @@ ambient-only bridge; Bevy VBAO uses its own PBR path; Off removes the AO compone
 
 `†` Validated 2026-12-05 on an Apple A18 Pro (MacBook Neo, macOS 27.0.1):
 the workspace tests pass (including the 14 GPU tests in `bevy_upscalers`
-`tests/app.rs`), and the Bistro bench renders every AO technique and FSR 3.1
-correctly. FSR 3.1 Quality costs more than it saves on that 5-core GPU (13.5
+`tests/app.rs`), and the benchmark of a large test scene (since removed)
+rendered every AO technique and FSR 3.1 correctly. FSR 3.1 Quality costs more than it saves on that 5-core GPU (13.5
 against 21.2 FPS native); FSR 1 Quality is faster than native (21.1 against
-19.9 in a later run) and its unit tests pass on Metal; numbers in
-[`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md).
+19.9 in a later run) and its unit tests pass on Metal.
 
 `*` DLSS requires the NVIDIA runtime DLLs and a stable project UUID; on DX12 it
 also requires `RenderPlugin::render_creation` to be set before device creation.
@@ -76,8 +76,8 @@ DXC. FSR itself (the AMD SDK) supports DX12; the earlier "DX12 unsupported"
 result was the FXC-only `bevy_upscalers` build, not an FSR limitation.
 
 On 2026-12-04, Intel driver `32.0.101.7095` hung the GPU (`igfxn`, event
-4101) about 11 s into CACAO + WGSL FSR 3.1 on DX12, while Bistro frames there
-took 200+ ms (no texture mips, DX12 bindless off). `bevy_render_targets`
+4101) about 11 s into CACAO + WGSL FSR 3.1 on DX12, while frames of that test
+scene took 200+ ms there (no texture mips, DX12 bindless off). `bevy_render_targets`
 blocked FSR and DLSS on Intel DX12 with 32.x after that. On 2026-12-05, after
 the mip and bindless fixes, the same driver ran FSR 3.1 alone, CACAO alone,
 and CACAO + FSR 3.1 (30 s, then 60 s each at native and ultra-performance
@@ -94,7 +94,7 @@ rule in the renderer. For a shipping profile, use these recommendations:
 | --- | --- | --- | --- |
 | NVIDIA RTX, Windows | CORTAO (or VBAO on very large scenes) | DLSS Quality + optional FG | Best quality; CORTAO noise is temporally resolved by DLSS |
 | AMD RDNA 2/3/4, Windows DX12 | CORTAO (VBAO if you need a clean, cheap baseline) | FSR 4 Quality (FSR 3.1 on Vulkan) | FSR 4 through AMD's signed DLL; validated on RX 6850M XT |
-| Intel Arc / iGPU, Windows | CORTAO (VBAO on low-end) | XeSS Quality on Vulkan (driver >= 32.x) | XeSS XMX on Arc, DP4a on Xe; on the Iris Xe 27.4 FPS against 23.1 native; see [`perf-baseline-2026-12-05.md`](perf-baseline-2026-12-05.md) |
+| Intel Arc / iGPU, Windows | CORTAO (VBAO on low-end) | XeSS Quality on Vulkan (driver >= 32.x) | XeSS XMX on Arc, DP4a on Xe; on the Iris Xe 27.4 FPS against 23.1 native |
 | Apple Silicon | CORTAO (at half resolution it costs the A18 Pro 1% in the benchmark; it was 38% at full resolution) | MetalFX Performance (FSR 1 Quality for the most FPS) | On the A18 Pro MetalFX Performance gives 23.5 FPS against 21.1 native and rebuilds thin detail better than native; Quality breaks even (20.6). FSR 1 is a little faster but spatial; FSR 3.1 is slower than native |
 | No upscaler | CORTAO | TAA | TAA is the denoiser; VBAO is the cheap, clean option |
 | Debug / A-B | VBAO or Off | Off | Clean reference for comparison |
@@ -131,5 +131,4 @@ overlay at the top left shows FPS and frame time with a graph.
 | MetalFX | The system's MetalFX framework, through `objc2-metal-fx` 0.3 | Part of macOS; nothing to ship |
 | FSR 3.1 | 3.1.4 via `bevy_upscalers`/`sp-fidelity` | MIT; no AMD DLL |
 | DLSS | SDK 310.9.16 | Proprietary; ship runtime DLLs per NVIDIA license |
-| Bistro | qian-o glTF/KTX2 conversion | CC BY 4.0 |
 | San Giuseppe Bridge HDRI | Poly Haven | CC0 |

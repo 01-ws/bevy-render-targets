@@ -1,15 +1,17 @@
 # The Range
 
-The scenes this workspace is shown on stand still: a classroom, a bistro, a
-court, a forest. An upscaler is judged on what moves, and frame generation
-on nothing else. The Range is made for that: things that move at
+Most scenes a renderer is shown on stand still. An upscaler is judged on
+what moves, and frame generation on nothing else. The Range is made for
+that: things that move at
 speeds one can name, in front of things that show what the movement did to
 them.
 
-It is not a demo of its own. It ships with the demo as one of the two yards
+It is not a demo of its own. It ships with the demo as one of the three yards
 of the Proving Ground (`assets/packs/proving-ground`,
-`--scene proving-ground`; the other is the Gallery,
-[gallery.md](gallery.md), 36 m to its right). It
+`--scene proving-ground`; the others are the Gallery,
+[gallery.md](gallery.md), 36 m to its right, and the liquids,
+[liquids.md](liquids.md), 40 m to its left; the main menu lists the Proving
+Ground only with `--debug`, and it opens by name at any time). It
 is made by one script, `scripts/range/make_range.py`: every mesh, the five
 textures and the one animation. Nothing in it is modelled by hand or comes
 from anywhere else, and the script writes the same file every time. In the
@@ -41,7 +43,8 @@ every ten centimetres.
 
 Its cameras, by the names the demo knows them by (a name it does not know
 leaves the view where it was). They are the first nine of the Proving
-Ground's twenty, numbers 0 to 8; the Gallery's eleven follow:
+Ground's twenty-two, numbers 0 to 8; the Gallery's eleven follow, then the
+liquids' two:
 
 | Camera | What it sees |
 | --- | --- |
@@ -58,7 +61,7 @@ Ground's twenty, numbers 0 to 8; the Gallery's eleven follow:
 ## A picture of a known moment
 
 Two pictures of a moving scene show two moments unless something sees to
-it. `bistro.screenshot` takes `clip_seconds` ([dev-api.md](dev-api.md)).
+it. `demo.screenshot` takes `clip_seconds` ([dev-api.md](dev-api.md)).
 The scene's animation is put there, a number of frames go by that are each
 a sixtieth of a second long whatever the machine took over them, and then
 the picture is taken. What moved in those frames moved the same way in
@@ -138,9 +141,10 @@ frame generation, so what a cart's turn does to it is not known yet.
 - **The sparks are not a particle system.** Bevy has none. They are
   blended shapes on baked paths, which is what a particle is to an
   upscaler, but they are not spawned, do not collide and are few.
-- **No character.** The flag is the only skinned thing, and no scene has a
-  figure: Sponza's knight was dropped.
-- **No tour.** The benchmark's camera tour is the Bistro's.
+- **No character.** The flag is the only skinned thing, and the Proving
+  Ground has no figure.
+- **No tour of its own.** `BRT_BENCH_MOTION=tour` goes through the pack's
+  manifest cameras; the Range has no camera path made for it.
 - **Nothing here is lit by the lights in the box**: an emissive surface
   lights nothing without ray-traced lighting.
 - **The clip cannot be stopped or slowed from the menus.** A replayed

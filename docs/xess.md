@@ -16,7 +16,7 @@ stops.
 | --- | --- |
 | Runtime | `libxess.dll` from the XeSS 3.0.2 SDK: provisioned by the build on Windows x64 (`auto-install`), shipped by the developer next to the game |
 | APIs | DirectX 12, and Vulkan on Windows (added 2026-12-05) |
-| Feature | `xess`, off by default; `full` and `bistro_demo` turn it on |
+| Feature | `xess`, off by default; `full` and `demo` turn it on |
 | Paths | XMX on Intel Arc, DP4a on anything else with Shader Model 6.4 |
 | Frame generation | none: XeSS-FG and XeLL are in the SDK and not wired |
 | Quality modes | Ultra Performance, Performance, Balanced, Quality, Native AA |
@@ -47,7 +47,7 @@ of `xess`.
 `find_dll` (`crates/bevy_upscalers/src/runtime_dll.rs`) looks in this order,
 and takes the first that exists:
 
-1. `BEVY_RENDER_TARGETS_XESS_DLL`, if it names a file. The older name `CORTAO_XESS_DLL` still works, with a deprecation warning.
+1. `BEVY_RENDER_TARGETS_XESS_DLL`, if it names a file.
 2. `libxess.dll` next to the executable.
 3. `libxess.dll` in the working directory.
 4. `$CARGO_MANIFEST_DIR/target/runtime/libxess.dll`, for `cargo run`.
@@ -59,7 +59,7 @@ and takes the first that exists:
 
 ### Provisioned at build time
 
-The `xess` feature of `bevy_render_targets` (and so of `bistro_demo`, where it
+The `xess` feature of `bevy_render_targets` (and so of `demo`, where it
 is on by default) turns on `bevy_upscalers/auto-install`. On Windows x64 the
 build script of `bevy_upscalers` then downloads Intel's XeSS SDK 3.0.2
 archive (77 MB, from Intel's GitHub release) and checks its SHA-256. It takes
@@ -354,10 +354,10 @@ blurs and doubles edges. The jitter sequence repeats after
 XeSS is given scene colour from before tonemapping. Bevy's auto exposure
 runs after the upscale, so that colour is as many stops from the picture
 that is shown as auto exposure adds. Measured in the demo, that is 1.2 stops
-too bright on the Range's carts, 0.6 in the Classroom, half a stop too dark in
-Sponza, and 3.5 stops too dark in the Range's dark box. Intel's developer
-guide ("Visual Quality"): "Correct exposure is essential to minimize
-ghosting of moving objects".
+too bright on the Range's carts, 0.6 stops too bright and half a stop too dark
+in two scenes since removed, and 3.5 stops too dark in the Range's dark box.
+Intel's developer guide ("Visual Quality"): "Correct exposure is essential to
+minimize ghosting of moving objects".
 
 Until 12 December XeSS was given no exposure at all: no flag, no texture,
 `exposure_scale` 1.0. Every other upscaler here was set to find it (FSR 3.1
@@ -478,7 +478,7 @@ GPU's hardware id) with `XESS_RESULT_ERROR_UNSUPPORTED_DRIVER`, and Windows
 Update reinstalls it over Intel's. A driver from the 32.x branch
 (`32.0.101.7095` here) is accepted. `scripts/use_latest_intel_driver.ps1
 -RemoveOlder` binds Intel's and deletes the outranking OEM package. The full
-account is in [`bistro.md`](bistro.md), "Known issues / current limits".
+account is in [`demo.md`](demo.md), "Known issues / current limits".
 
 `XESS_RESULT_WARNING_OLD_DRIVER` from `xessIsOptimalDriver` is only a warning:
 the context exists and runs.

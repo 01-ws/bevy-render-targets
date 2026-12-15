@@ -18,8 +18,8 @@ The implementation is `crates/bevy_upscalers/src/fsr1.rs` (pipelines, history,
 recording) and `fsr1.wgsl` (the three passes), wired into the shared upscaler in
 `crates/bevy_upscalers/src/upscaling.rs` as `Upscaler::Fsr1`. A camera selects it
 with `Upscaling` and `Technique::Fsr1`. Availability and validation cells are in
-[support_matrix.md](support_matrix.md). The numbers below come from
-[perf-baseline-2026-12-05.md](perf-baseline-2026-12-05.md). The rest of the
+[support_matrix.md](support_matrix.md). The numbers below were measured on a
+large dense test scene that has since been removed from the project. The rest of the
 upscaler set is in [upscalers.md](upscalers.md).
 
 ## Quick start
@@ -70,7 +70,7 @@ care).
   `frame_generation` returns `None`, so the frame-generation row is hidden when
   it is selected.
 * The demo lists it in the anti-aliasing row directly after TAA, and
-  cycles to it with `U`. See [bistro.md](bistro.md).
+  cycles to it with `U`. See [demo.md](demo.md).
 * Like every upscaler here it is an anti-aliasing replacement: a camera should
   not also run Bevy's `TemporalAntiAliasing`. FSR 1's own TAA pass is the
   anti-aliasing, and the demo removes Bevy's TAA while an upscaler runs.
@@ -330,7 +330,8 @@ fast exposure change or a teleport resolves over tens of frames instead of one.
 
 ## Performance
 
-Bistro, AO off, static camera 1, one process per cell, 10 s warm-up and 15 s
+A large dense test scene (since removed), AO off, one static camera, one
+process per cell, 10 s warm-up and 15 s
 measured, `2026-12-05`. Vulkan and DX12 at 1600x900, FPS:
 
 | Backend | GPU | Native | FSR 1 Quality | FSR 1 Performance |
@@ -390,7 +391,8 @@ information.
 
 * Spatial: no frame generation, no motion-vector-driven accumulation beyond the
   eight-phase TAA, and no depth history for disocclusion.
-* Still and at 4K (Archway, AO off, RTX 4090, 2026-12-07), FSR 1 at Quality
+* Still and at 4K (a street view of a large dense test scene since removed,
+  AO off, RTX 4090, 2026-12-07), FSR 1 at Quality
   flickers about 3.5 times as much as native TAA. The mean temporal deviation
   is 0.87 against 0.24 on 0-255 luminance; it was 1.18 before the jitter was
   taken out. It sees 44% of the pixels, and RCAS sharpens what flicker is left.

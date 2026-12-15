@@ -39,6 +39,7 @@ pub mod optimize;
 
 pub use landscape::{GroundLayer, GroundShape, GrowthSpec, RockSpec, SpeciesSpec, TerrainSpec};
 pub mod pak;
+pub mod sealed;
 
 use std::path::{Path, PathBuf};
 
@@ -57,7 +58,15 @@ impl Plugin for PacksPlugin {
             || SOURCE.to_string(),
             |folder| folder.to_string_lossy().into_owned(),
         );
-        app.register_asset_source(SOURCE, AssetSourceBuilder::platform_default(&folder, None));
+        // Read through [`sealed::PacksReader`]: a sealed pack's files out of
+        // the pack, everything else from the folder.
+        let reader_folder = folder.clone();
+        app.register_asset_source(
+            SOURCE,
+            AssetSourceBuilder::platform_default(&folder, None).with_reader(move || {
+                Box::new(sealed::PacksReader::new(&reader_folder))
+            }),
+        );
     }
 }
 
@@ -118,6 +127,10 @@ pub struct Manifest {
     pub view: View,
     #[serde(default)]
     pub sun: Sun,
+    /// The sky as a picture, in place of the engine's atmosphere (`[sky]`).
+    pub sky: Option<Sky>,
+    /// A point the scene is captured from as it runs, whose picture lights it (`[probe]`).
+    pub probe: Option<Probe>,
     #[serde(default, rename = "file")]
     pub files: Vec<SceneFile>,
     #[serde(default, rename = "camera")]
@@ -167,6 +180,13 @@ pub struct Manifest {
     /// over a pond.
     #[serde(default, rename = "fog")]
     pub fogs: Vec<Fog>,
+    /// Fires: flames, sparks, smoke and their light (bevy_render_fire).
+    #[serde(default, rename = "fire")]
+    pub fires: Vec<FireSpec>,
+    /// Effects as their authors made them: particle systems described in an
+    /// `*.effect.json` (bevy_render_vfx), converted from Unreal's.
+    #[serde(default, rename = "effect")]
+    pub effects_authored: Vec<EffectSpec>,
     /// What the scene's cameras do to the picture.
     pub effects: Option<Effects>,
     /// Where the pack's files come from when they do not travel with the
@@ -305,6 +325,12 @@ impl Sequence {
 /// about the height given; without one it is level. With `fills` it is not
 /// a level sheet at all: it runs over the ground from the scene's
 /// [`Spring`]s, and the height given is the highest it can stand.
+///
+/// `liquid` names what it is made of ([`WaterSheet::LIQUIDS`]): a preset of
+/// every key of its look. The keys of its look are `Option`s: what the
+/// sheet says wins, and what it does not say is the liquid's (water's,
+/// without one: the engine's defaults, as before the keys could be left
+/// out).
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WaterSheet {
@@ -317,15 +343,37 @@ pub struct WaterSheet {
     /// Which way and how fast it runs (x, z), in metres a second.
     #[serde(default)]
     pub flow: [f32; 2],
-    /// What deep water looks like, as sRGB.
-    #[serde(default = "WaterSheet::default_color")]
-    pub color: [f32; 3],
+    /// What it is made of: one of [`WaterSheet::LIQUIDS`]. Without one,
+    /// water.
+    pub liquid: Option<String>,
+    /// What its depth looks like, as sRGB: the colour light takes on in it.
+    pub color: Option<[f32; 3]>,
     /// How far into it one sees, in metres.
-    #[serde(default = "WaterSheet::default_clarity")]
-    pub clarity: f32,
+    pub clarity: Option<f32>,
     /// How rough it is with ripples, 0 to 1.
-    #[serde(default = "WaterSheet::default_waves")]
-    pub waves: f32,
+    pub waves: Option<f32>,
+    /// The size of its larger ripples, in metres.
+    pub wave_length: Option<f32>,
+    /// How much foam it makes, 0 to 1. 0.5 and over is all of it; under
+    /// 0.5 every kind of foam is thinner.
+    pub foam: Option<f32>,
+    /// The scene mirrored in it (a second drawing of the scene). Without
+    /// it the GPU's fit decides: on where the pack runs as published.
+    /// `true` asks for it, and a GPU that runs the pack with reduced
+    /// textures still goes without; `false` is no mirror anywhere.
+    pub reflect: Option<bool>,
+    /// How much of the mirror picture shows, 0 to 1. 0 shows the sky's
+    /// light only.
+    pub reflection: Option<f32>,
+    /// How much foam lies where the water meets something, 0 to 2.
+    pub edge_foam: Option<f32>,
+    /// How far under the surface something has to come for that foam to
+    /// show, in metres (0 to 2).
+    #[serde(default = "WaterSheet::default_edge_foam_depth")]
+    pub edge_foam_depth: f32,
+    /// How much foam its waves leave on a shore (`shore`), 0 to 2.
+    #[serde(default = "WaterSheet::default_one")]
+    pub shore_foam: f32,
     /// When it appears it comes up from this far under its height, in
     /// metres, over `rise_seconds`. Both 0: it is there at once.
     #[serde(default)]
@@ -343,8 +391,7 @@ pub struct WaterSheet {
     #[serde(default = "WaterSheet::default_swell_towards")]
     pub swell_towards: [f32; 2],
     /// How sharp the crests are, 0 (round) to 1.
-    #[serde(default = "WaterSheet::default_chop")]
-    pub chop: f32,
+    pub chop: Option<f32>,
     /// The ground under it is read: its waves ease where it is shallow and
     /// foam washes its shore.
     #[serde(default)]
@@ -352,6 +399,80 @@ pub struct WaterSheet {
     /// It has no far edge: past its `size` it is drawn on to the horizon.
     #[serde(default)]
     pub endless: bool,
+    /// How fast its clock runs (swell, ripples, foam), 0.25 to 4; 1 as nature has it. 2 is a
+    /// livelier sea; much past 3 looks like a film run fast.
+    pub pace: Option<f32>,
+    /// How rough its surface is between the ripples, 0 (glass) to 1 (matt).
+    pub roughness: Option<f32>,
+    /// Its index of refraction, 1 to 3: how much it bends what is under it
+    /// and reflects head on. Water's is 1.33.
+    pub ior: Option<f32>,
+    /// How thick it is, 0 (water) to 1 (molten rock): slower, heavier
+    /// waves, the short ones and the fine ripples gone.
+    pub viscosity: Option<f32>,
+    /// The colour of its foam, as sRGB.
+    pub foam_color: Option<[f32; 3]>,
+    /// How bright the light it gives off is where it is hottest, in nits,
+    /// 0 to 1000000. 0: it does not glow.
+    pub glow: Option<f32>,
+    /// The colour of that light, as sRGB, where it has no `temperature`.
+    pub glow_color: Option<[f32; 3]>,
+    /// It glows as a body this hot does, in kelvin (600 to 4000): yellow
+    /// in the middles of its cracks, dull red at their edges. 0: in
+    /// `glow_color`. A `glow_color` the sheet says (and no temperature)
+    /// wins over the liquid's temperature.
+    pub temperature: Option<f32>,
+    /// How much of the surface a crust covers, 0 to 1: plates that drift
+    /// with the flow, with the liquid in the cracks between them. Cooled
+    /// rock on lava, scum on a swamp.
+    pub crust: Option<f32>,
+    /// How wide a plate of the crust is, in metres (above 0, at most 100).
+    pub crust_size: Option<f32>,
+    /// The colour of the crust, as sRGB.
+    pub crust_color: Option<[f32; 3]>,
+    /// How many bubbles rise in it and burst, 0 to 1.
+    pub bubbles: Option<f32>,
+    /// How wide a bubble grows, in metres (above 0, at most 5).
+    pub bubble_size: Option<f32>,
+    /// How much hot air over it wavers it, 0 to 1.
+    pub shimmer: Option<f32>,
+    /// What its shallows look like, as sRGB: its colour goes from this
+    /// where it is shallow to `color` over `clarity` of depth.
+    pub shallow_color: Option<[f32; 3]>,
+    /// How much fine matter hangs in it, 0 to 1: milky, its colour shows
+    /// through even a little of it.
+    pub silt: Option<f32>,
+    /// A thin film on its surface (oil), 0 to 1: rainbow colours.
+    pub sheen: Option<f32>,
+    /// How much of a metal it is, 0 to 1 (mercury 1).
+    pub metallic: Option<f32>,
+    /// A rim where it meets something (congealed, thickened, a mineral
+    /// crust), in metres out from the edge, 0 to 2. 0: none.
+    pub rim: Option<f32>,
+    /// The colour of that rim, as sRGB.
+    pub rim_color: Option<[f32; 3]>,
+    /// How much of the surface slag covers, 0 to 1: lumpy islands over
+    /// any crust that drift slower and break up.
+    pub slag: Option<f32>,
+    /// How wide an island of slag is, in metres (above 0, at most 100).
+    pub slag_size: Option<f32>,
+    /// The colour of the slag, as sRGB.
+    pub slag_color: Option<[f32; 3]>,
+    /// The shape its surface takes of itself: one of [`WaterSheet::FORMS`].
+    /// `ripples` is water's; the others (`lumps` for mud, `swells` for tar,
+    /// `folds` for oil, `ropes` for lava, `still` for blood) move its surface
+    /// by `relief`.
+    pub form: Option<String>,
+    /// How high that form stands, crest over hollow, in metres, 0 to 2.
+    pub relief: Option<f32>,
+    /// How wide one of its features is, in metres (above 0, at most 100).
+    pub relief_size: Option<f32>,
+    /// How fast it changes, 0 to 4; 1 as its kind has it.
+    pub relief_speed: Option<f32>,
+    /// How long the trail a thing that stirs it leaves holds, in seconds,
+    /// 0 to 7: the liquid pushed aside where it went, closing up. 0: rings
+    /// only.
+    pub trail: Option<f32>,
     /// It fills the ground under it from the scene's springs.
     #[serde(default)]
     pub fills: bool,
@@ -367,6 +488,15 @@ pub struct WaterSheet {
     /// height is not used. A pond in a hollow is so deep however the hills
     /// came out.
     pub above_ground: Option<f32>,
+    /// Nodes of the scene file this sheet stands in for, by name: a level's baked liquid
+    /// (a plane with its material painted on) that the engine's liquid replaces. They are left
+    /// out of the scene as it is placed; take the name out and they are back, with no rebuild.
+    #[serde(default)]
+    pub replaces: Vec<String>,
+    /// How far the sheet is turned about the vertical, in degrees (as a mesh it replaces is):
+    /// its `size` is along its own turned x and z.
+    #[serde(default)]
+    pub turn_deg: f32,
 }
 
 /// Lets water into a [`WaterSheet`] that fills, where it is; with a rate
@@ -459,20 +589,188 @@ impl WaterSheet {
         [1.0, 0.0]
     }
 
-    fn default_chop() -> f32 {
-        0.7
+    /// The liquids a sheet can be made of (`liquid`): presets of its look
+    /// that the engine has (`bevy_water2::Liquid`).
+    pub const LIQUIDS: [&'static str; 16] = [
+        "water",
+        "ocean",
+        "emerald",
+        "diamond",
+        "swamp",
+        "poison",
+        "lava",
+        "tar",
+        "oil",
+        "blood",
+        "mud",
+        "acid",
+        "molten_metal",
+        "glacial",
+        "hot_spring",
+        "mercury",
+    ];
+
+    /// The forms a sheet's surface can take (`form`): the engine's
+    /// `bevy_water2::Form`.
+    pub const FORMS: [&'static str; 6] = ["ripples", "lumps", "swells", "folds", "ropes", "still"];
+
+    fn default_one() -> f32 {
+        1.0
     }
 
-    fn default_color() -> [f32; 3] {
-        [0.25, 0.44, 0.41]
+    fn default_edge_foam_depth() -> f32 {
+        0.1
     }
 
-    fn default_clarity() -> f32 {
-        1.2
+    /// What is wrong with `value` for the number `key` of a sheet, in a
+    /// manifest's words; `None` when it is right, or `key` is not one of
+    /// the sheet's look (`waves`, `wave_length`, `foam`, `reflection`,
+    /// `edge_foam`, `edge_foam_depth`, `shore_foam`, `chop`, `clarity`,
+    /// `swell`, `swell_length`, `pace`, and a liquid's: `roughness`, `ior`,
+    /// `viscosity`, `glow`, `temperature`, `crust`, `crust_size`,
+    /// `bubbles`, `bubble_size`, `shimmer`, `silt`, `sheen`, `metallic`,
+    /// `rim`, `slag`, `slag_size`). The dev API checks what it is
+    /// given by this too.
+    pub fn number_problem(key: &str, value: f32) -> Option<&'static str> {
+        if !value.is_finite() {
+            return Some("a number that is not one");
+        }
+        let (right, problem) = match key {
+            "waves" => ((0.0..=1.0).contains(&value), "waves is from 0 to 1"),
+            "wave_length" => (
+                value > 0.0 && value <= 100.0,
+                "wave_length is above 0 and at most 100",
+            ),
+            "foam" => ((0.0..=1.0).contains(&value), "foam is from 0 to 1"),
+            "reflection" => ((0.0..=1.0).contains(&value), "reflection is from 0 to 1"),
+            "edge_foam" => ((0.0..=2.0).contains(&value), "edge_foam is from 0 to 2"),
+            "edge_foam_depth" => (
+                (0.0..=2.0).contains(&value),
+                "edge_foam_depth is from 0 to 2",
+            ),
+            "shore_foam" => ((0.0..=2.0).contains(&value), "shore_foam is from 0 to 2"),
+            "chop" => ((0.0..=1.0).contains(&value), "chop is from 0 to 1"),
+            "clarity" => (value > 0.0, "clarity must be above 0"),
+            "swell" => (value >= 0.0, "swell is not below 0"),
+            "swell_length" => (value > 0.0, "swell_length must be above 0"),
+            "pace" => ((0.25..=4.0).contains(&value), "pace is from 0.25 to 4"),
+            "roughness" => ((0.0..=1.0).contains(&value), "roughness is from 0 to 1"),
+            "ior" => ((1.0..=3.0).contains(&value), "ior is from 1 to 3"),
+            "viscosity" => ((0.0..=1.0).contains(&value), "viscosity is from 0 to 1"),
+            "glow" => (
+                (0.0..=1_000_000.0).contains(&value),
+                "glow is from 0 to 1000000 nits",
+            ),
+            "temperature" => (
+                value == 0.0 || (600.0..=4000.0).contains(&value),
+                "temperature is 0 (no glow of its own) or from 600 to 4000 kelvin",
+            ),
+            "crust" => ((0.0..=1.0).contains(&value), "crust is from 0 to 1"),
+            "crust_size" => (
+                value > 0.0 && value <= 100.0,
+                "crust_size is above 0 and at most 100",
+            ),
+            "bubbles" => ((0.0..=1.0).contains(&value), "bubbles is from 0 to 1"),
+            "bubble_size" => (
+                value > 0.0 && value <= 5.0,
+                "bubble_size is above 0 and at most 5",
+            ),
+            "shimmer" => ((0.0..=1.0).contains(&value), "shimmer is from 0 to 1"),
+            "silt" => ((0.0..=1.0).contains(&value), "silt is from 0 to 1"),
+            "sheen" => ((0.0..=1.0).contains(&value), "sheen is from 0 to 1"),
+            "metallic" => ((0.0..=1.0).contains(&value), "metallic is from 0 to 1"),
+            "rim" => ((0.0..=2.0).contains(&value), "rim is from 0 to 2 metres"),
+            "slag" => ((0.0..=1.0).contains(&value), "slag is from 0 to 1"),
+            "slag_size" => (
+                value > 0.0 && value <= 100.0,
+                "slag_size is above 0 and at most 100",
+            ),
+            "relief" => ((0.0..=2.0).contains(&value), "relief is from 0 to 2 metres"),
+            "relief_size" => (
+                value > 0.0 && value <= 100.0,
+                "relief_size is above 0 and at most 100",
+            ),
+            "relief_speed" => ((0.0..=4.0).contains(&value), "relief_speed is from 0 to 4"),
+            "trail" => ((0.0..=7.0).contains(&value), "trail is from 0 to 7 seconds"),
+            _ => (true, ""),
+        };
+        (!right).then_some(problem)
     }
 
-    fn default_waves() -> f32 {
-        0.35
+    /// What is wrong with the colour `key` of a sheet (`color`,
+    /// `foam_color`, `glow_color`, `crust_color`, `shallow_color`,
+    /// `rim_color`, `slag_color`), in a manifest's words:
+    /// sRGB, each from 0 to 1. The dev API checks by this too.
+    pub fn color_problem(key: &str, color: [f32; 3]) -> Option<String> {
+        (!color.iter().all(|value| (0.0..=1.0).contains(value)))
+            .then(|| format!("{key} is sRGB, each of the three from 0 to 1"))
+    }
+
+    /// What is wrong with the form `name`, in a manifest's words.
+    pub fn form_problem(name: &str) -> Option<String> {
+        (!Self::FORMS.contains(&name)).then(|| {
+            format!(
+                "there is no form `{name}`: form is one of {}",
+                Self::FORMS.join(", ")
+            )
+        })
+    }
+
+    /// What is wrong with the liquid `name`, in a manifest's words.
+    pub fn liquid_problem(name: &str) -> Option<String> {
+        (!Self::LIQUIDS.contains(&name)).then(|| {
+            format!(
+                "there is no liquid `{name}`: liquid is one of {}",
+                Self::LIQUIDS.join(", ")
+            )
+        })
+    }
+
+    /// The keys of its look it says, as numbers, by their names.
+    pub fn look_numbers(&self) -> [(&'static str, Option<f32>); 28] {
+        [
+            ("clarity", self.clarity),
+            ("waves", self.waves),
+            ("wave_length", self.wave_length),
+            ("foam", self.foam),
+            ("reflection", self.reflection),
+            ("edge_foam", self.edge_foam),
+            ("chop", self.chop),
+            ("pace", self.pace),
+            ("roughness", self.roughness),
+            ("ior", self.ior),
+            ("viscosity", self.viscosity),
+            ("glow", self.glow),
+            ("temperature", self.temperature),
+            ("crust", self.crust),
+            ("crust_size", self.crust_size),
+            ("bubbles", self.bubbles),
+            ("bubble_size", self.bubble_size),
+            ("shimmer", self.shimmer),
+            ("silt", self.silt),
+            ("sheen", self.sheen),
+            ("metallic", self.metallic),
+            ("rim", self.rim),
+            ("slag", self.slag),
+            ("slag_size", self.slag_size),
+            ("relief", self.relief),
+            ("relief_size", self.relief_size),
+            ("relief_speed", self.relief_speed),
+            ("trail", self.trail),
+        ]
+    }
+
+    /// The colours of its look it says, by their names.
+    pub fn look_colors(&self) -> [(&'static str, Option<[f32; 3]>); 7] {
+        [
+            ("color", self.color),
+            ("foam_color", self.foam_color),
+            ("glow_color", self.glow_color),
+            ("crust_color", self.crust_color),
+            ("shallow_color", self.shallow_color),
+            ("rim_color", self.rim_color),
+            ("slag_color", self.slag_color),
+        ]
     }
 }
 
@@ -554,6 +852,21 @@ pub struct View {
     /// on a pack's static cameras. Every scene can be walked and flown.
     #[serde(default = "View::default_free_camera")]
     pub free_camera: bool,
+    /// The scene is inside, lit by its own lamps only: no sky, no sun or moon, no clouds and
+    /// no day and night, and a fixed exposure (`exposure_ev100`). Cheaper, and the dark
+    /// stays dark: an outdoor sky's light would reach every corner of a room.
+    #[serde(default)]
+    pub interior: bool,
+    /// How far auto exposure may move from `exposure_ev100`, in stops: `[low, high]`, below 0
+    /// brighter and above 0 darker. `[0, 0]` holds the exposure. Unreal's levels say this in
+    /// their post-process volume (its minimum and maximum brightness); left out, the
+    /// application's own wide range.
+    pub exposure_range: Option<[f32; 2]>,
+    /// How strongly the sky lights the scene, against the application's own (1). An
+    /// Unreal level's sky light has an intensity of its own; a scene lit mostly by its sky (a
+    /// dusk canyon) wants more, one under a strong sun less. 0 to 20.
+    #[serde(default = "View::one")]
+    pub sky_light: f32,
 }
 
 impl View {
@@ -569,6 +882,9 @@ impl View {
     fn default_free_camera() -> bool {
         true
     }
+    fn one() -> f32 {
+        1.0
+    }
 }
 
 impl Default for View {
@@ -578,7 +894,81 @@ impl Default for View {
             far: Self::default_far(),
             exposure_ev100: Self::default_exposure(),
             free_camera: Self::default_free_camera(),
+            interior: false,
+            exposure_range: None,
+            sky_light: 1.0,
         }
+    }
+}
+
+/// An authored effect (bevy_render_vfx): an `*.effect.json` in the pack, played at `position`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EffectSpec {
+    #[serde(default)]
+    pub name: String,
+    /// The effect file, in the pack; its textures lie beside it.
+    pub file: String,
+    pub position: [f32; 3],
+    /// How much brighter than authored, 0 to 100.
+    #[serde(default = "FireSpec::one")]
+    pub brightness: f32,
+    /// The [`Layer`] it belongs to; without one it is always there.
+    pub layer: Option<String>,
+    /// On only at night, as a lamp: out by day, lit as the sun goes down (the application
+    /// says when).
+    #[serde(default)]
+    pub night: bool,
+}
+
+/// A fire (bevy_render_fire): its base at `position`, its flames rising.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FireSpec {
+    #[serde(default)]
+    pub name: String,
+    /// `candle`, `torch`, `brazier`, `campfire` or `bonfire`.
+    pub kind: String,
+    /// The [`Layer`] it belongs to; without one it is always there.
+    pub layer: Option<String>,
+    pub position: [f32; 3],
+    /// How much larger than the kind's own size, 0.05 to 20.
+    #[serde(default = "FireSpec::one")]
+    pub scale: f32,
+    /// How much brighter its flames are than the kind's own, 0 to 100: for a
+    /// scene exposed for bright daylight.
+    #[serde(default = "FireSpec::one")]
+    pub brightness: f32,
+    /// Whether it gives light.
+    #[serde(default = "FireSpec::yes")]
+    pub light: bool,
+    /// Whether it smokes.
+    #[serde(default = "FireSpec::yes")]
+    pub smoke: bool,
+    /// Whether what burns is drawn: logs on coals in a ring of stones (a campfire and a
+    /// bonfire have them).
+    /// Off by default: a scene brings its own logs.
+    #[serde(default)]
+    pub fuel: bool,
+    /// The wind it leans with, metres a second.
+    #[serde(default)]
+    pub wind: [f32; 3],
+    /// On only at night, as a lamp: out by day, lit as the sun goes down (the application
+    /// says when).
+    #[serde(default)]
+    pub night: bool,
+}
+
+impl FireSpec {
+    /// The kinds a fire can be.
+    pub const KINDS: [&'static str; 5] = ["candle", "torch", "brazier", "campfire", "bonfire"];
+
+    fn one() -> f32 {
+        1.0
+    }
+
+    fn yes() -> bool {
+        true
     }
 }
 
@@ -610,6 +1000,10 @@ pub struct Light {
     /// Whether it casts shadows. A point or a spot; an area light casts none.
     #[serde(default)]
     pub shadows: bool,
+    /// On only at night, as a lamp: out by day, lit as the sun goes down (the application
+    /// says when).
+    #[serde(default)]
+    pub night: bool,
 }
 
 impl Light {
@@ -705,6 +1099,20 @@ pub struct MaterialExtra {
     /// How its textures are laid over it: `textured = {}` for ground with
     /// no lines to keep, or with the fields of [`Textured`].
     pub textured: Option<Textured>,
+    /// A normal map laid over the surface from the world, a file in the
+    /// pack: the fine relief engines give large rocks and buildings with a
+    /// world-aligned detail normal (bevy_textures' `DetailNormal`).
+    pub detail_normal: Option<String>,
+    /// The metres of one repeat of the detail normal in the world.
+    #[serde(default = "MaterialExtra::default_detail_metres")]
+    pub detail_metres: f32,
+    /// How strongly the detail normal tilts the surface: 1 as the map is.
+    #[serde(default = "MaterialExtra::default_detail_strength")]
+    pub detail_strength: f32,
+    /// The detail normal's green points down (DirectX and Unreal), not up
+    /// (OpenGL and glTF).
+    #[serde(default)]
+    pub detail_green_down: bool,
 }
 
 /// How a material's textures are laid ([`MaterialExtra::textured`]): in
@@ -775,6 +1183,39 @@ impl Textured {
     fn default_wander_metres() -> f32 {
         9.0
     }
+
+    /// Whether its numbers are ones a laying can have; if not, what is wrong.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let numbers = [
+            self.cells,
+            self.turn_deg,
+            self.contrast,
+            self.scales_from,
+            self.scales_step,
+            self.relief,
+            self.wander,
+            self.wander_metres,
+        ];
+        if !numbers.iter().all(|number| number.is_finite()) {
+            return Err("textured: a number that is not one");
+        }
+        if self.cells < 0.0 || self.contrast < 1.0 {
+            return Err("textured: cells from 0, contrast from 1");
+        }
+        if !(0.0..=180.0).contains(&self.turn_deg) {
+            return Err("textured: turn_deg from 0 to 180");
+        }
+        if self.scales_from < 0.0 || self.scales_step <= 1.0 {
+            return Err("textured: scales_from from 0, scales_step over 1");
+        }
+        if !(0.0..=1.0).contains(&self.relief) || !(0.0..=1.0).contains(&self.wander) {
+            return Err("textured: relief and wander from 0 to 1");
+        }
+        if self.wander_metres <= 0.0 {
+            return Err("textured: wander_metres above 0");
+        }
+        Ok(())
+    }
 }
 
 /// How a material that is not opaque is laid over what is behind it
@@ -795,6 +1236,14 @@ impl MaterialExtra {
     fn default_depth() -> f32 {
         0.05
     }
+
+    fn default_detail_metres() -> f32 {
+        1.0
+    }
+
+    fn default_detail_strength() -> f32 {
+        1.0
+    }
 }
 
 /// What the scene's cameras do to the picture once the world is drawn. Each
@@ -808,6 +1257,8 @@ pub struct Effects {
     pub shutter: Option<ShutterSpec>,
     /// Fog with depth, and the sun's shafts in it.
     pub air: Option<AirSpec>,
+    /// Haze over distance, thinning with height: an Unreal level's exponential height fog.
+    pub haze: Option<HazeSpec>,
     /// How much the picture darkens towards its corners, 0 to 1.
     #[serde(default)]
     pub vignette: f32,
@@ -816,6 +1267,129 @@ pub struct Effects {
     pub chromatic_aberration: f32,
     /// The picture's colour.
     pub grade: Option<GradeSpec>,
+}
+
+/// Haze ([`Effects::haze`]): what the air takes from the light of what is far off and the
+/// light it gives in its place, thicker low down. Unreal's exponential height fog, in natural
+/// units: at height `y` the air takes `density * e^(-falloff * (y - height))` of the light in each
+/// metre, and what is `d` metres off keeps `e^(-that * d)` of its light.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HazeSpec {
+    /// How much of the light it takes in each metre, at `height`: 0.001 is a light haze (half
+    /// of the light of what is 700 metres off), 0.01 a mist.
+    pub density: f32,
+    /// The height (y, in metres) `density` is at.
+    #[serde(default)]
+    pub height: f32,
+    /// How quickly it thins going up, in each metre; 0 is as thick at every height.
+    #[serde(default)]
+    pub falloff: f32,
+    /// The colour of the light it gives, linear RGB.
+    #[serde(default = "Light::white")]
+    pub color: [f32; 3],
+    /// How bright `color` 1 is, in cd/m² (nits): against the scene's lamps and sun.
+    #[serde(default = "HazeSpec::default_brightness")]
+    pub brightness: f32,
+    /// A second layer, as thick as it says on top of the first (Unreal's second fog).
+    pub second: Option<HazeLayer>,
+}
+
+impl HazeSpec {
+    fn default_brightness() -> f32 {
+        5000.0
+    }
+
+    /// How much of the light it takes in each metre at height `y`, both layers.
+    pub fn density_at(&self, y: f32) -> f32 {
+        let layer = |density: f32, height: f32, falloff: f32| {
+            density * (-falloff * (y - height)).clamp(-80.0, 80.0).exp()
+        };
+        layer(self.density, self.height, self.falloff)
+            + self
+                .second
+                .map_or(0.0, |second| layer(second.density, second.height, second.falloff))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let layers = std::iter::once((self.density, self.height, self.falloff)).chain(
+            self.second
+                .map(|second| (second.density, second.height, second.falloff)),
+        );
+        for (density, height, falloff) in layers {
+            if !(0.0..=1.0).contains(&density)
+                || !height.is_finite()
+                || !(0.0..=10.0).contains(&falloff)
+            {
+                return Err(
+                    "effects.haze: density from 0 to 1, falloff from 0 to 10, a height".into(),
+                );
+            }
+        }
+        if !self.color.iter().all(|c| (0.0..=100.0).contains(c))
+            || !(0.0..=10_000_000.0).contains(&self.brightness)
+        {
+            return Err("effects.haze: color from 0 to 100, brightness from 0 to 10000000".into());
+        }
+        Ok(())
+    }
+}
+
+/// A second layer of haze ([`HazeSpec::second`]).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HazeLayer {
+    pub density: f32,
+    #[serde(default)]
+    pub height: f32,
+    #[serde(default)]
+    pub falloff: f32,
+}
+
+/// The sky as a picture (`[sky]`): an HDR cubemap in the pack is what is seen of the sky and
+/// what lights the scene from it, in place of the engine's atmosphere, as an Unreal level's
+/// HDRI Backdrop is. The scene's `[sun]` is still its sun.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Sky {
+    /// The picture: a KTX2 cubemap in the pack, six square HDR faces.
+    pub hdri: String,
+    /// A smaller copy of it, without the sun, that the scene is lit by (the `[sun]` is that
+    /// light); left out, the picture itself. Square, a power of two on a side.
+    pub light: Option<String>,
+    /// How bright the picture's 1 is, in cd/m² (nits): against the scene's lamps and sun.
+    #[serde(default = "Sky::default_brightness")]
+    pub brightness: f32,
+    /// The picture turned about the vertical, in degrees, the way `[sun] azimuth_deg` goes
+    /// (from +Z towards +X).
+    #[serde(default)]
+    pub yaw_deg: f32,
+    /// The engine's clouds over it. Off by default: a picture of a sky has its own.
+    #[serde(default)]
+    pub clouds: bool,
+}
+
+impl Sky {
+    fn default_brightness() -> f32 {
+        5000.0
+    }
+
+    fn check(&self, view: &View) -> Result<(), String> {
+        let cubemap = |path: &str| safe_relative(path) && path.ends_with(".ktx2");
+        if !cubemap(&self.hdri) || self.light.as_deref().is_some_and(|light| !cubemap(light)) {
+            return Err("[sky]: hdri and light are `.ktx2` cubemaps inside the pack".into());
+        }
+        if !(self.brightness.is_finite() && self.brightness > 0.0 && self.brightness <= 1.0e8) {
+            return Err("[sky] brightness: above 0, at most 100000000".into());
+        }
+        if !(-360.0..=360.0).contains(&self.yaw_deg) {
+            return Err("[sky] yaw_deg: from -360 to 360".into());
+        }
+        if view.interior {
+            return Err("[sky]: an interior ([view] interior) has no sky".into());
+        }
+        Ok(())
+    }
 }
 
 /// What is in focus ([`Effects::focus`]).
@@ -901,9 +1475,37 @@ pub struct GradeSpec {
     /// 0 is grey, 1 as it is.
     #[serde(default = "GradeSpec::one")]
     pub saturation: f32,
+    /// Contrast about middle grey on a log scale, as Unreal's colour grading: 1 is none, 1.2
+    /// a crisp picture. 0.5 to 2.
+    #[serde(default = "GradeSpec::one")]
+    pub contrast: f32,
+    /// Unreal's colour gamma after it: 1 is none, under 1 darkens the middle. 0.5 to 2.
+    #[serde(default = "GradeSpec::one")]
+    pub gamma: f32,
 }
 
 impl GradeSpec {
+    fn one() -> f32 {
+        1.0
+    }
+}
+
+/// A point the scene is captured from as it runs (a cubemap of everything round it, its lamps
+/// lit), whose picture is then the scene's surroundings: the light that comes back off walls,
+/// floor and ceiling, and what glossy surfaces reflect. Unreal's sky light that captures the
+/// scene does this. For a scene that is mostly one room or hall; the picture has no parallax,
+/// so a reflection is right in direction and only roughly in place.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    /// Where the capture is taken from: somewhere open in the middle of the space.
+    pub position: [f32; 3],
+    /// How strongly the picture lights the scene, 0 to 4; 1 as it was captured.
+    #[serde(default = "Probe::one")]
+    pub strength: f32,
+}
+
+impl Probe {
     fn one() -> f32 {
         1.0
     }
@@ -922,11 +1524,46 @@ pub struct Sun {
     /// a low sun by itself; a colour here is on top of that.
     #[serde(default = "Sun::white")]
     pub color: [f32; 3],
+    /// Where the day/night change takes the sun, and how: `[sun.night]`.
+    /// The sun above is the day; left out, the night is the day sun's own
+    /// arc carried on past its horizon.
+    #[serde(default)]
+    pub night: NightSun,
 }
 
 impl Sun {
     fn white() -> [f32; 3] {
         [1.0, 1.0, 1.0]
+    }
+
+    /// What is wrong with the sun's settings, if anything.
+    pub fn check(&self) -> Result<(), String> {
+        let night = &self.night;
+        if let Some(elevation) = night.elevation_deg
+            && !(-90.0..=0.0).contains(&elevation)
+        {
+            return Err(format!(
+                "[sun.night] elevation_deg {elevation} is not from -90 to 0 (under the horizon)"
+            ));
+        }
+        if !(1.0..=120.0).contains(&night.seconds) {
+            return Err(format!(
+                "[sun.night] seconds {} is not from 1 to 120",
+                night.seconds
+            ));
+        }
+        if let Some(ev) = night.exposure_ev100
+            && !(-6.0..=20.0).contains(&ev)
+        {
+            return Err(format!("[sun.night] exposure_ev100 {ev} is not from -6 to 20"));
+        }
+        if !(1.0..=100.0).contains(&night.clouds_faster) {
+            return Err(format!(
+                "[sun.night] clouds_faster {} is not from 1 to 100",
+                night.clouds_faster
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -936,6 +1573,62 @@ impl Default for Sun {
             azimuth_deg: 0.0,
             elevation_deg: 35.0,
             color: Self::white(),
+            night: NightSun::default(),
+        }
+    }
+}
+
+/// The night the day/night change (N, the Scene menu's Day/Night button)
+/// takes the sun to, and the way there. The change goes straight from the
+/// day sun to this one and back: the sun swings `azimuth_deg` round and
+/// sinks to `elevation_deg` together, through the horizon nearest it.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NightSun {
+    /// Where the sun ends up, round the horizon, in degrees (0 over +Z, as
+    /// the day sun). Left out, where its own arc takes it.
+    pub azimuth_deg: Option<f32>,
+    /// How far under the horizon the night has the sun, in degrees: -6 is
+    /// the end of dusk, -18 full night. Left out, -20.
+    pub elevation_deg: Option<f32>,
+    /// How long the change takes, either way.
+    #[serde(default = "NightSun::default_seconds")]
+    pub seconds: f32,
+    /// How much faster the clouds drift at the height of the change.
+    #[serde(default = "NightSun::default_clouds_faster")]
+    pub clouds_faster: f32,
+    /// The camera's exposure at night (EV100). Low (6) suits a street of
+    /// lamps; a scene lit by the moon and a fire wants it higher (9 or 10),
+    /// or the moonlight is brightened into what looks like day. Left out,
+    /// the engine's own.
+    pub exposure_ev100: Option<f32>,
+}
+
+impl NightSun {
+    /// Sixteen seconds each way.
+    pub const SECONDS: f32 = 16.0;
+    /// Clouds twenty times as fast at the height of the change.
+    pub const CLOUDS_FASTER: f32 = 20.0;
+    /// The night's sun when a pack does not say: well into the night.
+    pub const ELEVATION_DEG: f32 = -20.0;
+
+    fn default_seconds() -> f32 {
+        Self::SECONDS
+    }
+
+    fn default_clouds_faster() -> f32 {
+        Self::CLOUDS_FASTER
+    }
+}
+
+impl Default for NightSun {
+    fn default() -> Self {
+        Self {
+            azimuth_deg: None,
+            elevation_deg: None,
+            seconds: Self::SECONDS,
+            clouds_faster: Self::CLOUDS_FASTER,
+            exposure_ev100: None,
         }
     }
 }
@@ -1050,6 +1743,9 @@ pub struct Pack {
     pub dir: PathBuf,
     /// The folder's own name, which its asset paths are built from.
     folder: String,
+    /// Open, if it is a sealed pack ([`sealed`]): its files are read out of
+    /// it, and `dir` is the pack's file.
+    pub sealed: Option<std::sync::Arc<sealed::Sealed>>,
 }
 
 impl Pack {
@@ -1059,6 +1755,23 @@ impl Pack {
             Origin::Bundled => format!("packs/{}/{file}", self.folder),
             Origin::Installed => format!("{SOURCE}://{}/{file}", self.folder),
         }
+    }
+
+    /// Whether the pack has `file` (relative to it): in its folder, or in
+    /// it if it is sealed.
+    pub fn has_file(&self, file: &str) -> bool {
+        match &self.sealed {
+            Some(sealed) => sealed.has(file),
+            None => self.dir.join(file).is_file(),
+        }
+    }
+
+    /// Whether it is an official pack: sealed, and signed by a publisher of
+    /// [`sealed::OFFICIAL_SIGNERS`].
+    pub fn official(&self) -> bool {
+        self.sealed
+            .as_ref()
+            .is_some_and(|sealed| sealed.public.official)
     }
 
     /// A pack that exists only in memory, for tests.
@@ -1076,6 +1789,8 @@ impl Pack {
                 profile: profile.into(),
                 view: View::default(),
                 sun: Sun::default(),
+                sky: None,
+                probe: None,
                 files: Vec::new(),
                 cameras: Vec::new(),
                 layers: Vec::new(),
@@ -1092,6 +1807,8 @@ impl Pack {
                 decals: Vec::new(),
                 materials: Vec::new(),
                 fogs: Vec::new(),
+                fires: Vec::new(),
+                effects_authored: Vec::new(),
                 effects: None,
                 sources: Vec::new(),
                 needs: None,
@@ -1102,6 +1819,7 @@ impl Pack {
             reduced_to: None,
             dir: PathBuf::new(),
             folder: id.into(),
+            sealed: None,
         }
     }
 }
@@ -1151,7 +1869,47 @@ pub fn read(dir: &Path, origin: Origin) -> Result<Pack, String> {
         reduced_to,
         dir: dir.to_path_buf(),
         folder,
+        sealed: None,
     })
+}
+
+/// The sealed packs ([`sealed`]) lying in the folder of installed packs:
+/// each opened with this build's distribution keys and served to the asset
+/// server, read where it lies. One this build cannot open is a problem: an
+/// official pack that needs the publisher's build, or one whose signature
+/// does not hold.
+fn scan_sealed(installed: &Path, problems: &mut Vec<String>) -> Vec<Pack> {
+    let Ok(entries) = std::fs::read_dir(installed) else {
+        return Vec::new();
+    };
+    let mut paks: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == pak::EXTENSION) && sealed::is_sealed(path)
+        })
+        .collect();
+    paks.sort();
+    let keys = sealed::distribution_keys();
+    let mut packs = Vec::new();
+    for path in paks {
+        match sealed::mount(&path, &keys) {
+            Ok(open) => {
+                let open = std::sync::Arc::new(open);
+                sealed::serve(open.clone());
+                packs.push(Pack {
+                    manifest: open.public.manifest.clone(),
+                    origin: Origin::Installed,
+                    state: State::Ready,
+                    reduced_to: None,
+                    dir: path.clone(),
+                    folder: open.public.manifest.id.clone(),
+                    sealed: Some(open),
+                });
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+    packs
 }
 
 /// Parses and checks a manifest's text.
@@ -1252,21 +2010,23 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         let at = |what: &str| format!("water {}: {what}", index + 1);
         let filled_to = water.filled_to.unwrap_or(0.0);
         let above_ground = water.above_ground.unwrap_or(0.0);
+        let look = water.look_numbers();
+        let colors = water.look_colors();
         let numbers = water
             .centre
             .iter()
             .chain(&water.size)
             .chain(&water.flow)
-            .chain(&water.color)
             .chain(&water.swell_towards)
+            .chain(colors.iter().flat_map(|(_, color)| color.iter().flatten()))
+            .chain(look.iter().filter_map(|(_, value)| value.as_ref()))
             .chain([
-                &water.clarity,
-                &water.waves,
+                &water.edge_foam_depth,
+                &water.shore_foam,
                 &water.rise_from,
                 &water.rise_seconds,
                 &water.swell,
                 &water.swell_length,
-                &water.chop,
                 &water.cell,
                 &filled_to,
                 &above_ground,
@@ -1277,9 +2037,6 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         if water.size.iter().any(|side| *side <= 0.0) {
             return Err(at("size must be above 0 both ways"));
         }
-        if water.clarity <= 0.0 {
-            return Err(at("clarity must be above 0"));
-        }
         if water.rise_from < 0.0 || water.rise_seconds < 0.0 {
             return Err(at("rise_from and rise_seconds are not below 0"));
         }
@@ -1289,8 +2046,28 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         if water.swell > 0.0 && water.swell_towards == [0.0, 0.0] {
             return Err(at("swell_towards must point somewhere"));
         }
-        if !(0.0..=1.0).contains(&water.chop) {
-            return Err(at("chop is from 0 to 1"));
+        let said = look.into_iter().filter_map(|(key, value)| value.map(|value| (key, value)));
+        for (key, value) in said.chain([
+            ("edge_foam_depth", water.edge_foam_depth),
+            ("shore_foam", water.shore_foam),
+        ]) {
+            if let Some(problem) = WaterSheet::number_problem(key, value) {
+                return Err(at(problem));
+            }
+        }
+        for (key, color) in colors {
+            if let Some(problem) = color.and_then(|color| WaterSheet::color_problem(key, color)) {
+                return Err(at(&problem));
+            }
+        }
+        if let Some(problem) = water.liquid.as_deref().and_then(WaterSheet::liquid_problem) {
+            return Err(at(&problem));
+        }
+        if let Some(problem) = water.form.as_deref().and_then(WaterSheet::form_problem) {
+            return Err(at(&problem));
+        }
+        if water.fills && water.reflect == Some(true) {
+            return Err(at("water that fills has no mirror"));
         }
         if water.cell < 0.0 {
             return Err(at("cell is not below 0"));
@@ -1522,37 +2299,78 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             return Err(at("diffuse_transmission: from 0 to 1"));
         }
         if let Some(laid) = material.textured {
-            let numbers = [
-                laid.cells,
-                laid.turn_deg,
-                laid.contrast,
-                laid.scales_from,
-                laid.scales_step,
-                laid.relief,
-                laid.wander,
-                laid.wander_metres,
-            ];
-            if !numbers.iter().all(|number| number.is_finite()) {
-                return Err(at("textured: a number that is not one"));
-            }
-            if laid.cells < 0.0 || laid.contrast < 1.0 {
-                return Err(at("textured: cells from 0, contrast from 1"));
-            }
-            if !(0.0..=180.0).contains(&laid.turn_deg) {
-                return Err(at("textured: turn_deg from 0 to 180"));
-            }
-            if laid.scales_from < 0.0 || laid.scales_step <= 1.0 {
-                return Err(at("textured: scales_from from 0, scales_step over 1"));
-            }
-            if !(0.0..=1.0).contains(&laid.relief) || !(0.0..=1.0).contains(&laid.wander) {
-                return Err(at("textured: relief and wander from 0 to 1"));
-            }
-            if laid.wander_metres <= 0.0 {
-                return Err(at("textured: wander_metres above 0"));
-            }
+            laid.check().map_err(|what| at(what))?;
+        }
+        if material
+            .detail_normal
+            .as_deref()
+            .is_some_and(|map| !safe_relative(map))
+        {
+            return Err(at("its detail normal is a file inside the pack"));
+        }
+        if !(material.detail_metres.is_finite() && material.detail_metres > 0.0) {
+            return Err(at("detail_metres: above 0"));
+        }
+        if !(0.0..=8.0).contains(&material.detail_strength) {
+            return Err(at("detail_strength: from 0 to 8"));
         }
     }
+    if let Some(laid) = manifest.terrain.as_ref().and_then(|terrain| terrain.textured) {
+        laid.check().map_err(|what| format!("[terrain]: {what}"))?;
+    }
+    manifest.sun.check()?;
+    if let Some([low, high]) = manifest.view.exposure_range
+        && !(low <= high && (-10.0..=0.0).contains(&low) && (0.0..=10.0).contains(&high))
+    {
+        return Err("[view] exposure_range: [low, high], low from -10 to 0, high from 0 to 10".into());
+    }
+    if !(0.0..=20.0).contains(&manifest.view.sky_light) {
+        return Err("[view] sky_light: from 0 to 20".into());
+    }
+    if let Some(probe) = manifest.probe
+        && (!(0.0..=4.0).contains(&probe.strength) || !probe.position.iter().all(|v| v.is_finite()))
+    {
+        return Err("[probe]: a position, and strength from 0 to 4".into());
+    }
+    for effect in &manifest.effects_authored {
+        let at = |what: &str| format!("effect `{}`: {what}", effect.name);
+        if !layer_known(&effect.layer) {
+            return Err(at("there is no [[layer]] with its layer's id"));
+        }
+        if !safe_relative(&effect.file) || !effect.file.ends_with(".effect.json") {
+            return Err(at("its file is an `*.effect.json` inside the pack"));
+        }
+        if !effect.position.iter().all(|value| value.is_finite())
+            || !(0.0..=100.0).contains(&effect.brightness)
+        {
+            return Err(at("a position of numbers and a brightness from 0 to 100"));
+        }
+    }
+    for fire in &manifest.fires {
+        let at = |what: &str| format!("fire `{}`: {what}", fire.name);
+        if !layer_known(&fire.layer) {
+            return Err(at("there is no [[layer]] with its layer's id"));
+        }
+        if !FireSpec::KINDS.contains(&fire.kind.as_str()) {
+            return Err(at(&format!("kind is one of {}", FireSpec::KINDS.join(", "))));
+        }
+        if !fire.position.iter().chain(&fire.wind).all(|value| value.is_finite()) {
+            return Err(at("a position and a wind of numbers"));
+        }
+        if !(0.05..=20.0).contains(&fire.scale) {
+            return Err(at("scale: from 0.05 to 20"));
+        }
+        if !(0.0..=100.0).contains(&fire.brightness) {
+            return Err(at("brightness: from 0 to 100"));
+        }
+    }
+    if let Some(sky) = &manifest.sky {
+        sky.check(&manifest.view)?;
+    }
     if let Some(effects) = &manifest.effects {
+        if let Some(haze) = effects.haze {
+            haze.check()?;
+        }
         if effects
             .focus
             .is_some_and(|focus| !(focus.distance > 0.0 && focus.f_stops > 0.0))
@@ -1575,6 +2393,11 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             || !(0.0..=1.0).contains(&effects.chromatic_aberration)
         {
             return Err("effects: vignette and chromatic_aberration from 0 to 1".into());
+        }
+        if let Some(grade) = effects.grade
+            && (!(0.5..=2.0).contains(&grade.contrast) || !(0.5..=2.0).contains(&grade.gamma))
+        {
+            return Err("effects.grade: contrast and gamma from 0.5 to 2".into());
         }
     }
     if let Some(low_end) = manifest.low_end {
@@ -1695,6 +2518,22 @@ pub fn scan(root: &Path) -> (Vec<Pack>, Vec<String>) {
             .filter(|path| path.join(MANIFEST).is_file())
             .collect();
         dirs.sort();
+        if origin == Origin::Installed {
+            // Sealed packs, unless a folder of the same id is installed (a
+            // working copy of the pack wins over its sealed file).
+            for pack in scan_sealed(&folder, &mut problems) {
+                let id = &pack.manifest.id;
+                if dirs.iter().any(|dir| dir.file_name().is_some_and(|name| name == id.as_str())) {
+                    problems.push(format!(
+                        "{}: the folder `{id}` is installed too, and is the one shown",
+                        pack.dir.display()
+                    ));
+                    continue;
+                }
+                packs.retain(|other| other.manifest.id != pack.manifest.id);
+                packs.push(pack);
+            }
+        }
         for dir in dirs {
             match read(&dir, origin) {
                 Ok(pack) => {
@@ -1885,7 +2724,76 @@ fov_degrees = 2.0",
         // Without files a pack has no scene, unless a profile brings one.
         let empty = "format = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\nlicense = \"x\"\n";
         assert!(parse(empty).unwrap_err().contains("no [[file]]"));
-        assert!(parse(&format!("{empty}profile = \"bistro\"\n")).is_ok());
+        assert!(parse(&format!("{empty}profile = \"example\"\n")).is_ok());
+    }
+
+    #[test]
+    fn imported_ground_is_checked() {
+        let head = "format = 1
+id = \"a\"
+name = \"A\"
+version = \"1\"
+license = \"x\"
+";
+        let ground = |layer_extra: &str, terrain_extra: &str| {
+            format!(
+                "{head}[terrain]
+size = [100.0, 100.0]
+heightmap = \"terrain/height.png\"
+height_range = [-1.0, 4.0]
+centre = [2.0, -3.0]
+{terrain_extra}
+[[terrain.layer]]
+name = \"sand\"
+textures = \"terrain/sand\"
+extension = \"png\"
+metres = 2.0
+{layer_extra}
+"
+            )
+        };
+        let good = parse(&ground("weights = \"terrain/w_sand.png\"", "")).unwrap();
+        let terrain = good.terrain.unwrap();
+        assert_eq!(terrain.heightmap.as_deref(), Some("terrain/height.png"));
+        assert_eq!(terrain.centre, [2.0, -3.0]);
+        assert_eq!(terrain.layers[0].weights.as_deref(), Some("terrain/w_sand.png"));
+        // Left out, the ground is laid as authored; given, as a material's is.
+        assert_eq!(terrain.textured, None);
+        let laid = parse(&ground(
+            "weights = \"terrain/w_sand.png\"",
+            "textured = { cells = 0, scales_from = 40, wander = 0 }",
+        ))
+        .unwrap();
+        let laid = laid.terrain.unwrap().textured.unwrap();
+        assert_eq!((laid.cells, laid.scales_from, laid.wander), (0.0, 40.0, 0.0));
+        for (text, problem) in [
+            (
+                ground("weights = \"w.png\"", "textured = { scales_step = 1 }"),
+                "[terrain]: textured: scales_from from 0, scales_step over 1",
+            ),
+            (ground("", ""), "needs `weights`"),
+            (ground("weights = \"../w.png\"", ""), "needs `weights`"),
+            (
+                ground("weights = \"w.png\"", "height_range = [4.0, 1.0]").replace("height_range = [-1.0, 4.0]
+", ""),
+                "height_range",
+            ),
+            (ground("weights = \"w.png\"
+extension = \"tga\"", "").replace("extension = \"png\"
+", ""), "jpg or png"),
+            (
+                format!("{}[[terrain.shape]]
+kind = \"hill\"
+at = [0.0, 0.0]
+radius = 5.0
+height = 1.0
+", ground("weights = \"w.png\"", "")),
+                "no [[terrain.shape]]",
+            ),
+        ] {
+            let error = parse(&text).unwrap_err();
+            assert!(error.contains(problem), "{problem}: {error}");
+        }
     }
 
     #[test]
@@ -1939,7 +2847,9 @@ fov_degrees = 2.0",
         .unwrap();
         assert_eq!(read.water.len(), 1);
         assert_eq!(read.water[0].layer.as_deref(), Some("flood"));
-        assert_eq!(read.water[0].clarity, 1.2);
+        // Unsaid, its look is the liquid's: water's, the engine's defaults.
+        assert_eq!(read.water[0].clarity, None);
+        assert_eq!(read.water[0].liquid, None);
         assert_eq!(read.water[0].rise_seconds, 0.0);
         assert_eq!(read.water[0].swell, 0.0);
         assert!(read.floats.is_empty());
@@ -1958,7 +2868,7 @@ fov_degrees = 2.0",
         )))
         .unwrap();
         assert_eq!(read.water[0].swell, 0.6);
-        assert_eq!(read.water[0].chop, 0.7);
+        assert_eq!(read.water[0].chop, None);
         assert_eq!(read.floats.len(), 1);
         assert_eq!(read.floats[0].node, "Buoy");
         assert_eq!(read.floats[0].lean, 1.0);
@@ -1976,6 +2886,45 @@ fov_degrees = 2.0",
         // A sea with a shore and no far edge.
         let read = parse(&manifest(&format!("{sea}\nshore = true\nendless = true"))).unwrap();
         assert!(read.water[0].shore && read.water[0].endless && !read.water[0].fills);
+
+        // How it looks: unsaid, the engine's own; said, checked.
+        let plain = &parse(&manifest(sea)).unwrap().water[0];
+        assert_eq!(
+            (
+                plain.foam,
+                plain.reflect,
+                plain.reflection,
+                plain.wave_length
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            (plain.edge_foam, plain.edge_foam_depth, plain.shore_foam),
+            (None, 0.1, 1.0)
+        );
+        let read = parse(&manifest(&format!(
+            "{sea}\nfoam = 0.3\nreflect = false\nreflection = 0.6\nedge_foam = 0.2\nedge_foam_depth = 0.05\nshore_foam = 1.5\nwave_length = 3.0"
+        )))
+        .unwrap();
+        let look = &read.water[0];
+        assert_eq!(
+            (look.foam, look.reflect, look.reflection, look.wave_length),
+            (Some(0.3), Some(false), Some(0.6), Some(3.0))
+        );
+        assert_eq!(
+            (look.edge_foam, look.edge_foam_depth, look.shore_foam),
+            (Some(0.2), 0.05, 1.5)
+        );
+        assert!(wrong(&format!("{sea}\nfoam = 1.5")).contains("foam"));
+        assert!(wrong(&format!("{sea}\nreflection = -0.1")).contains("reflection"));
+        assert!(wrong(&format!("{sea}\nedge_foam = 3.0")).contains("edge_foam"));
+        assert!(wrong(&format!("{sea}\nedge_foam_depth = -1.0")).contains("edge_foam_depth"));
+        assert!(wrong(&format!("{sea}\nshore_foam = 9.0")).contains("shore_foam"));
+        assert!(wrong(&format!("{sea}\nwave_length = 0.0")).contains("wave_length"));
+        assert!(wrong(&format!("{sea}\nmirror = true")).contains("mirror"));
+        assert_eq!(WaterSheet::number_problem("waves", 0.4), None);
+        assert!(WaterSheet::number_problem("chop", 2.0).is_some());
+        assert!(WaterSheet::number_problem("clarity", f32::NAN).is_some());
 
         // Water that fills, and the springs that fill it.
         let tank = "centre = [0, 2.0, 0]\nsize = [12.0, 8.0]\nfills = true\ncell = 0.1";
@@ -1997,6 +2946,7 @@ fov_degrees = 2.0",
             .contains("`tide`")
         );
         assert!(wrong(&format!("{tank}\nswell = 0.5")).contains("fills"));
+        assert!(wrong(&format!("{tank}\nreflect = true")).contains("mirror"));
         assert!(wrong(&format!("{sea}\ncell = 0.1")).contains("cell"));
         assert!(
             wrong(&format!(
@@ -2010,6 +2960,125 @@ fov_degrees = 2.0",
             ))
             .contains("until")
         );
+    }
+
+    #[test]
+    fn a_sheet_can_be_another_liquid_and_say_what_it_changes() {
+        let manifest = |water: &str| {
+            format!(
+                "format = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\nlicense = \"x\"\n[[file]]\npath = \"a.glb\"\n[[water]]\ncentre = [0, 0, 0]\nsize = [10.0, 10.0]\n{water}"
+            )
+        };
+        let read = |water: &str| parse(&manifest(water)).map(|manifest| manifest.water[0].clone());
+        let wrong = |water: &str| read(water).unwrap_err();
+
+        // Every liquid by its name, and nothing else.
+        for liquid in WaterSheet::LIQUIDS {
+            let sheet = read(&format!("liquid = \"{liquid}\"")).unwrap();
+            assert_eq!(sheet.liquid.as_deref(), Some(liquid));
+            // What it does not say is the liquid's.
+            assert!(sheet.look_numbers().iter().all(|(_, value)| value.is_none()));
+            assert!(sheet.look_colors().iter().all(|(_, color)| color.is_none()));
+        }
+        let problem = wrong("liquid = \"magma\"");
+        assert!(problem.contains("`magma`") && problem.contains("lava"), "{problem}");
+
+        // Lava, hotter and with smaller plates than the preset; what is said
+        // is read as said.
+        let lava = read(
+            "liquid = \"lava\"\ntemperature = 1500.0\ncrust_size = 0.8\nglow = 20000.0\nviscosity = 0.9\nshimmer = 0.4\nbubbles = 0.2\nbubble_size = 0.6\ncrust = 0.7\ncrust_color = [0.05, 0.04, 0.04]\nroughness = 0.6\nior = 1.6",
+        )
+        .unwrap();
+        assert_eq!(
+            (lava.temperature, lava.crust_size, lava.glow, lava.viscosity, lava.shimmer),
+            (Some(1500.0), Some(0.8), Some(20000.0), Some(0.9), Some(0.4))
+        );
+        assert_eq!((lava.bubbles, lava.bubble_size, lava.crust), (Some(0.2), Some(0.6), Some(0.7)));
+        assert_eq!(lava.crust_color, Some([0.05, 0.04, 0.04]));
+        assert_eq!((lava.roughness, lava.ior), (Some(0.6), Some(1.6)));
+        // Green poison, its froth and its light.
+        let poison = read(
+            "liquid = \"poison\"\nfoam_color = [0.5, 1.0, 0.2]\nglow_color = [0.3, 1.0, 0.1]\ntemperature = 0.0",
+        )
+        .unwrap();
+        assert_eq!(poison.foam_color, Some([0.5, 1.0, 0.2]));
+        assert_eq!(poison.glow_color, Some([0.3, 1.0, 0.1]));
+        assert_eq!(poison.temperature, Some(0.0));
+        // The scary ones and the rest: a film, a rim, slag, silt, metal.
+        let tar = read(concat!(
+            "liquid = \"tar\"\nrim = 0.4\nrim_color = [0.1, 0.08, 0.05]\nsheen = 0.1\n",
+            "shallow_color = [0.1, 0.1, 0.1]\nsilt = 0.2\nmetallic = 0.0\nslag = 0.2\n",
+            "slag_size = 0.5\nslag_color = [0.2, 0.2, 0.2]",
+        ))
+        .unwrap();
+        assert_eq!(
+            (tar.rim, tar.sheen, tar.silt, tar.metallic),
+            (Some(0.4), Some(0.1), Some(0.2), Some(0.0))
+        );
+        assert_eq!((tar.slag, tar.slag_size), (Some(0.2), Some(0.5)));
+        assert_eq!(tar.rim_color, Some([0.1, 0.08, 0.05]));
+        assert_eq!(tar.shallow_color, Some([0.1, 0.1, 0.1]));
+        assert_eq!(tar.slag_color, Some([0.2, 0.2, 0.2]));
+        let mud = read(
+            "liquid = \"mud\"\nform = \"lumps\"\nrelief = 0.3\nrelief_size = 0.4\nrelief_speed = 0.5",
+        )
+        .unwrap();
+        assert_eq!(mud.form.as_deref(), Some("lumps"));
+        assert_eq!(
+            (mud.relief, mud.relief_size, mud.relief_speed),
+            (Some(0.3), Some(0.4), Some(0.5))
+        );
+        let problem = wrong("form = \"waves\"");
+        assert!(problem.contains("`waves`") && problem.contains("ropes"), "{problem}");
+        for liquid in ["oil", "blood", "mud", "acid", "molten_metal", "glacial", "hot_spring", "mercury"] {
+            assert!(WaterSheet::LIQUIDS.contains(&liquid));
+        }
+
+        // Each is checked.
+        for (key, bad) in [
+            ("roughness", "1.5"),
+            ("ior", "0.9"),
+            ("viscosity", "-0.1"),
+            ("glow", "-1.0"),
+            ("temperature", "300.0"),
+            ("temperature", "9000.0"),
+            ("crust", "1.2"),
+            ("crust_size", "0.0"),
+            ("bubbles", "2.0"),
+            ("bubble_size", "9.0"),
+            ("shimmer", "-0.5"),
+            ("silt", "1.5"),
+            ("sheen", "-0.1"),
+            ("metallic", "2.0"),
+            ("rim", "3.0"),
+            ("slag", "1.1"),
+            ("slag_size", "0.0"),
+            ("shallow_color", "[1.0, 1.0, 2.0]"),
+            ("rim_color", "[-1.0, 0.0, 0.0]"),
+            ("slag_color", "[0.0, 9.0, 0.0]"),
+            ("relief", "3.0"),
+            ("relief_size", "0.0"),
+            ("relief_speed", "9.0"),
+            ("trail", "8.0"),
+            ("clarity", "0.0"),
+            ("chop", "1.5"),
+            ("pace", "9.0"),
+            ("foam_color", "[1.0, 2.0, 0.0]"),
+            ("glow_color", "[-0.1, 0.0, 0.0]"),
+            ("crust_color", "[0.0, 0.0, 1.5]"),
+            ("color", "[0.0, 0.0, 7.0]"),
+        ] {
+            let problem = wrong(&format!("liquid = \"lava\"\n{key} = {bad}"));
+            assert!(problem.contains(key), "{key} = {bad}: {problem}");
+        }
+        assert!(wrong("glow = nan").contains("not one"));
+        assert!(wrong("boil = 1.0").contains("boil"));
+        // And the same checks for the dev API.
+        assert_eq!(WaterSheet::number_problem("temperature", 0.0), None);
+        assert_eq!(WaterSheet::number_problem("glow", 30_000.0), None);
+        assert!(WaterSheet::number_problem("crust", 1.1).is_some());
+        assert!(WaterSheet::color_problem("foam_color", [0.5, 0.5, 0.5]).is_none());
+        assert!(WaterSheet::liquid_problem("poison").is_none());
     }
 
     #[test]
@@ -2390,24 +3459,85 @@ optional = {optional}
         // Its second camera goes along the front of it and back.
         let orbit = range.cameras[1].orbit.expect("a camera that moves");
         assert!(orbit.inwards && orbit.swing_deg > 0.0);
-        assert!(read.iter().any(|manifest| manifest.id == "classroom"));
+        // The Classroom, Sponza and the Forest were retired on 2026-12-14 (kept as
+        // paks outside the repository), and the other demos are packs installed
+        // into `packs/` or downloaded: only the Proving Ground ships.
+        assert_eq!(read.len(), 1);
+    }
 
-        // The Harbour ships whole too: a sea with a swell and a shore, a
-        // basin that fills from its springs, and what floats on both.
-        let harbour = read
-            .iter()
-            .find(|manifest| manifest.id == "harbour")
-            .expect("the Harbour ships");
-        for file in &harbour.files {
-            assert!(shipped.join("harbour").join(&file.path).is_file());
-        }
-        let sea = &harbour.water[0];
-        assert!(sea.swell > 0.0 && sea.shore && sea.endless && !sea.fills);
-        let basin = &harbour.water[1];
-        assert!(basin.fills && basin.filled_to.is_none());
-        assert!(harbour.springs.iter().any(|spring| spring.rate > 0.0));
-        assert!(harbour.springs.iter().any(|spring| spring.rate < 0.0));
-        assert!(harbour.floats.iter().any(|float| float.stirs > 0.0));
-        assert!(harbour.floats.iter().any(|float| float.keel > 0.0));
+    #[test]
+    fn a_sky_picture_and_haze_are_read_and_have_to_make_sense() {
+        let manifest = |more: &str| {
+            format!(
+                "format = 1
+id = \"a\"
+name = \"A\"
+version = \"1\"
+license = \"x\"
+{more}
+[[file]]
+path = \"a.glb\""
+            )
+        };
+        let read = parse(&manifest(
+            "[sky]
+hdri = \"sky/sky.ktx2\"
+light = \"sky/sky_light.ktx2\"
+brightness = 5556.0
+yaw_deg = 165.6
+[effects.haze]
+density = 0.00096
+height = -7.84
+falloff = 0.01386
+color = [0.24, 0.33, 0.45]
+brightness = 5556.0
+second = { density = 0.0001, height = -3.2, falloff = 0.12 }",
+        ))
+        .unwrap();
+        let sky = read.sky.unwrap();
+        assert_eq!(sky.hdri, "sky/sky.ktx2");
+        assert_eq!(sky.light.as_deref(), Some("sky/sky_light.ktx2"));
+        assert_eq!((sky.brightness, sky.yaw_deg), (5556.0, 165.6));
+        // A picture of a sky has its own clouds.
+        assert!(!sky.clouds);
+        let haze = read.effects.unwrap().haze.unwrap();
+        assert_eq!(haze.color, [0.24, 0.33, 0.45]);
+        // Thinner going up, both layers.
+        let low = haze.density_at(-7.84);
+        assert!((low - (0.00096 + 0.0001 * (-0.12_f32 * -4.64).exp())).abs() < 1e-7);
+        assert!(haze.density_at(50.0) < haze.density_at(0.0));
+
+        // The least: a picture and a density.
+        let least = parse(&manifest(
+            "[sky]
+hdri = \"sky.ktx2\"
+[effects.haze]
+density = 0.001",
+        ))
+        .unwrap();
+        assert!(least.sky.as_ref().unwrap().light.is_none());
+        assert_eq!(least.sky.unwrap().brightness, 5000.0);
+        let haze = least.effects.unwrap().haze.unwrap();
+        assert_eq!((haze.falloff, haze.color), (0.0, [1.0, 1.0, 1.0]));
+        assert_eq!(haze.density_at(100.0), 0.001);
+
+        let wrong = |more: &str| parse(&manifest(more)).unwrap_err();
+        assert!(wrong("[sky]\nhdri = \"sky.hdr\"").contains("ktx2"));
+        assert!(wrong("[sky]\nhdri = \"../sky.ktx2\"").contains("inside the pack"));
+        assert!(wrong("[sky]\nhdri = \"a.ktx2\"\nlight = \"b.png\"").contains("ktx2"));
+        assert!(wrong("[sky]\nhdri = \"a.ktx2\"\nbrightness = 0.0").contains("brightness"));
+        assert!(wrong("[sky]\nhdri = \"a.ktx2\"\nyaw_deg = 400.0").contains("yaw_deg"));
+        assert!(
+            wrong("[view]\ninterior = true\n[sky]\nhdri = \"a.ktx2\"").contains("interior")
+        );
+        assert!(wrong("[sky]\nhdri = \"a.ktx2\"\nturn = 1.0").contains("unknown field"));
+        assert!(wrong("[effects.haze]\ndensity = -0.1").contains("effects.haze"));
+        assert!(wrong("[effects.haze]\ndensity = 0.01\nfalloff = 20.0").contains("falloff"));
+        assert!(
+            wrong("[effects.haze]\ndensity = 0.01\nsecond = { density = 2.0 }")
+                .contains("effects.haze")
+        );
+        assert!(wrong("[effects.haze]\ndensity = 0.01\ncolor = [-1.0, 0.0, 0.0]").contains("color"));
+        assert!(wrong("[effects.haze]\ndensity = 0.01\nstart = 10.0").contains("unknown field"));
     }
 }

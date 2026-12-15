@@ -191,26 +191,27 @@ and `bevy_camera`.
 
 ## Measured against ray-traced occlusion
 
-The Bistro demo can trace the ambient occlusion against the scene's triangles
-(`BISTRO_AO_REFERENCE=1`, see [bistro.md](bistro.md)): cosine-weighted rays as
+The demo can trace the ambient occlusion against the scene's triangles
+(`BRT_AO_REFERENCE=1`, see [demo.md](demo.md)): cosine-weighted rays as
 long as CORTAO's radius, with cut-out foliage tested against its alpha. The
 picture lit with that occlusion is the reference. The numbers are each
-technique's picture brightness relative to it, in regions of two views
+technique's picture brightness relative to it, in regions of two views of a
+large dense test scene that has since been removed from the project
 (1600x900, 0.75 m radius, 2026-12-06). 1.000 is the reference, below it is too
 dark.
 
 | Region | No AO | CORTAO, slope 4 | CORTAO, slope 2 | CORTAO, slope 1 | Bevy VBAO | CACAO |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Terrace: hedge | 1.307 | 0.880 | 0.929 | 1.009 | 1.035 | 1.079 |
-| Terrace: second hedge | 1.290 | 0.913 | 0.963 | 1.041 | 1.064 | 1.120 |
-| Terrace: tree | 1.186 | 0.982 | 1.005 | 1.047 | 1.052 | 1.065 |
-| Terrace: wall | 1.188 | 0.960 | 0.985 | 1.029 | 0.997 | 1.036 |
-| Terrace: doorway | 1.232 | 1.007 | 1.041 | 1.093 | 1.078 | 1.110 |
-| Courtyard: hedge | 1.241 | 0.935 | 0.981 | 1.050 | 1.037 | 1.079 |
-| Courtyard: trees | 1.160 | 1.003 | 1.025 | 1.061 | 1.043 | 1.058 |
-| Courtyard: shop front | 1.066 | 1.010 | 1.018 | 1.028 | 1.001 | 0.998 |
-| Courtyard: wall | 1.168 | 1.011 | 1.024 | 1.056 | 0.976 | 0.985 |
-| Courtyard: street | 1.022 | 0.998 | 1.003 | 1.008 | 0.927 | 0.974 |
+| View 1: hedge | 1.307 | 0.880 | 0.929 | 1.009 | 1.035 | 1.079 |
+| View 1: second hedge | 1.290 | 0.913 | 0.963 | 1.041 | 1.064 | 1.120 |
+| View 1: tree | 1.186 | 0.982 | 1.005 | 1.047 | 1.052 | 1.065 |
+| View 1: wall | 1.188 | 0.960 | 0.985 | 1.029 | 0.997 | 1.036 |
+| View 1: doorway | 1.232 | 1.007 | 1.041 | 1.093 | 1.078 | 1.110 |
+| View 2: hedge | 1.241 | 0.935 | 0.981 | 1.050 | 1.037 | 1.079 |
+| View 2: trees | 1.160 | 1.003 | 1.025 | 1.061 | 1.043 | 1.058 |
+| View 2: shop front | 1.066 | 1.010 | 1.018 | 1.028 | 1.001 | 0.998 |
+| View 2: wall | 1.168 | 1.011 | 1.024 | 1.056 | 0.976 | 0.985 |
+| View 2: street | 1.022 | 0.998 | 1.003 | 1.008 | 0.927 | 0.974 |
 | Sum of the differences, 16 regions | | 0.42 | 0.35 | 0.56 | 0.48 | 0.64 |
 | Largest difference | | 12% | 7% | 9% | 8% | 12% |
 
@@ -221,7 +222,7 @@ dark.
   surface seen at an angle and wrong for leaf cards, whose normals are
   unrelated to how much of them a pixel sees.
 - `max_slope_compensation: 2.0` halves that excess for 1% on solid geometry
-  and has the smallest total difference. The Bistro demo uses 2; the default
+  and has the smallest total difference. The demo uses 2; the default
   of this crate stays at the reference's 4.
 - What is left on hedges at 2 (2 to 9% depending on the hedge) was looked
   into on 2026-12-06 and stays. Telling leaf cards from surfaces by the
@@ -243,7 +244,7 @@ With `half_resolution` the picture under TAA is the same to within 0.2% of
 brightness in every region measured.
 
 HBAO was added after these measurements and is in neither table. Against
-the same reference in the Courtyard view alone (RX 6850M XT, Vulkan,
+the same reference in view 2 alone (RX 6850M XT, Vulkan,
 1600x900, 2026-12-06, CORTAO at slope 2, CACAO and HBAO at half resolution):
 
 | Region | No AO | CORTAO | HBAO | CACAO |

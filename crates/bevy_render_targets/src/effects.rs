@@ -27,7 +27,9 @@
 //! The component owns the Bevy components it stands for: taking a field back to nothing takes
 //! Bevy's component off the camera, also one the application put there itself.
 
+use bevy::camera::Exposure;
 use bevy::light::{FogVolume, VolumetricFog, VolumetricLight};
+use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
 use bevy::post_process::effect_stack::{ChromaticAberration, Vignette};
 use bevy::post_process::motion_blur::MotionBlur;
@@ -44,6 +46,9 @@ pub struct CameraEffects {
     pub motion_blur: Option<Shutter>,
     /// Fog with depth around the view, and the sun's shafts in it.
     pub air: Option<Air>,
+    /// Haze over distance, thinner higher up: Bevy's distance fog, as an Unreal level's
+    /// exponential height fog.
+    pub haze: Option<Haze>,
     /// How much the picture darkens towards its corners, from 0 (not at all) to 1.
     pub vignette: f32,
     /// How far the colours part towards the picture's edge, from 0 (not at all); 0.02 is
@@ -134,6 +139,94 @@ impl Default for Air {
     }
 }
 
+/// Haze: what the air takes from the light of what is far off, and the light it gives in its
+/// place. At height `y` it takes `density * e^(-falloff * (y - height))` of the light in each
+/// metre (plus the second layer's), and what is `d` metres off keeps `e^(-that * d)` of it.
+///
+/// It is Bevy's [`DistanceFog`] (exponential), which is as thick along the whole of a view's
+/// way as at its start: the thickness is taken at the camera's height, every frame. Unreal
+/// integrates its height fog along the way, so looking down from high up or up into the sky
+/// differs; along the ground, where a level is seen from, the two agree. The sky (a skybox
+/// or the atmosphere) is not hazed.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Clone, PartialEq)]
+pub struct Haze {
+    /// How much of the light it takes in each metre at `height`.
+    pub density: f32,
+    /// The height (y, metres) `density` is at.
+    pub height: f32,
+    /// How quickly it thins going up, in each metre.
+    pub falloff: f32,
+    /// A second layer on top: density, height and falloff.
+    pub second: Option<Vec3>,
+    /// The colour of its light, linear.
+    pub color: Color,
+    /// How bright `color` 1 is, in cd/m² (nits).
+    pub brightness: f32,
+}
+
+impl Haze {
+    /// How much of the light it takes in each metre at height `y`.
+    pub fn density_at(&self, y: f32) -> f32 {
+        let layer = |density: f32, height: f32, falloff: f32| {
+            density * (-falloff * (y - height)).clamp(-80.0, 80.0).exp()
+        };
+        layer(self.density, self.height, self.falloff)
+            + self
+                .second
+                .map_or(0.0, |second| layer(second.x, second.y, second.z))
+    }
+
+    /// The distance fog of a camera at height `eye_y`, with `exposure` (Bevy's
+    /// [`Exposure::exposure`]) and the share `light` of its light that the daylight gives
+    /// ([`HazeLight`]). Bevy's fog colour is what reaches the sensor, not exposed by the
+    /// shader, so it is exposed here.
+    pub fn fog(&self, eye_y: f32, exposure: f32, light: f32) -> DistanceFog {
+        let color = self.color.to_linear() * (self.brightness * exposure * light.max(0.0));
+        DistanceFog {
+            color: Color::linear_rgb(color.red, color.green, color.blue),
+            // No glow towards the sun: it reads every directional light's shadow map for
+            // every pixel, and the converted Unreal levels have none (directional inscattering 0).
+            directional_light_color: Color::NONE,
+            directional_light_exponent: 8.0,
+            falloff: FogFalloff::Exponential {
+                density: self.density_at(eye_y),
+            },
+        }
+    }
+}
+
+/// The share of a [`Haze`]'s light that the daylight gives now: 1 by day (the default, when
+/// a camera has none), less at dusk, near 0 at night. The application keeps it with its sun.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Clone, PartialEq)]
+pub struct HazeLight(pub f32);
+
+/// The fog a camera's [`Haze`] makes now, kept by this module for every camera that has haze.
+/// It is also the camera's [`DistanceFog`], unless the camera is [`HazeElsewhere`].
+#[derive(Component, Clone, Debug)]
+pub struct HazeFog(pub DistanceFog);
+
+/// The camera's [`DistanceFog`] is someone else's to write (bevy_render_weather's, which
+/// lays its weather over a clear day's fog): the haze is only kept in [`HazeFog`], for them.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct HazeElsewhere;
+
+/// The camera's [`DistanceFog`] is the haze's: this module put it there.
+#[derive(Component)]
+struct HazeOwnsFog;
+
+/// Whether two distance fogs look the same, as far as [`Haze::fog`] sets them.
+fn same_fog(a: &DistanceFog, b: &DistanceFog) -> bool {
+    let density = |fog: &DistanceFog| match fog.falloff {
+        FogFalloff::Exponential { density } => Some(density),
+        _ => None,
+    };
+    a.color == b.color
+        && a.directional_light_color == b.directional_light_color
+        && density(a) == density(b)
+}
+
 /// The picture's colour, as a grader would set it. Neutral by default.
 ///
 /// There is no contrast here, though Bevy has one. Bevy's is `0.5 + (colour - 0.5) * contrast`
@@ -151,6 +244,13 @@ pub struct Grade {
     pub tint: f32,
     /// How much colour there is: 0 is grey, 1 as it is.
     pub saturation: f32,
+    /// Contrast as Unreal's colour grading has it: about middle grey, on a log scale, so the
+    /// darks go darker without anything going black: `(x / 0.18)^contrast * 0.18`. 1 is none;
+    /// the converted Unreal levels use 1.1 to 1.35. Not Bevy's own contrast (see above).
+    pub contrast: f32,
+    /// Unreal's colour gamma, after the contrast: `x^(1 / gamma)`. 1 is none; under 1
+    /// darkens the middle tones.
+    pub gamma: f32,
 }
 
 impl Default for Grade {
@@ -159,7 +259,20 @@ impl Default for Grade {
             temperature: 0.0,
             tint: 0.0,
             saturation: 1.0,
+            contrast: 1.0,
+            gamma: 1.0,
         }
+    }
+}
+
+impl Grade {
+    /// Bevy's section gamma and gain that make [`Grade::contrast`] and [`Grade::gamma`]:
+    /// Bevy grades `(x * gain)^(1 / gamma)`, and Unreal's
+    /// `((x / 0.18)^c * 0.18)^(1 / g)` is that with gamma `g / c` and gain `0.18^((1 - c) / c)`.
+    pub fn bevy_gamma_and_gain(&self) -> (f32, f32) {
+        let contrast = self.contrast.max(0.01);
+        let gamma = self.gamma.max(0.01);
+        (gamma / contrast, 0.18_f32.powf((1.0 - contrast) / contrast))
     }
 }
 
@@ -185,7 +298,7 @@ impl Plugin for CameraEffectsPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<CameraEffects>().add_systems(
             PostUpdate,
-            (apply_camera_effects, drop_camera_effects, keep_air).chain(),
+            (apply_camera_effects, drop_camera_effects, keep_air, keep_haze).chain(),
         );
     }
 }
@@ -257,6 +370,12 @@ fn apply_camera_effects(
             grading.global.temperature = effects.grade.temperature;
             grading.global.tint = effects.grade.tint;
             grading.global.post_saturation = effects.grade.saturation;
+            // The same in the shadows, the middle and the highlights: a curve over all of it.
+            let (gamma, gain) = effects.grade.bevy_gamma_and_gain();
+            for section in [&mut grading.shadows, &mut grading.midtones, &mut grading.highlights] {
+                section.gamma = gamma;
+                section.gain = gain;
+            }
         };
         match grading {
             Some(mut grading) => grade(&mut grading),
@@ -291,6 +410,9 @@ fn drop_camera_effects(
             grading.global.temperature = neutral.global.temperature;
             grading.global.tint = neutral.global.tint;
             grading.global.post_saturation = neutral.global.post_saturation;
+            grading.shadows = neutral.shadows;
+            grading.midtones = neutral.midtones;
+            grading.highlights = neutral.highlights;
         }
     }
 }
@@ -374,9 +496,145 @@ fn keep_air(
     }
 }
 
+/// The distance fog of each camera with [`Haze`], at the camera's height and exposure, every
+/// frame; taken off again (only where this module put it) when the haze goes.
+#[allow(clippy::type_complexity)]
+fn keep_haze(
+    mut commands: Commands,
+    mut cameras: Query<
+        (
+            Entity,
+            Option<&CameraEffects>,
+            &GlobalTransform,
+            Option<&Exposure>,
+            Option<&HazeLight>,
+            Option<&mut HazeFog>,
+            Option<&mut DistanceFog>,
+            Has<HazeElsewhere>,
+            Has<HazeOwnsFog>,
+        ),
+        Or<(With<CameraEffects>, With<HazeFog>, With<HazeOwnsFog>)>,
+    >,
+) {
+    for (camera, effects, at, exposure, light, kept, fog, elsewhere, owned) in &mut cameras {
+        let Some(haze) = effects.and_then(|effects| effects.haze) else {
+            if kept.is_some() {
+                commands.entity(camera).remove::<HazeFog>();
+            }
+            if owned {
+                commands.entity(camera).remove::<(DistanceFog, HazeOwnsFog)>();
+            }
+            continue;
+        };
+        let wanted = haze.fog(
+            at.translation().y,
+            exposure.copied().unwrap_or_default().exposure(),
+            light.map_or(1.0, |light| light.0),
+        );
+        match kept {
+            Some(mut kept) => {
+                if !same_fog(&kept.0, &wanted) {
+                    kept.0 = wanted.clone();
+                }
+            }
+            None => {
+                commands.entity(camera).insert(HazeFog(wanted.clone()));
+            }
+        }
+        if elsewhere {
+            if owned {
+                commands.entity(camera).remove::<HazeOwnsFog>();
+            }
+            continue;
+        }
+        match fog {
+            Some(mut fog) => {
+                if !same_fog(&fog, &wanted) {
+                    *fog = wanted;
+                }
+                if !owned {
+                    commands.entity(camera).insert(HazeOwnsFog);
+                }
+            }
+            None => {
+                commands.entity(camera).insert((wanted, HazeOwnsFog));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn haze_is_distance_fog_at_the_view_s_height_exposed_and_lit_by_day() {
+        let mut app = app();
+        let haze = Haze {
+            density: 0.001,
+            height: -8.0,
+            falloff: 0.0139,
+            second: None,
+            color: Color::linear_rgb(0.24, 0.33, 0.45),
+            brightness: 5556.0,
+        };
+        let camera = app
+            .world_mut()
+            .spawn((
+                CameraEffects {
+                    haze: Some(haze),
+                    ..default()
+                },
+                Transform::from_xyz(0.0, 2.0, 0.0),
+                GlobalTransform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+                Exposure { ev100: 11.29 },
+            ))
+            .id();
+        app.update();
+        let fog = app.world().get::<DistanceFog>(camera).expect("the haze's fog");
+        let FogFalloff::Exponential { density } = fog.falloff else {
+            panic!("exponential fog");
+        };
+        // The thickness at the camera's height, 10 metres over the haze's own.
+        assert!((density - 0.001 * (-0.139_f32).exp()).abs() < 1e-7);
+        // Its light as the sensor gets it: 5556 nits of 0.33 at EV100 11.29 is about 0.61.
+        let green = fog.color.to_linear().green;
+        assert!((green - 0.33 * 5556.0 * Exposure { ev100: 11.29 }.exposure()).abs() < 1e-4);
+        assert!((green - 0.61).abs() < 0.01, "{green}");
+        // Higher up it thins; at night it gives no light.
+        app.world_mut()
+            .entity_mut(camera)
+            .insert((
+                GlobalTransform::from_translation(Vec3::new(0.0, 100.0, 0.0)),
+                HazeLight(0.0),
+            ));
+        app.update();
+        let fog = app.world().get::<DistanceFog>(camera).unwrap();
+        let FogFalloff::Exponential { density: high } = fog.falloff else {
+            panic!("exponential fog");
+        };
+        assert!(high < density * 0.3);
+        assert_eq!(fog.color.to_linear().green, 0.0);
+
+        // A camera whose fog is someone else's keeps the haze in `HazeFog` only.
+        app.world_mut().entity_mut(camera).insert(HazeElsewhere);
+        app.world_mut().entity_mut(camera).remove::<DistanceFog>();
+        app.update();
+        assert!(app.world().get::<DistanceFog>(camera).is_none());
+        assert!(app.world().get::<HazeFog>(camera).is_some());
+
+        // No haze: no fog of the haze's, and a fog that is someone else's stays.
+        app.world_mut().entity_mut(camera).remove::<HazeElsewhere>();
+        app.update();
+        assert!(app.world().get::<DistanceFog>(camera).is_some());
+        app.world_mut().get_mut::<CameraEffects>(camera).unwrap().haze = None;
+        app.update();
+        assert!(app.world().get::<DistanceFog>(camera).is_none());
+        assert!(app.world().get::<HazeFog>(camera).is_none());
+        app.world_mut().entity_mut(camera).insert(DistanceFog::default());
+        app.update();
+        assert!(app.world().get::<DistanceFog>(camera).is_some());
+    }
 
     fn app() -> App {
         let mut app = App::new();
@@ -450,11 +708,37 @@ mod tests {
         let grading = app.world().get::<ColorGrading>(camera).unwrap();
         assert_eq!(grading.global.temperature, 0.2);
         assert_eq!(grading.global.post_saturation, 0.8);
+        // No contrast asked: Bevy's sections stay neutral.
+        assert_eq!(grading.midtones.gamma, 1.0);
+        assert!((grading.midtones.gain - 1.0).abs() < 1e-6);
         app.world_mut().entity_mut(camera).remove::<CameraEffects>();
         app.update();
         let grading = app.world().get::<ColorGrading>(camera).unwrap();
         assert_eq!(grading.global.temperature, 0.0);
         assert_eq!(grading.global.post_saturation, 1.0);
+    }
+
+    #[test]
+    fn unreal_contrast_keeps_middle_grey_and_never_goes_black() {
+        let grade = Grade {
+            contrast: 1.3,
+            gamma: 0.95,
+            ..Grade::default()
+        };
+        let (gamma, gain) = grade.bevy_gamma_and_gain();
+        let bevy = |x: f32| (x * gain).powf(1.0 / gamma);
+        let unreal = |x: f32| ((x / 0.18).powf(1.3) * 0.18).powf(1.0 / 0.95);
+        for x in [0.001_f32, 0.01, 0.05, 0.18, 0.5, 1.0, 4.0, 40.0] {
+            assert!((bevy(x) - unreal(x)).abs() <= 1e-4 * unreal(x).max(1.0), "{x}");
+            assert!(bevy(x) > 0.0);
+        }
+        // Without gamma, middle grey stays where it is.
+        let (gamma, gain) = Grade {
+            contrast: 1.3,
+            ..Grade::default()
+        }
+        .bevy_gamma_and_gain();
+        assert!(((0.18 * gain).powf(1.0 / gamma) - 0.18).abs() < 1e-5);
     }
 
     #[test]

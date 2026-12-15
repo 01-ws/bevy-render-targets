@@ -6,7 +6,7 @@ of four kinds, a floor with depth in it, marks laid on a wall. The Gallery is
 made for those: surfaces side by side, each next to the same thing
 without it.
 
-It is not a demo of its own. It ships with the demo as one of the two yards
+It is not a demo of its own. It ships with the demo as one of the three yards
 of the Proving Ground (`assets/packs/proving-ground`,
 `--scene proving-ground`). The Range is about the origin. The manifest moves
 the Gallery whole, 36 m to the Range's right and 8 m back, against the same

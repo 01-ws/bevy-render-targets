@@ -6,22 +6,22 @@ changes each setting live, the way the keyboard and the menus do, lets
 temporal history settle, measures frame times, saves a screenshot and writes
 one JSON line per capture. Then it exits. Relaunch only to change the GPU or
 the graphics API. A plan runs on the scene the demo opens on: the Proving
-Ground, unless `--scene <id>` or `BISTRO_SCENE=<id>` names another
+Ground, unless `--scene <id>` or `BRT_SCENE=<id>` names another
 ([packs.md](packs.md)).
 
 `cargo xtask fidelity` then compares two runs (two GPUs, two APIs, two
 builds) screenshot by screenshot.
 
 ```powershell
-$env:BISTRO_PLAN = "scripts/plans/smoke.toml"
-$env:BISTRO_PLAN_OUT = "captures/rtx4090-vulkan/smoke.jsonl"   # optional
+$env:BRT_PLAN = "scripts/plans/smoke.toml"
+$env:BRT_PLAN_OUT = "captures/rtx4090-vulkan/smoke.jsonl"   # optional
 $env:WGPU_BACKEND = "vulkan"                                      # optional
-cargo run -p bistro_demo --release
+cargo run -p demo --release
 cargo xtask fidelity captures/rtx4090-vulkan/smoke.jsonl captures/rx6850m-dx12/smoke.jsonl --out smoke-report.md
 ```
 
-The code: `crates/bistro_demo/src/capture_plan.rs` (the file format, checked
-before the window opens), `crates/bistro_demo/src/capture.rs` (the run and
+The code: `crates/demo/src/capture_plan.rs` (the file format, checked
+before the window opens), `crates/demo/src/capture.rs` (the run and
 determinism mode), `xtask/src/fidelity.rs` (the comparison).
 
 ## The plan file
@@ -30,7 +30,7 @@ TOML. Top-level keys, all optional:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `deterministic` | `false` | Determinism mode (below). `BISTRO_DETERMINISTIC=1` turns it on too |
+| `deterministic` | `false` | Determinism mode (below). `BRT_DETERMINISTIC=1` turns it on too |
 | `output` | none | `[width, height]` in physical pixels: the window's size, and so the screenshots'. See "Output size" |
 | `fullscreen` | `true` | Borderless fullscreen at the monitor's size. `false`: a window, of `output` if given (below the desktop's work area only) |
 | `exclusive` | `false` | Allows an `output` the monitor is not: exclusive fullscreen, a display mode switch that only NVIDIA on Vulkan has survived (see "Output size"). Without it such an `output` stops the plan |
@@ -38,8 +38,8 @@ TOML. Top-level keys, all optional:
 | `exposure` | `"fixed"` | `"metered"` meters each camera with auto exposure and freezes it (see "Exposure"); `metering = { ... }` sets how |
 | `exposure_from` | none | With metered exposure: another run's `.jsonl`, whose metered EV100 per camera is taken instead of metering (see "Exposure") |
 | `strict` | `false` | A setting this machine cannot run fails the plan (exit 3) instead of being set and recorded as not running; so does an upscaler that failed at run time |
-| `warmup_seconds` | `10` | Seconds after the scene is ready to render (the loading screen's readiness: files loaded, scenes placed, uploads done, pipelines compiled, the street's reflections taken, 10 calm frames; see `docs/bistro.md`, "Loading screen") before the first step: upscaler history and exposure settle |
-| `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BISTRO_PLAN_OUT` wins |
+| `warmup_seconds` | `10` | Seconds after the scene is ready to render (the loading screen's readiness: files loaded, scenes placed, uploads done, pipelines compiled, a pack probe's cubemap taken, 10 calm frames; see `docs/demo.md`, "Loading screen") before the first step: upscaler history and exposure settle |
+| `out` | `<plan>.jsonl` next to the plan | Where the lines go (relative to the plan). `BRT_PLAN_OUT` wins |
 | `screenshots` | `<out without .jsonl>/` | The folder for `<capture name>.png` (relative to the plan) |
 | `[defaults]` | | What `settle`, `capture` and `matrix` steps leave out: `settle_frames` (60), `settle_seconds` (1.0), `settle_max_seconds` (30), `settle_until_stable` (false), `settle_stable_threshold` (0.05), `capture_frames` (240) |
 | `[[step]]` | | The steps, in order. At least one capture |
@@ -56,12 +56,12 @@ Changes settings; what it leaves out stays as it is. Every key is optional:
 
 | Key | Values | Same path as |
 | --- | --- | --- |
-| `camera` | `0` to `6`: the shown scene's static cameras, by number. In the Bistro: Bookshop, Courtyard, Le Paris Club, Terrace, Archway, Bar, Dining room (5 and 6 are inside and missing with `BISTRO_NO_INTERIOR`: the step fails) | The Static camera row: the camera jumps there, a `CameraCut` resets TAA and upscaler history, free movement stops |
-| `ao` | `cortao`, `vbao` (`gtao`), `cacao`, `hbao`, `off` | `O` / the Ambient occlusion row (`BISTRO_AO` names) |
-| `upscaler` | `off`, `fsr1`, `fsr31` (`fsr`), `fsr4`, `xess`, `dlss`, `metalfx` | `U` / the Anti-aliasing row (`BISTRO_UPSCALER` names) |
-| `quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | `Y` / the Upscaler quality row (`BISTRO_QUALITY` names) |
+| `camera` | `0` and up: the shown scene's static cameras (its pack's `[[camera]]` entries), by number. A number the scene does not have fails the step | The Static camera row: the camera jumps there, a `CameraCut` resets TAA and upscaler history, free movement stops |
+| `ao` | `cortao`, `vbao` (`gtao`), `cacao`, `hbao`, `off` | `O` / the Ambient occlusion row (`BRT_AO` names) |
+| `upscaler` | `off`, `fsr1`, `fsr31` (`fsr`), `fsr4`, `xess`, `dlss`, `metalfx` | `U` / the Anti-aliasing row (`BRT_UPSCALER` names) |
+| `quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | `Y` / the Upscaler quality row (`BRT_QUALITY` names) |
 | `lighting` | `raster` | `L` / the Lighting row. Solari is manual only; the regression plans do not use it |
-| `present` | `vsync`, `relaxed`, `mailbox`, `immediate` | The VSync row (`BISTRO_PRESENT` names); the window follows it live |
+| `present` | `vsync`, `relaxed`, `mailbox`, `immediate` | The VSync row (`BRT_PRESENT` names); the window follows it live |
 | `auto_exposure` | `true`, `false` | The Auto exposure row |
 | `time_hours` | `0` to `24` | The day/night clock held at that hour on the default arc, clock stopped: how the tour holds the sky |
 
@@ -78,7 +78,7 @@ settle = { frames = 90, seconds = 1.5, until_stable = true, max_seconds = 20 }
 ```
 
 Waits until at least `frames` frames **and** `seconds` seconds have passed,
-and the street's reflection cubemap is finished (it is retaken when the light
+and a pack probe's cubemap is finished (it is retaken when the light
 changes). Let TAA,
 upscalers and denoisers converge after a change or a camera cut.
 
@@ -149,7 +149,7 @@ reference in a matrix of its own rather than crossing `off` with qualities
 ## What runs, and what is recorded
 
 A setting the machine cannot run (DLSS on AMD, FSR 4 without its runtime) is **set anyway** and recorded as not running,
-as when the demo starts with it from a `BISTRO_*` variable. The menus show
+as when the demo starts with it from a `BRT_*` variable. The menus show
 the same. The line then says what ran instead and why. `strict = true`
 stops the plan instead.
 
@@ -164,8 +164,8 @@ From the bench: `label` (the capture name), `demo_version`,
 viewport: the output size; the upscaler's render size is not recorded),
 `upscaler_unavailable`, `upscaler_failed`, `xess_version`,
 `fsr_provider`, `frames`, `mean_ms`, `fps`, `p50_ms`, `p95_ms`, `p99_ms`,
-`fps_1pct_low`, `max_ms`, `frame_ms` (with `BISTRO_BENCH_FRAMES=1`), `gpu_ms`
-and `gpu_total_ms` (with `BISTRO_GPU_TIMINGS=1`), `cpu_ms`, `cpu_phases`,
+`fps_1pct_low`, `max_ms`, `frame_ms` (with `BRT_BENCH_FRAMES=1`), `gpu_ms`
+and `gpu_total_ms` (with `BRT_GPU_TIMINGS=1`), `cpu_ms`, `cpu_phases`,
 `lighting_running`, `solari_denoiser_running`, `solari_denoiser_unavailable`.
 
 From the plan: `step` (the capture name), `step_index` (in the expanded
@@ -179,7 +179,7 @@ set up: `borderless fullscreen`, `exclusive fullscreen 1920x1080 at 60.000 Hz,
 32 bit`, `windowed 1920x1080`...), `blank_frame` (the screenshot is black
 or one flat colour: block luma mean under 1, or blocks within half a level;
 the log warns, and a strict plan stops), `camera` and `camera_name`, `settled`
-(`frames`, `seconds`, `reflections`: whether the street's cubemap was
+(`frames`, `seconds`, `reflections`: whether a pack probe's cubemap was
 finished, `converged`, and with `until_stable` an `until_stable` object:
 `still`, `samples`, the last `changes` between samples and `luma_first`,
 `luma_last`, block-luma means in 8-bit levels), `converged` (also at the top
@@ -201,7 +201,7 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
 
 - `0`: every step ran.
 - `2`: the plan does not read or is invalid (before the window opens), or a
-  bench variable (`BISTRO_BENCH_SECONDS`, `BISTRO_BENCH_MOTION=tour`,
+  bench variable (`BRT_BENCH_SECONDS`, `BRT_BENCH_MOTION=tour`,
   `--benchmark`) is set alongside.
 - `3`: a step could not be carried out: a camera that is not in the scene,
   a strict plan's setting that cannot run, an `output` the monitor is not
@@ -211,9 +211,9 @@ Each line is also printed as `CAPTURE {...}`; the end as `PLAN done`.
   a rendering error (the swapchain refusing an exclusive mode, a surface
   lost on the mode change: the plan replaces Bevy's render error handler),
   a panic (a hook prints the panic, then exits 3), or no frame for 60 s;
-  and a scene that is not ready to render within `BISTRO_READY_TIMEOUT`
+  and a scene that is not ready to render within `BRT_READY_TIMEOUT`
   seconds (120 by default): the message names what was still pending
-  ("error: BISTRO_PLAN step 1: the scene was not ready to render after
+  ("error: BRT_PLAN step 1: the scene was not ready to render after
   120 s, still pending: pipelines (2140 ready, 12 compiling)").
 
 A plan never hangs once it is over. If the app has not quit 10 s after the
@@ -223,16 +223,16 @@ dropped the app's exit code, and a failed plan could exit 0.
 
 Frames are presented without vsync and without the FPS limit while a plan
 runs (the VSync and FPS limit rows are set as the plan starts), as a
-benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
+benchmark does, unless `BRT_PRESENT` is set or a step sets `present`.
 
 ## Exposure
 
 `exposure` (plan level) says how the camera is exposed:
 
-- `"fixed"` (the default): the camera's exposure as the demo starts
-  (`BISTRO_EXPOSURE`, or the day clock's with `time_hours`), auto exposure as
-  the steps set it (off in determinism mode). Interiors are dark: the
-  exposure is the street's by day (the bar's block luma is about 7.5 of 255).
+- `"fixed"` (the default): the camera's exposure as the scene opens (its
+  pack's, or the day clock's with `time_hours`), auto exposure as the steps
+  set it (off in determinism mode). One exposure serves every camera, so an
+  interior view of a scene exposed for daylight outside is dark.
 - `"metered"`: on every camera (or hour, `time_hours`) the plan goes to for
   the first time, the demo meters it, then freezes the result:
   1. the camera is put in the metering state: `metering.set`, by default
@@ -250,8 +250,8 @@ benchmark does, unless `BISTRO_PRESENT` is set or a step sets `present`.
      (at least 8 readings). The window's mean is taken when two things hold.
      The mean of the window's newer half is within
      `metering.stable_threshold` stops (default 0.005) of the older half's.
-     And the street's reflection cubemap is the one for this exposure
-     (metering puts the camera back to its starting exposure, and the street
+     And a pack probe's cubemap is the one for this exposure
+     (metering puts the camera back to its starting exposure, and the
      probe takes a new cubemap for that after a rest of up to 2 s; readings
      before it is in do not count). After `metering.max_seconds` (default 20) the newest window is
      taken as it is. Auto exposure adds that many stops, so the camera's
@@ -301,21 +301,21 @@ did not meter are metered as usual.
 
 ## Determinism
 
-`deterministic = true` (or `BISTRO_DETERMINISTIC=1`, which works for any run,
+`deterministic = true` (or `BRT_DETERMINISTIC=1`, which works for any run,
 with or without a plan) is applied once, as the scene's switches exist:
 
 - the day clock stops (`DayNight::running`): the time of day stays where it
-  starts, `BISTRO_TIME_HOURS` with `BISTRO_DAY_NIGHT=1`, else the sun's
-  sliders (`BISTRO_SUN_AZIMUTH`, `BISTRO_SUN_ELEVATION`). A step's
+  starts, `BRT_TIME_HOURS` with `BRT_DAY_NIGHT=1`, else the sun's
+  sliders (`BRT_SUN_AZIMUTH`, `BRT_SUN_ELEVATION`). A step's
   `time_hours` holds the sky at another hour;
-- the camera tour stops (`BISTRO_TOUR`, `T`);
+- the camera tour stops (`BRT_TOUR`, `T`);
 - the clouds stop drifting and evolving, at their starting place, so every
   run shows the same sky (`Clouds::freeze`);
 - auto exposure is off (it follows what the camera saw in the frames
-  before), unless `BISTRO_AUTO_EXPOSURE=1` or a step's `auto_exposure`.
+  before), unless `BRT_AUTO_EXPOSURE=1` or a step's `auto_exposure`.
   It is on for the first frames and taken off then; until the
   `bevy_post_process` patch (2026-12-09, `patches/README.md`) Bevy 0.20.1
-  went on adapting after that, and a cut into the bar brightened for ten
+  went on adapting after that, and a cut into a dark interior brightened for ten
   seconds (by about a third on the BC-250 run of 2026-12-09, which was
   taken for the reflection probe settling: it was this);
 - the camera is static: free movement off, as on a static camera.
@@ -341,7 +341,7 @@ the window really had) next to `output_requested`, and `output_mismatch`
 (`true` when they differ).
 
 - **The monitor has that size**: borderless fullscreen on the primary
-  monitor (as `BISTRO_FULLSCREEN` and Alt+Enter). Nothing changes on the
+  monitor (as `BRT_FULLSCREEN` and Alt+Enter). Nothing changes on the
   display. The default, and the only case that works on every GPU and API
   tried (NVIDIA, AMD, Intel; Vulkan and Direct3D 12; Metal): run at the
   monitor's native size.
@@ -451,7 +451,7 @@ cargo xtask fidelity <reference dir|jsonl> <candidate dir|jsonl>
 In `scripts/plans/`; each is checked by a unit test.
 
 - `smoke.toml`: one capture, camera 0, native: does the run work here?
-- `raster-fidelity.toml`: all seven cameras at native resolution (the
+- `raster-fidelity.toml`: cameras 0 to 6 at native resolution (the
   reference); every upscaler at every quality; every other AO technique. 245
   captures.
 
@@ -469,5 +469,5 @@ set = { camera = 2, lighting = "raster", ao = "cortao", upscaler = "dlss", quali
 settle = { frames = 90, seconds = 1.5, until_stable = true, max_seconds = 20 }
 
 [[step]]
-capture = { name = "paris-dlss-perf", frames = 300 }
+capture = { name = "cam2-dlss-perf", frames = 300 }
 ```

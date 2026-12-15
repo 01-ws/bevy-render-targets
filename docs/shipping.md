@@ -20,7 +20,7 @@ are inert. DLSS remains a separate build-time opt-in.
 | `--features full` | `dlss` + `dxc` + `fsr4` + `xess` + `solari` | all vendor DLLs above | all three vendor licenses |
 
 `dlss` implies `upscaling`; `full` implies `dlss` + `dxc` + `fsr4` + `xess` + `solari`.
-`bistro_demo` defaults to `upscaling` + `dxc` + `fsr4` + `xess` + `solari`.
+`demo` defaults to `upscaling` + `dxc` + `fsr4` + `xess` + `solari`.
 FSR 3.1, FSR 4 and XeSS are compiled in. FSR 4 and XeSS load only if their
 signed runtime DLLs are found. On Windows x64 the build downloads the pinned
 archives and keeps only those DLLs (`auto-install`); on any other platform it
@@ -80,7 +80,7 @@ notice in [`../THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).
 
 HBAO is the published algorithm written in WGSL here: no runtime files, the
 notice is in `THIRD_PARTY_LICENSES.md`, and a patent note (US 8,878,849 B2)
-is in `bistro.md`, "HBAO".
+is in `demo.md`, "HBAO".
 
 HBAO+ is not in any build. It is planned as a DX12-only opt-in target, and its
 licence and notices are cleared. It is to have a feature of its own, NVIDIA's
@@ -134,7 +134,7 @@ are the Vulkan options.
 ## Packaging a release (`cargo xtask dist`)
 
 One command on every OS, and no scripts in the package: `cargo xtask dist`
-builds the `dist` profile and writes `dist/Bistro` (`dist/Bistro.app` on
+builds the `dist` profile and writes `dist/brt-demo` (`dist/brt-demo.app` on
 macOS). See the README for the package's contents.
 
 ### Vendor runtimes (Windows)
@@ -159,8 +159,8 @@ feature carries none.
 
 ### What the launcher adds for players
 
-- `game.log` in a folder named after the game (`%APPDATA%\Bistro`,
-  `~/Library/Application Support/Bistro`, `~/.config/Bistro`): everything
+- `game.log` in a folder named after the game (`%APPDATA%\brt-demo`,
+  `~/Library/Application Support/brt-demo`, `~/.config/brt-demo`): everything
   the game prints, with a panic's backtrace. The run before is kept as
   `game.previous.log`. This is the file to ask a player for.
 - A Benchmark button (`[[modes]]` in `launcher.toml`), which starts the game
@@ -169,11 +169,11 @@ feature carries none.
 
 ### macOS: the bundle, signing and notarisation
 
-`dist/Bistro.app` has the launcher as its executable, the game beside it in
+`dist/brt-demo.app` has the launcher as its executable, the game beside it in
 `Contents/MacOS`, and `launcher.toml`, the assets and the licence files in
 `Contents/Resources`. Nothing is written into the bundle at runtime:
-screenshots and benchmark results go to `~/Pictures/Bistro`, the log
-to `~/Library/Application Support/Bistro`. The bundle needs
+screenshots and benchmark results go to `~/Pictures/brt-demo`, the log
+to `~/Library/Application Support/brt-demo`. The bundle needs
 macOS 13 (MetalFX).
 
 Without `--sign` the bundle is signed ad hoc. That runs on the Mac that built
@@ -181,7 +181,7 @@ it and on Macs it is copied to by means that do not quarantine it (`scp`,
 `rsync`, a USB stick). A copy that was downloaded with a browser is
 quarantined, and Gatekeeper refuses an ad hoc signature. The player has to
 allow it under System Settings > Privacy & Security, or remove the
-quarantine (`xattr -dr com.apple.quarantine Bistro.app`).
+quarantine (`xattr -dr com.apple.quarantine brt-demo.app`).
 
 For a download that opens with a double-click it has to be signed with a
 Developer ID and notarised. This needs an Apple Developer Program membership;
@@ -195,19 +195,19 @@ is kept in the repository.
    ```
 2. Zip it the way Apple's tools expect, and submit it:
    ```sh
-   ditto -c -k --keepParent dist/Bistro.app Bistro.zip
-   xcrun notarytool submit Bistro.zip --keychain-profile <profile> --wait
+   ditto -c -k --keepParent dist/brt-demo.app brt-demo.zip
+   xcrun notarytool submit brt-demo.zip --keychain-profile <profile> --wait
    ```
    `<profile>` is a credential stored once with
    `xcrun notarytool store-credentials`.
 3. Staple the ticket to the bundle, and zip it again for distribution:
    ```sh
-   xcrun stapler staple dist/Bistro.app
-   ditto -c -k --keepParent dist/Bistro.app Bistro.zip
+   xcrun stapler staple dist/brt-demo.app
+   ditto -c -k --keepParent dist/brt-demo.app brt-demo.zip
    ```
 4. Check what a player's Mac will decide:
    ```sh
-   spctl --assess --type execute --verbose dist/Bistro.app
+   spctl --assess --type execute --verbose dist/brt-demo.app
    ```
 
 Not verified here: the validation Mac has no Developer ID, so only the ad hoc path has

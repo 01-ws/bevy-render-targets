@@ -80,7 +80,7 @@ checked by SHA-256). To use a checkout of the SDK instead, set `DLSS_SDK` to
 it.
 
 ```text
-cargo build -p bistro_demo --features dlss
+cargo build -p demo --features dlss
 ```
 
 ## Using what is here
