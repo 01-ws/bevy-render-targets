@@ -373,9 +373,21 @@ fn compile_dxc(
 ) -> Result<crate::dx12::CompiledShader, crate::PipelineError> {
     profiling::scope!("compile_dxc");
 
-    let source_name = source_name.and_then(|cstr| cstr.to_str().ok());
+    // bevy-render-targets patch: DXC takes the source name as the main file's
+    // name, and on Windows a name with `:` (or another character a file name
+    // cannot have) is read as a path to a file that is not there: bevy_hanabi's
+    // `hanabi:shader:utils` failed every pipeline with "error reading". The
+    // name is only for messages and debug info, so such characters become `_`.
+    let source_name = source_name.and_then(|cstr| cstr.to_str().ok()).map(|name| {
+        name.chars()
+            .map(|c| match c {
+                ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                c => c,
+            })
+            .collect::<String>()
+    });
 
-    let source_name = source_name.map(OPCWSTR::new);
+    let source_name = source_name.as_deref().map(OPCWSTR::new);
     let raw_ep = OPCWSTR::new(raw_ep);
     let full_stage = OPCWSTR::new(full_stage);
 

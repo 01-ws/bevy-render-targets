@@ -201,6 +201,15 @@ Reproduced by destroying the device between acquiring and presenting on the
 frame-generation thread (RX 6850M XT, Vulkan): the thread panicked before, and
 the app now quits for the loss with nothing else in the log.
 
+## `wgpu-hal` 30.0.2: DX12 shader names DXC can read
+
+`src/dx12/shader_compilation.rs` (CHALLENGES.md, P24). DXC takes the shader
+module's label as its main file's name, and on Windows a label with `:` (as
+`bevy_hanabi`'s `hanabi:shader:utils`) names a file stream that is not there:
+every pipeline of that module failed with "error reading". The characters a
+Windows file name cannot have become `_` in the name given to DXC; the name
+only labels messages and debug information.
+
 ## `bevy_render` and `bevy_render_macros` 0.20.1: bindless materials on DX12
 
 ### What was wrong
