@@ -13,9 +13,8 @@ The official scene packs are not in this repository: they are too large, and
 each carries its own licence and attribution files. They are signed and are
 installed into `packs/`, next to this folder ([`docs/packs.md`](../docs/packs.md)).
 
-Under git the `.glb`, `.bin` and `.ktx2` files are Git LFS objects
-(`.gitattributes` at the top of the project): run `git lfs install` before
-adding or cloning them, or `git lfs pull` in a clone made without it.
+These are ordinary git files, not Git LFS objects: a plain clone or a source
+archive has them.
 
 `cargo xtask dist` copies this folder into the package, notices included,
 without `packs/proving-ground/`.

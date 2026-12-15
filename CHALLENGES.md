@@ -838,4 +838,4 @@ repository `bevy-brt-demo-bistro`; `docs/packs.md`).
 | K3  | Bevy finds its assets through `CARGO_MANIFEST_DIR`, which for a workspace member is not the workspace root. | `configure_environment` sets it and `BEVY_ASSET_ROOT`. | Worked around | `crates/demo/src/cli.rs` |
 | K5  | The package needs the Visual C++ runtime. | `copy_vc_runtime`. | Worked around | `xtask/src/main.rs` |
 | K7  | Gatekeeper refuses an ad hoc signature on a downloaded copy. Notarisation has not been run. | Ad hoc signing by default, `--sign` for an identity. | Open | `docs/shipping.md` |
-| K8  | `BistroExterior.bin` is 180 MB, over GitHub's 100 MB limit for a file outside LFS. | Git LFS for `.bin` and `.ktx2`. | Worked around | `README.md`, `.gitattributes` |
+| K8  | `BistroExterior.bin` is 180 MB, over GitHub's 100 MB limit for a file outside LFS. | Git LFS for `.bin` and `.ktx2` while Bistro was in the repository. Bistro has left it and the largest file now is 8 MB, so LFS was dropped and source archives are complete. | Resolved | `.gitattributes` |

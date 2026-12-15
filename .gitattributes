@@ -1,7 +1,6 @@
 # Files keep the line endings they have (some sources are CRLF, some LF).
 * -text
 
-# Geometry and textures are Git LFS objects.
-assets/**/*.ktx2 filter=lfs diff=lfs merge=lfs -text
-assets/**/*.bin filter=lfs diff=lfs merge=lfs -text
-assets/packs/**/*.glb filter=lfs diff=lfs merge=lfs -text
+# No Git LFS: the largest file in the repository is the 8 MB specular
+# environment map, well under GitHub's limits, and the scenes are signed
+# packs kept outside it. Source archives and plain clones are then complete.

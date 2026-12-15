@@ -307,12 +307,11 @@ and writes `dist/brt-demo` (`dist/brt-demo.app` on macOS, signed ad hoc;
 
 `--no-build` packages what `target/dist` already has; `--clean` empties the
 output folder first; `--zip` also writes `dist/brt-demo-<os>-<arch>.zip`, the
-package as players download it. The package has not been built since the scenes became
-packs.
+package as players download it.
 
-Under git, the large asset files are Git LFS objects (`.gitattributes`): run
-`git lfs install` before the first `git add`, and `git lfs pull` in a clone
-whose assets came as pointer files.
+The repository does not use Git LFS: a plain clone or GitHub's source archive
+has every asset file. Commits up to `alpha-0.2.0` kept the environment maps in
+LFS; a clone checked out there needs `git lfs pull`.
 
 ## Deep dives
 
