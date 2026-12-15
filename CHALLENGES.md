@@ -487,6 +487,24 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
   in every scene; a second camera draws its view.
 - **Upstream:** a Bevy bug report and fix.
 
+#### P24. DXC reads a shader name with a colon as a file that is not there
+
+- **Where:** `wgpu-hal` 30.0.2 (`dx12/shader_compilation.rs`, `compile_dxc`).
+- **Symptom:** with `bevy_hanabi` (the effects of `bevy_render_vfx`) every
+  DX12 run failed at start, on every GPU: `DXC compile error: error reading
+  'hanabi:shader:utils'` for `hanabi:compute_pipeline:zero_buffer`. Found on
+  15 December 2026 by the fleet (RTX 3050 Ti and Iris Xe, DX12) and
+  reproduced on the RTX 4090.
+- **Cause:** wgpu gives DXC the shader module's label as the main file's
+  name. Windows reads `name:rest` as a file's alternate data stream, and DXC
+  went looking for a file that does not exist. Vulkan and Metal do not use the
+  name.
+- **Change:** the characters a Windows file name cannot have (`: * ? " < > |`)
+  become `_` in the name given to DXC. The name only labels messages and debug
+  information. Dragon Graveyard, with effects, runs on DX12 again (RTX 4090,
+  88 fps).
+- **Upstream:** a wgpu bug report and fix.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size
@@ -566,6 +584,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | W20 | The same GPU has different names on DX12 and Vulkan, and the driver version sits in a different `AdapterInfo` field. AMD's Vulkan driver reports its trademark sign as "T". | The launcher merges GPUs by PCI id and reads the version per API. The demo cleans the name. | Worked around | `crates/bevy_render_launcher/src/lib.rs`; `crates/demo/src/main.rs` |
 | W21 | wgpu has no D3D11 backend. WebGL2 has no compute shaders. | None. | Open | `README.md` |
 | W22 | wgpu has no safe API for a device's memory: `AdapterInfo` has no size, and nothing reports the driver's budget or the process's use. `MemoryBudgetThresholds` (wgpu 25 and later) only makes an allocation past a share of the budget fail with `OutOfMemory`, which Bevy's default `RenderErrorHandler` turns into a quit. Nothing lets an application refuse a feature before it allocates. On DX12 the budget is on the adapter: a D3D12 device is no `IDXGIDevice`. | `gpu_memory::query` reads `VK_EXT_memory_budget`, `IDXGIAdapter3::QueryVideoMemoryInfo` and Metal's working set through `as_hal`, twice a second; the memory gate refuses a heavy feature that would not fit (`docs/gpu-memory.md`). | Worked around | `crates/bevy_render_targets/src/gpu_memory/query.rs` |
+| W34 | On Metal a shader stage has 16 directly bound samplers on every Apple GPU (Apple's feature-set tables: "maximum number of entries in the sampler state argument table, per graphics or kernel function" is 16), and wgpu reports that as `max_samplers_per_shader_stage`. Samplers reached through argument buffers are far more (A14: 996; A17, A18, M3 and later: 500 K): wgpu reaches those through binding arrays, which Bevy's bindless materials use. A material that is not bindless takes a direct slot for every sampler, and the view's own. `bevy_textures`' `TexturedMaterial` was not bindless: with every texture feature of the demo on and the detail normal map added on 2026-12-15, its `pbr_opaque_mesh_pipeline` asked for 17 fragment samplers, and the demo quit on an Apple A18 Pro (`Too many bindings of type Samplers ... limit is 16, count was 17`). Desktop GPUs allow thousands, so only Metal showed it. | `TexturedMaterial` is drawn bindless wherever `StandardMaterial` is, so its textures go through the argument buffer; the direct path stays for devices without binding arrays. `BEVY_RENDER_TARGETS_MAX_SAMPLERS=16` holds any GPU to Metal's limit, and a GPU test renders a `TexturedMaterial` with every texture feature at that limit, so a material that outgrows it fails on every machine, not only on a Mac. (The first stopgap, the demo without transmission textures, is undone.) | Worked around | `crates/bevy_textures/src/lib.rs`; `crates/bevy_render_targets/src/lib.rs` (`constrained_limits`) |
 
 ### 4. `bevy_solari` 0.20.1
 

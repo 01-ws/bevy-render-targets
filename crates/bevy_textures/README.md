@@ -23,6 +23,16 @@ Every map the material has is laid the same way (colour, normals, roughness
 and the rest), by Bevy's own code, in the main pass and in the normal
 prepass alike. A pixel is read 1, 2, 3 or 6 times, by what is asked for.
 
+The laid material is bindless wherever Bevy draws `StandardMaterial`
+bindless (a device with texture binding arrays): its textures and samplers,
+the detail normal's among them, are in Bevy's binding arrays and do not
+count against a shader stage's directly bound samplers, of which Apple's
+GPUs have 16. On a device without binding arrays it is bound as usual, as
+`StandardMaterial` is. `textured_material_is_bindless` says which, and the
+plugin logs it at startup. `tests/sampler_limit.rs` draws a material with
+every texture Bevy has, and a detail normal, on a device held to 16
+samplers.
+
 Measured on a sand texture that repeats every 3.5 m, seen from 30 m above:
 the picture matched itself, shifted by one repeat, at 0.58 as the material
 came; at 0.01 with cells.

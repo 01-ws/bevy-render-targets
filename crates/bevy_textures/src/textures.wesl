@@ -1,9 +1,9 @@
 // A StandardMaterial whose textures are laid by bevy_textures (see lib.rs):
 // the main pass.
 //
-// Bevy's own code reads the material: it is asked once for each reading
-// (laying.wesl), with that reading's texture coordinates and tangent, so
-// every map the material has is laid alike.
+// Bevy's own code reads the material, bindless or not: it is asked once
+// for each reading (laying.wesl), with that reading's texture coordinates
+// and tangent, so every map the material has is laid alike.
 
 import bevy_pbr::{
     render::{
@@ -15,7 +15,7 @@ import bevy_pbr::{
     decal::clustered::apply_decals,
 };
 import bevy_textures::lay::{Reading, turned_tangent, distance_to};
-import bevy_textures::laying::{laid_readings, laid_count, laid_brightness, laid_detail};
+import bevy_textures::laying::{laying_slot, laid_readings, laid_count, laid_brightness, laid_detail};
 
 /// What Bevy makes of the material at one reading.
 fn read_at(in: VertexOutput, is_front: bool, reading: Reading) -> PbrInput {
@@ -28,8 +28,10 @@ fn read_at(in: VertexOutput, is_front: bool, reading: Reading) -> PbrInput {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    let list = laid_readings(in.uv, distance_to(in.world_position.xyz));
-    let count = laid_count();
+    // The material's place in its bindless tables, where it is bindless.
+    let slot = laying_slot(in.instance_index);
+    let list = laid_readings(slot, in.uv, distance_to(in.world_position.xyz));
+    let count = laid_count(slot);
 
     var pbr_input = read_at(in, is_front, list[0]);
     var base_color = pbr_input.material.base_color * list[0].share;
@@ -65,11 +67,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // reading above came back with them.
 @if(!LOAD_PREPASS_NORMALS) {
     // The detail normal (detail.rs) over the laid normal map.
-    pbr_input.N = laid_detail(normalize(normal), in.world_position.xyz);
+    pbr_input.N = laid_detail(slot, normalize(normal), in.world_position.xyz);
     pbr_input.clearcoat_N = normalize(clearcoat_normal);
 }
 
-    let shade = laid_brightness(in.world_position.xyz);
+    let shade = laid_brightness(slot, in.world_position.xyz);
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade, pbr_input.material.base_color.a);
 
     pbr_input.material.base_color = alpha_discard(

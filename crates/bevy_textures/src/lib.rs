@@ -53,16 +53,28 @@
 //! `StandardMaterial` with the extension, and keeps the copy as the
 //! original changes. Take [`Textured`] off and the original is back.
 //!
-//! What it does not do: deferred shading draws the material as it was;
-//! parallax mapping is taken per reading and is not blended in depth; and a
-//! material that is drawn bindless is not, once it is laid this way.
+//! A material that Bevy draws bindless is drawn bindless when it is laid
+//! this way too ([`Laying`]): its textures and samplers are in binding
+//! arrays, so it does not count against a shader stage's directly bound
+//! samplers (16 on Apple's GPUs). Where the device has no binding arrays it
+//! is bound as usual, as is `StandardMaterial`. The shaders read the
+//! material either way, as Bevy's own do (`BINDLESS`).
+//!
+//! What it does not do: deferred shading draws the material as it was; and
+//! parallax mapping is taken per reading and is not blended in depth.
 
 use bevy::{
     asset::embedded_asset,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     platform::collections::HashMap,
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        material_bind_groups::material_uses_bindless_resources,
+        render_asset::RenderAssets,
+        render_resource::{AsBindGroup, AsBindGroupShaderType, ShaderType},
+        renderer::RenderDevice,
+        texture::GpuImage,
+    },
     shader::{ShaderRef, load_shader_library},
 };
 
@@ -90,12 +102,29 @@ impl Plugin for TexturesPlugin {
         app.add_plugins(MaterialPlugin::<TexturedMaterial>::default())
             .init_resource::<Copies>()
             .init_resource::<WantMips>()
+            .add_systems(Startup, log_bindless)
             .add_systems(
                 Update,
                 (mips::give_mips, lay, follow, restore)
                     .chain()
                     .in_set(TexturesSystems),
             );
+    }
+}
+
+/// Whether [`TexturedMaterial`] is drawn bindless on this device, which is
+/// where `StandardMaterial` is (see [`Laying`]).
+pub fn textured_material_is_bindless(device: &RenderDevice) -> bool {
+    material_uses_bindless_resources::<TexturedMaterial>(device)
+}
+
+fn log_bindless(device: Option<Res<RenderDevice>>) {
+    if let Some(device) = device {
+        info!(
+            "TexturedMaterial bindless: {} (StandardMaterial: {})",
+            textured_material_is_bindless(&device),
+            material_uses_bindless_resources::<StandardMaterial>(&device),
+        );
     }
 }
 
@@ -209,9 +238,21 @@ pub fn laying_uniform(textured: Textured) -> [Vec4; 3] {
 }
 
 /// The part of [`TexturedMaterial`] that lays the textures.
+///
+/// It is bindless where `StandardMaterial` is, so the extended material is
+/// drawn bindless as Bevy draws the material it extends: its textures and
+/// samplers are then in binding arrays, and not in a shader stage's
+/// directly bound slots (16 samplers on Apple's GPUs). Where the device has
+/// no binding arrays both are bound as usual, at the bindings below.
+///
+/// The bindless index table (`laying.wesl`'s `LayingIndices`) is at binding
+/// 100 and the settings at 101: bindings only the bindless layout has, which
+/// cannot meet `StandardMaterial`'s (0 to 10) or its own resources' bindless
+/// indices (100 to 102, which are not bindings there).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[data(100, LayingUniform, binding_array(101))]
+#[bindless(index_table(range(100..103), binding(100)))]
 pub struct Laying {
-    #[uniform(100)]
     uniform: LayingUniform,
     /// The detail normal map, if there is one ([`DetailNormal`]).
     #[texture(101)]
@@ -236,6 +277,12 @@ impl Laying {
 impl From<Textured> for Laying {
     fn from(textured: Textured) -> Self {
         Self::new(textured, None)
+    }
+}
+
+impl AsBindGroupShaderType<LayingUniform> for Laying {
+    fn as_bind_group_shader_type(&self, _: &RenderAssets<GpuImage>) -> LayingUniform {
+        self.uniform
     }
 }
 

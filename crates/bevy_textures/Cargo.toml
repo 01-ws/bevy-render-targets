@@ -12,3 +12,13 @@ categories = ["game-development", "rendering"]
 
 [dependencies]
 bevy = "0.20.1"
+
+[dev-dependencies]
+# Every texture a StandardMaterial can have, so that tests/sampler_limit.rs
+# draws the material with the most samplers it can have.
+bevy = { version = "0.20.1", features = [
+    "pbr_transmission_textures",
+    "pbr_multi_layer_material_textures",
+    "pbr_anisotropy_texture",
+    "pbr_specular_textures",
+] }
