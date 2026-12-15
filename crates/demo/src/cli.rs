@@ -94,7 +94,7 @@ impl Cli {
     }
 
     /// `--debug` or `BRT_DEBUG=1`: the main menu lists the debug packs
-    /// ([`crate::scenes::DEBUG_PACKS`]), the Proving Ground among them.
+    /// ([`crate::scenes::DEBUG_PACKS`]): our internal test packs.
     pub fn debug(&self) -> bool {
         self.debug
             || std::env::var("BRT_DEBUG").is_ok_and(|value| !matches!(value.trim(), "" | "0" | "false" | "off"))
@@ -112,7 +112,8 @@ impl Cli {
 
     /// The scene a run opens on when it does not open on the main menu: the
     /// pack `--scene` names, else `BRT_SCENE`'s, else
-    /// [`crate::scenes::DEFAULT_PACK`].
+    /// [`crate::scenes::DEFAULT_PACK`] (a scripted run's; a player's
+    /// `--benchmark` takes [`crate::scenes::first_ready_demo`] instead).
     pub fn scene(&self) -> SceneId {
         self.scene
             .clone()
@@ -251,17 +252,18 @@ impl Cli {
              cargo run -p demo --release -- --backend dx12 --width 1280 --height 720\n\
              \n\
              --width <px> --height <px>          initial window size (default: 1600x900)\n\
-             --backend <vulkan|dx12>             graphics backend\n\
+             --backend <vulkan|dx12>             graphics backend for this run only (the one kept\n\
+             \x20                                   for every start is chosen in the settings)\n\
              --benchmark                         measure the frame rate once the scene is loaded, and show it\n\
              --scene <pack>                the pack to open, by its id (without it: the main menu;\n\
-             \x20                             with --benchmark: proving-ground);\n\
+             \x20                             with --benchmark: the first installed demo);\n\
              \x20                             one that is not here yet is downloaded first\n\
              --install <pack>              download and prepare a pack, and exit;\n\
              \x20                             or <file.pak>: unpack a pack that is one file\n\
              --low-end                     with --install or --scene: the pack's low-end variant,\n\
              \x20                             its textures reduced for a GPU with little memory\n\
              --lock <names>                      render targets not to offer, e.g. dlss,solari,framegen\n\
-             --debug                             list the test grounds (the Proving Ground) in the main menu\n\
+             --debug                             list the internal test packs in the main menu\n\
              -h, --help\n\
              \n\
              AO, upscaler, quality, frame generation, lighting, camera and path\n\

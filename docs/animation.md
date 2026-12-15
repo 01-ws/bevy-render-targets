@@ -7,11 +7,8 @@ loader puts an `AnimationPlayer` where the animated nodes hang; the demo
 gives it the file's first clip, repeating
 (`scenes::play_scene_animations`).
 
-The Proving Ground's flag is one: a skinned strip of cloth, in
-`range.glb`.
-
-The Proving Ground has no morph-target animation. Bevy's morph targets are
-tested with every upscaler (`crates/bevy_upscalers/tests/app.rs`).
+Skinned meshes play this way. Bevy's skins and morph targets are tested with
+every upscaler (`crates/bevy_upscalers/tests/app.rs`).
 
 ## What it does not do yet
 

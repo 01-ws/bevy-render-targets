@@ -22,7 +22,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Sun, cascaded shadows, their quality | Bevy | Every scene | The test machines' pictures | |
 | Sky light, sky, time of day | Bevy's atmosphere, patched (W26) | Every outdoor scene | Pictures | Clouds do not shade the sky's light (W32) |
 | Lamps (point and spot lights), their shadows | Bevy | Official packs with lamps | Pictures, the benchmark | |
-| Area lights | Bevy (`RectLight`), from a pack's `[[light]]` | The Gallery | Pictures on one GPU | They cast no shadow (Bevy) |
+| Area lights | Bevy (`RectLight`), from a pack's `[[light]]` | Official packs that place area lights | Pictures on one GPU | They cast no shadow (Bevy) |
 | Contact shadows | Bevy, patched (P6) | Every scene, as a setting | Pictures | |
 | Soft shadows with a penumbra | Bevy (experimental PCSS) | Nothing | Nothing | Not used |
 | Ambient occlusion | `bevy_cortao`, `bevy_render_targets` (CACAO, HBAO), Bevy (VBAO, patched P14) | Every scene, as a setting | A GPU test against a known answer; one under an upscaler | CACAO shows half the occlusion there is |
@@ -30,21 +30,21 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Screen-space reflections | Bevy | Nothing | Nothing | **Not used.** Water mirrors by a second view of its own |
 | Baked light (lightmaps, irradiance volumes) | Bevy has both | Nothing | Nothing | **Not used.** Without it a hall lit by one sun is flat |
 | Ray-traced lighting and its denoisers | `bevy_solari` through `bevy_render_targets` | Every scene, as a setting | Pictures, the benchmark | Vulkan only; sun only on the A18 Pro |
-| Things that glow | Bevy | The Gallery's glow bars; the Range's dark box | Pictures | They light nothing without ray tracing |
+| Things that glow | Bevy | Official packs with emissive materials | Pictures | They light nothing without ray tracing |
 
 ## Surfaces
 
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
 | Textured, normal-mapped surfaces | Bevy | Every scene | Pictures | |
-| Glass and what is seen through it | Bevy's transmission, patched (P4, P5) | The Gallery's glass; the Range's pane | A GPU test under an upscaler | No refraction of what is behind other glass |
-| Leaves and cloth that light goes through | Bevy (diffuse transmission); from a pack's `[[material]]` | Leaves, as a setting; the Gallery's paper screen, with a shadow through it | Pictures | |
-| Lacquer, brushed metal, depth in a flat surface | Bevy (clearcoat, anisotropy, parallax mapping); a height map from a pack's `[[material]]` | The Gallery | Pictures on one GPU | Brushed metal was white wherever a lamp reached it, in any build without one of Bevy's optional features and on any camera with a normal prepass (P22; patched, and tested). The cobbles' depth is not judged |
-| Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | The Gallery, on a wall and on a floor | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
-| Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | The Gallery's four panes | Pictures on one GPU | |
+| Glass and what is seen through it | Bevy's transmission, patched (P4, P5) | Official packs with glass | A GPU test under an upscaler | No refraction of what is behind other glass |
+| Leaves and cloth that light goes through | Bevy (diffuse transmission); from a pack's `[[material]]` | Leaves, as a setting | Pictures | |
+| Lacquer, brushed metal, depth in a flat surface | Bevy (clearcoat, anisotropy, parallax mapping); a height map from a pack's `[[material]]` | No scene that ships | Pictures on one GPU | Brushed metal was white wherever a lamp reached it, in any build without one of Bevy's optional features and on any camera with a normal prepass (P22; patched, and tested). Depth in a flat surface is not judged |
+| Decals (marks, stains, bullet holes, painted lines) | Bevy (forward decals), from a pack's `[[decal]]` | Official packs with a `[[decal]]` | A GPU test of a forward decal under an upscaler: right (41 dB) | Clustered decals are not tried |
+| Tinted glass, one pane behind another | Bevy (`AlphaMode::Multiply`), from a pack's `[[material]]` `blend` | No scene that ships | Pictures on one GPU | |
 | Many blended layers in the right order | Bevy (order-independent transparency) | Nothing | Nothing | Not used |
 | Ground without a repeat, and with shapes from any distance | `bevy_textures` | No scene that ships; a pack asks for it with `textured` on a `[[material]]` or its `[terrain]` | 11 tests; pictures and a measured repeat on one GPU | Deferred shading draws the material as it was |
-| Water | `bevy_water2` | The Proving Ground's liquids yard ([liquids.md](liquids.md)) | 36 tests; pictures on one GPU | Waves do not know the land; nothing gets wet. The swell, the shore and water that fills are in no scene that ships |
+| Water | `bevy_water2` | Official packs with a `[[water]]` | 36 tests; pictures on one GPU | Waves do not know the land; nothing gets wet. Water that fills is in no official pack (the swell and the shore are, in Beach House) |
 | Wet surfaces, puddles | `bevy_render_weather` | Every outdoor scene, in rain | 9 tests; pictures | Barely showed on stone in a test scene (since removed) |
 
 ## Air, sky and weather
@@ -61,7 +61,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
-| Particles: fire, smoke, sparks, dust, spray, splashes | Nothing here. Bevy has none. `bevy_hanabi` 0.20 is the add-on for this Bevy and is not a dependency | The Range's sparks, which are 96 baked shapes and not particles | Nothing | **The largest gap.** No fire or smoke, no spray where water breaks, no splash where rain lands |
+| Particles: fire, smoke, sparks, dust, spray, splashes | Nothing here. Bevy has none. `bevy_hanabi` 0.20 is the add-on for this Bevy and is not a dependency | Nothing | Nothing | **The largest gap.** No fire or smoke, no spray where water breaks, no splash where rain lands |
 | Things breaking, a blast | `bevy_render_geometry_cache` could play one | Nothing | Nothing | Not made |
 | A simulated mesh | `bevy_render_geometry_cache` | None now | 3 tests; pictures | 56 ms on the main thread when the mesh is replaced |
 
@@ -69,9 +69,9 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 
 | What | Behind it | Shown by | Checked by | Missing |
 | --- | --- | --- | --- | --- |
-| A figure on a skeleton | Bevy | The Range's flag, which is a strip on eight joints | A GPU test of what a skin's motion does to every upscaler | **No character anywhere**: nothing walks |
+| A figure on a skeleton | Bevy | No scene that ships | A GPU test of what a skin's motion does to every upscaler | **No character anywhere**: nothing walks |
 | Morph targets | Bevy, patched (P18) | None now | The same test, with a morph | |
-| Played animation | Bevy | The Range | A replayed picture at a known moment | |
+| Played animation | Bevy | No scene that ships; a pack asks for it with `animated = true` on a `[[file]]` | A replayed picture at a known moment | |
 | A forest, grass | `bevy_vegetation` (grown), `bevy_render_scatter` (placed, growth rules) | No scene that ships; a pack asks for it in its manifest | 7 vegetation tests, 11 growth tests; pictures on an RTX 4090 | No cross-fade between levels, no impostors for far trees. Leaves sway in the wind (seen, not measured) |
 | Ground with height | `bevy_terrain2` | No scene that ships; a pack asks for it with `[terrain]` | 14 tests; pictures on an RTX 4090 | One terrain per scene; no holes (caves, overhangs); not yet tried on the test machines |
 | Levels of detail of one model | Bevy (`VisibilityRange`, meshlets) | Nothing | Nothing | Not used outside scatter's own rule |
@@ -83,7 +83,7 @@ rule is to use Bevy's own before writing one); an add-on; or nothing.
 | Exposure that adapts, tone mapping | Bevy, patched (P13) | Every scene | Pictures; the replay holds it | |
 | Bloom | Bevy, patched (P17) | Every scene, as a setting | Pictures | |
 | Depth of field | Bevy, patched (P19) | Nothing | A GPU test under an upscaler: it blurred the wrong part of the picture, and is right now | **In no scene yet.** The bokeh mode is not tried |
-| Motion blur | Bevy, patched (P20) | Nothing | A GPU test under an upscaler: nothing that moved was blurred, and it is now | **In no scene yet.** The Range is the scene for it |
+| Motion blur | Bevy, patched (P20) | Nothing | A GPU test under an upscaler: nothing that moved was blurred, and it is now | **In no scene yet.** |
 | Colour grading | Bevy (`ColorGrading`) | Nothing | Nothing | **Not used.** No scene has a look of its own |
 | Vignette, chromatic aberration, lens distortion | Bevy (`effect_stack`) | Nothing | Nothing | **Not used** |
 | Lens flare, film grain | Not in Bevy 0.20 | Nothing | Nothing | Not there |
@@ -113,16 +113,12 @@ has them by naming them, and has them right under an upscaler.
 | A scene as a folder with a manifest | `bevy_render_packs`; `bevy_render_targets::dress` makes the scene of it | The view, the sun, cameras and an orbit, layers, water, sequences, scatter, lamps, decals, fog, material extras, a camera's effects and what the scene needs are in `pack.toml`; 18 tests | Particles and a tour cannot be written in a manifest. Most of what turns a manifest into a scene is still the demo's |
 | A benchmark | The demo (`bench.rs`, `tour.rs`) | The player's benchmark is a 20 s measurement; `BRT_BENCH_MOTION=tour` tours the shown pack's manifest cameras | A pack cannot bring its own benchmark or a camera path of its own |
 | A picture of a known moment, a plan of pictures | The dev API's replay; capture plans | Work for every scene | |
-| A scene made by a script | `scripts/range/make_range.py`, `scripts/gallery/make_gallery.py` | The Range, the Gallery | |
 
 ## What each scene is for
 
 | Scene | What it shows | What it has that no other has | What it ought to show and does not |
 | --- | --- | --- | --- |
-| The Range (ships, in the Proving Ground) | Movement at speeds one can name, for upscalers | Everything that moves | Motion blur; real particles; a character |
-| The Gallery (ships, in the Proving Ground) | Surfaces side by side under area lights: roughness, metals, lacquer, brushed metal, glass, glow, depth in a flat surface, decals, cut-outs, blended panes, light through paper ([gallery.md](gallery.md)) | Area lights, decals, clearcoat, anisotropy, parallax | Glow bars that differ; cobbles whose depth shows |
 | Official packs (installed into `packs/<id>/`, not in the repository; [packs.md](packs.md)) | Whole levels, several converted from Unreal showcase levels | Lamps, probes, weather over a whole level | |
-| The liquids (ships, in the Proving Ground) | Every liquid the water crate has, a pool of each, stirred by a ball that moves through it ([liquids.md](liquids.md)) | The liquids side by side | A swell, a shore, water that fills |
 
 ## Features with no scene at all
 
@@ -145,19 +141,15 @@ sharpening. Snow.
 2. **Particles**, with `bevy_hanabi` as the thing itself and a thin layer
    here for what a scene needs of it (emitters in a manifest; the weather's
    wind and rain; an upscaler's reactive mask, which is what blended
-   particles need and have not got): flames and smoke, rain's
-   splashes, the Range's sparks.
+   particles need and have not got): flames and smoke, sparks, rain's
+   splashes.
 3. **Clouds as a crate**, out of the demo.
-4. **A scene of surfaces**, made by a script as the Range is: a board of
-   materials (clearcoat, anisotropy, parallax, glass, glow) with decals on
-   it, area lights over it. Built since: it is the Gallery
-   ([gallery.md](gallery.md)).
-5. **A character**: a walking figure, which needs an asset whose licence
+4. **A character**: a walking figure, which needs an asset whose licence
    lets it be passed on.
-6. **Terrain**: ground with height, its material by slope and height,
+5. **Terrain**: ground with height, its material by slope and height,
    scatter on it. The largest piece, and a scene to go with it.
-7. **A tour and a benchmark in the manifest**, so that every scene can be
+6. **A tour and a benchmark in the manifest**, so that every scene can be
    one.
 
-4, 5 and 6 are new scenes or assets and wait for a decision on the
+4 and 5 are new scenes or assets and wait for a decision on the
 line-up.

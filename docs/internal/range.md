@@ -1,3 +1,5 @@
+> Internal developer doc: this describes part of the internal test ground (`assets/packs/proving-ground`), available only with the demo's `--debug` flag (or `BRT_DEBUG=1`) and in internal automation. It is not shipped to players.
+
 # The Range
 
 Most scenes a renderer is shown on stand still. An upscaler is judged on
@@ -6,7 +8,7 @@ that: things that move at
 speeds one can name, in front of things that show what the movement did to
 them.
 
-It is not a demo of its own. It ships with the demo as one of the three yards
+It is not a demo of its own. It is one of the three yards
 of the Proving Ground (`assets/packs/proving-ground`,
 `--scene proving-ground`; the others are the Gallery,
 [gallery.md](gallery.md), 36 m to its right, and the liquids,
@@ -15,9 +17,9 @@ Ground only with `--debug`, and it opens by name at any time). It
 is made by one script, `scripts/range/make_range.py`: every mesh, the five
 textures and the one animation. Nothing in it is modelled by hand or comes
 from anywhere else, and the script writes the same file every time. In the
-pack ([packs.md](packs.md)) it is one glTF file, `range.glb`, marked
+pack ([packs.md](../packs.md)) it is one glTF file, `range.glb`, marked
 `animated`, which Bevy's own animation player plays
-([animation.md](animation.md)). There is no code in the demo for it.
+([animation.md](../animation.md)). There is no code in the demo for it.
 
 ## What is in it
 
@@ -61,7 +63,7 @@ liquids' two:
 ## A picture of a known moment
 
 Two pictures of a moving scene show two moments unless something sees to
-it. `demo.screenshot` takes `clip_seconds` ([dev-api.md](dev-api.md)).
+it. `demo.screenshot` takes `clip_seconds` ([dev-api.md](../dev-api.md)).
 The scene's animation is put there, a number of frames go by that are each
 a sixtieth of a second long whatever the machine took over them, and then
 the picture is taken. What moved in those frames moved the same way in
@@ -109,7 +111,7 @@ to find the exposure itself and XeSS was not, and what it leaves behind a
 moving thing grows with the level of the colour it is given. It is told the
 exposure the picture is shown at now; the outline is very faint at sixty
 frames a second and not there to see at a few hundred, and what is left is
-XeSS's own ([xess.md](xess.md), "Exposure"). The test machines' pictures show the same
+XeSS's own ([xess.md](../xess.md), "Exposure"). The test machines' pictures show the same
 outline with XeSS on the RTX 3050 Ti under Vulkan and DirectX 12 and on the
 Iris Xe, and none with DLSS or FSR 3.1 anywhere. DLSS did not run in the
 development build offscreen, so it is not in the table.
@@ -136,7 +138,7 @@ frame generation, so what a cart's turn does to it is not known yet.
   it is not built. The numbers there are come from the upscalers' own tests
   of what moves, which are this scene's carts, view and flag, and a morphed
   mesh, reduced to one panel on a wall: a thing, the view, a skin and a morph
-  target, each with every upscaler ([remaining-work.md](remaining-work.md),
+  target, each with every upscaler ([remaining-work.md](../remaining-work.md),
   "What comes first").
 - **The sparks are not a particle system.** Bevy has none. They are
   blended shapes on baked paths, which is what a particle is to an

@@ -7,7 +7,7 @@ animation of twelve seconds that repeats. Nothing is modelled by hand and
 nothing comes from anywhere else. It needs numpy and Pillow, and writes the
 same file every time.
 
-What is in it, and why, is in docs/range.md. Distances are metres, Y is up,
+What is in it, and why, is in docs/internal/range.md. Distances are metres, Y is up,
 and the range is looked at from +Z towards -Z.
 """
 

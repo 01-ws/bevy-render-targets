@@ -5,9 +5,8 @@ camera x upscaler x quality x AO technique x lighting x denoiser. The demo
 changes each setting live, the way the keyboard and the menus do, lets
 temporal history settle, measures frame times, saves a screenshot and writes
 one JSON line per capture. Then it exits. Relaunch only to change the GPU or
-the graphics API. A plan runs on the scene the demo opens on: the Proving
-Ground, unless `--scene <id>` or `BRT_SCENE=<id>` names another
-([packs.md](packs.md)).
+the graphics API. A plan runs on the pack that `--scene <id>` or
+`BRT_SCENE=<id>` names ([packs.md](packs.md)).
 
 `cargo xtask fidelity` then compares two runs (two GPUs, two APIs, two
 builds) screenshot by screenshot.

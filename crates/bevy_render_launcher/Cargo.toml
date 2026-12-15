@@ -11,15 +11,26 @@ readme = "README.md"
 [[bin]]
 name = "launcher"
 path = "src/main.rs"
+required-features = ["menu"]
+
+[features]
+default = ["menu"]
+# The launcher's own window: the `launcher` executable.
+menu = ["dep:eframe", "dep:windows-sys", "backends"]
+# Every graphics backend wgpu has, for a launcher that is a program of its own.
+# A game that links the library (`detect`, `launch`) leaves this off
+# (`default-features = false`): `detect` then lists what the game's own wgpu
+# (Bevy's) is built with, and the library changes nothing of that build.
+backends = ["wgpu/dx12", "wgpu/vulkan", "wgpu/metal", "wgpu/gles"]
 
 [dependencies]
 # Same wgpu as Bevy 0.20, so adapter names match what the game sees.
-wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "metal", "gles"] }
+wgpu = { version = "30", default-features = false, features = ["std"] }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 # OpenGL renderer: the menu should not open a device on the GPUs it lists.
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"], optional = true }

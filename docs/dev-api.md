@@ -269,7 +269,7 @@ Of a scene that moves, two pictures are two moments. `clip_seconds` makes
 them one. The scene's animation is put there, then `frames` frames go by
 (default 60), each `step_ms` long (default 16.667) whatever the machine took
 over it. The picture is of the last. Everything that moved in those
-frames moved the same way in every run ([`range.md`](range.md)). For those
+frames moved the same way in every run. For those
 frames the exposure is held at what auto exposure was heading for, so two
 pictures are as bright as each other and as the picture a player has. The
 clock and the exposure go as they did afterwards. The script: `screenshot out.png --clip 3.8`, with
@@ -428,13 +428,13 @@ python3 scripts/dev-api.py settle until_stable=false frames=30
 python3 scripts/dev-api.py screenshot out.png
 python3 scripts/dev-api.py measure 300
 python3 scripts/dev-api.py scenes
-python3 scripts/dev-api.py scene proving-ground
-python3 scripts/dev-api.py camera Glass
+python3 scripts/dev-api.py scene <pack id>
+python3 scripts/dev-api.py camera <camera name>
 python3 scripts/dev-api.py camera --position 10,2,5 --look-at 0,1,0 --fov 50
 python3 scripts/dev-api.py sun 30 45
 python3 scripts/dev-api.py sun --time 17.8 --orbit 90
 python3 scripts/dev-api.py water '{"foam": 0.25}'
-python3 scripts/dev-api.py shot out/glass.png --scene proving-ground --camera Glass --clean
+python3 scripts/dev-api.py shot out/view.png --scene <pack id> --camera <camera name> --clean
 python3 scripts/dev-api.py quit
 ```
 
@@ -446,7 +446,7 @@ bar and the performance overlay out of the picture and puts them back.
 A coordinate may begin with a minus: `--position -2,2,14` and
 `--position=-2,2,14` are the same.
 
-In a scene that moves (the Proving Ground's Range) `settle` never
+In a scene that moves (one with an animation playing) `settle` never
 finds the picture stable: use `settle until_stable=false frames=30`.
 
 Values are sent as JSON: `true`/`false` as booleans, numbers as numbers, the

@@ -34,6 +34,10 @@ bevy_render_weather = { path = "../bevy_render_weather" }
 bevy_water2 = { path = "../bevy_water2" }
 bevy_render_geometry_cache = { path = "../bevy_render_geometry_cache" }
 bevy_render_scatter = { path = "../bevy_render_scatter" }
+# The graphics API and GPU rows (`device.rs`): the GPUs this machine has, and the
+# demo started again on another. No default features: no launcher window, and
+# nothing added to the wgpu Bevy is built with.
+bevy_render_launcher = { path = "../bevy_render_launcher", default-features = false }
 # Capture plans (`BRT_PLAN`, see capture_plan.rs): the plan file and the lines it writes.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -66,3 +70,7 @@ trace = ["bevy/trace_chrome", "dep:profiling"]
 # Protocol over HTTP on 127.0.0.1. A feature because `bevy_remote` brings an HTTP server
 # (hyper, async-io) and turns on Bevy's `serialize` everywhere, which rebuilds most of Bevy.
 dev-api = ["bevy/bevy_remote"]
+# The package's build (`cargo xtask dist`): on Windows a program with a window and
+# no console. What it prints then goes to game.log in the player's folder
+# (`device::log_to_file`).
+windowed = []

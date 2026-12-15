@@ -238,7 +238,7 @@ scene is made of:
 | [`bevy_terrain2`](crates/bevy_terrain2/README.md) | Ground made while the game runs, or brought in from a heightmap and layer weights ([docs/terrain.md](docs/terrain.md)). |
 | [`bevy_vegetation`](crates/bevy_vegetation/README.md) | Trees and grass grown while the game runs, at four levels of detail, swaying in the wind ([docs/vegetation.md](docs/vegetation.md)). |
 | [`bevy_render_scatter`](crates/bevy_render_scatter/README.md) | Scatter: a few meshes placed many times (grass, trees, stones), with what to draw decided from each copy's size on screen ([docs/scatter.md](docs/scatter.md)). |
-| [`bevy_water2`](crates/bevy_water2/README.md) | Water and other liquids: a sheet that lies level or carries a swell, eases over a shore, foams, floats things, takes rings and wakes, fills from a spring, mirrors the scene, and sixteen liquid presets from clear water to lava ([docs/water.md](docs/water.md), [docs/liquids.md](docs/liquids.md)). |
+| [`bevy_water2`](crates/bevy_water2/README.md) | Water and other liquids: a sheet that lies level or carries a swell, eases over a shore, foams, floats things, takes rings and wakes, fills from a spring, mirrors the scene, and sixteen liquid presets from clear water to lava ([docs/water.md](docs/water.md)). |
 | [`bevy_render_fire`](crates/bevy_render_fire/README.md) | Fire, from a candle to a bonfire: flames on cards, sparks and smoke as particles, a flickering light ([docs/fire.md](docs/fire.md)). |
 | [`bevy_render_vfx`](crates/bevy_render_vfx/README.md) | Authored particle effects described engine-neutrally (`*.effect.json`), played with bevy_hanabi ([docs/vfx.md](docs/vfx.md)). |
 | [`bevy_render_geometry_cache`](crates/bevy_render_geometry_cache/README.md) | Geometry caches: a mesh that is a different mesh every frame, such as a simulated flood ([docs/geometry-cache.md](docs/geometry-cache.md)). |
@@ -254,21 +254,15 @@ your own project. It is not something a project depends on.
 ```powershell
 play.cmd                                                 # the launcher, then the demo (Windows)
 cargo run -p demo --release                              # the main menu, on any OS
-cargo run -p demo --release -- --scene proving-ground    # straight into a pack
+cargo run -p demo --release -- --scene <pack id>         # straight into a pack
 ```
 
 `play.cmd` runs `scripts/play.ps1`, which builds `demo` (with `dev-api,full`)
 and the launcher, sets `BEVY_ASSET_ROOT` to the workspace root and starts the
 launcher. Set `$env:WGPU_BACKEND = "dx12"` to use DX12.
 
-**Scene packs.** One pack ships in this repository: the **Proving Ground**
-(MIT, made by scripts here), a test ground the main menu lists only with
-`--debug` (or `BRT_DEBUG=1`). It opens by name at any time and is what
-automated runs open on. Its yards: the Gallery, every kind of surface side by
-side ([docs/gallery.md](docs/gallery.md)); the Range, things that move at
-speeds one can name ([docs/range.md](docs/range.md)); and the liquids
-([docs/liquids.md](docs/liquids.md)). The official scene packs are not in the
-repository (they are too large): they are signed (sealed) packs installed into
+**Scene packs.** The demo's scenes are the official scene packs. They are not
+in the repository (they are too large): they are signed (sealed) packs installed into
 `packs/<id>/` next to `assets/`, placed there by hand until they are hosted on
 a CDN. `BRT_PACKS=<folder>` points at another folder ([docs/packs.md](docs/packs.md)).
 
@@ -308,7 +302,7 @@ and writes `dist/brt-demo` (`dist/brt-demo.app` on macOS, signed ad hoc;
 | `launcher.toml` | Which game it starts and which APIs it offers |
 | `demo.exe` | The demo; also runs on its own, with Bevy picking the GPU |
 | `*.dll` | FSR 4, XeSS and DLSS runtimes found in `vendor/` or `target/vendor-runtimes/`, plus the Visual C++ runtime |
-| `assets/` | The Proving Ground pack, textures, environment maps |
+| `assets/` | Textures, environment maps |
 | `LICENSE`, `THIRD_PARTY_LICENSES.md`, `README.txt` | Licences and a short player readme |
 
 `--no-build` packages what `target/dist` already has; `--clean` empties the
@@ -331,13 +325,12 @@ results: [CORTAO](docs/cortao.md), [CACAO](docs/cacao.md),
 
 The scene crates: [packs](docs/packs.md), [scatter](docs/scatter.md),
 [terrain](docs/terrain.md), [vegetation](docs/vegetation.md),
-[weather](docs/weather.md), [water](docs/water.md), [liquids](docs/liquids.md),
+[weather](docs/weather.md), [water](docs/water.md),
 [fire](docs/fire.md), [effects](docs/vfx.md),
 [geometry caches](docs/geometry-cache.md), [animated files](docs/animation.md).
 
 The demo: [the demo](docs/demo.md) (builds, settings, keys, environment
-variables), [the dev API](docs/dev-api.md), [the Range](docs/range.md),
-[the Gallery](docs/gallery.md).
+variables), [the dev API](docs/dev-api.md).
 
 The whole: [how the crates fit together](docs/foundation-and-benchmark.md),
 [what a game renders and what covers it](docs/coverage.md), and

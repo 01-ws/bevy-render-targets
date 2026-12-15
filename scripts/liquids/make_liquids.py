@@ -14,7 +14,7 @@ writes the same file every time.
 
 The yard lies to the left of the range: its file is placed at x = -40,
 z = -4 (YARD below). Distances are metres, Y is up, and the yard is looked
-at from +Z towards -Z, as the range is. What it shows is in docs/liquids.md.
+at from +Z towards -Z, as the range is. What it shows is in docs/internal/liquids.md.
 """
 
 import io

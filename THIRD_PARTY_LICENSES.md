@@ -267,13 +267,14 @@ Visual C++ redistributable files: <https://learn.microsoft.com/cpp/windows/redis
 
 # Assets (in the repository)
 
-None of the assets is covered by the repository's MIT licence.
+None of the third-party assets is covered by the repository's MIT licence.
 [`assets/README.md`](assets/README.md) is the index.
 
 ## Scene packs
 
-The scenes the demo shows are packs ([`docs/packs.md`](docs/packs.md)). One is
-in this repository, the Proving Ground, made by this repository's scripts
+The scenes the demo shows are packs ([`docs/packs.md`](docs/packs.md)). One
+pack folder is in this repository, `assets/packs/proving-ground/`: an internal
+test scene for development, not shipped, made by this repository's scripts
 (MIT). Every other is a repository or a download of its own and carries its
 own licence and attribution files, which travel with it and are not repeated
 here. Packs converted from

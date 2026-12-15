@@ -3,10 +3,8 @@
 `demo` (`crates/demo`, `demo.exe`) is the application that shows the render
 targets on real scenes. It opens on a main menu that lists the scene packs it
 finds; a pack is opened from there, or at start with `--scene <pack id>`. The
-repository ships one pack, the Proving Ground (`assets/packs/proving-ground`),
-a test ground that the main menu lists only with `--debug` or `BRT_DEBUG=1`
-and that opens by name at any time. Official scene packs are installed beside
-it (see [`packs.md`](packs.md)). This document covers the demo's builds,
+scenes are official scene packs, installed into `packs/` beside `assets/`
+(see [`packs.md`](packs.md)). This document covers the demo's builds,
 settings, keys and environment variables.
 
 ## One bundle, vendor-neutral by default
@@ -81,8 +79,7 @@ cargo run -p demo --release --no-default-features
 CLI arguments are deliberately limited to startup/immutable choices:
 `--backend`, `--width`/`--height`, `--benchmark`, `--debug`, `--scene <pack>`,
 `--install <pack>`, `--low-end` and `--lock <names>`. `--scene` names the pack
-to open on (`--scene proving-ground`); `--debug` lists the Proving Ground in
-the main menu; `--install` and `--low-end` are in [`packs.md`](packs.md). `--lock` names
+to open on; `--debug` is for the developers' own testing; `--install` and `--low-end` are in [`packs.md`](packs.md). `--lock` names
 render targets this run does
 not offer, e.g. `--lock dlss,solari,framegen` (see "Locking targets out" in the
 README). Everything that can be changed while running is in the menus; it does not need a CLI flag. Run `cargo run -p demo --release --
@@ -604,7 +601,7 @@ interface):
 | `BRT_PROFILE=full` / `igpu` | The GPU class the Graphics menu's shadow, lamp and cloud values start from; `igpu` is picked automatically on integrated GPUs (see below) |
 | `BRT_FPS_LIMIT=n` | Start with an FPS limit of `n` (the Display menu's **FPS limit** row does the same; lifted during a benchmark) |
 | `BRT_MENU=graphics` | Open a menu at the start (`general`, `scene`, `graphics`, `display`, `debug`), for screenshots |
-| `BRT_DEBUG=1` | The main menu lists the test grounds (the Proving Ground), as `--debug` does |
+| `BRT_DEBUG=1` | As `--debug`: for the developers' own testing |
 | `BRT_SCENE=<pack id>` | Open on that pack, as `--scene` does |
 | `BRT_PACKS=<folder>` | Look for installed packs in that folder instead of `packs/` beside `assets/` (see [`packs.md`](packs.md)) |
 | `BRT_DIRECT_DRAWING=0` / `1` | Draw meshes directly instead of with indirect, GPU-culled draws. On by default on Intel GPUs with DX12 only (see below) |
@@ -620,7 +617,8 @@ interface):
 
 `--scene <pack id> --benchmark`, the main menu's Benchmark button with a
 pack chosen, or Esc > Run benchmark. `--benchmark` without `--scene`, which
-is what the launcher's Benchmark button passes, measures the Proving Ground.
+is what the launcher's Benchmark button passes, measures the first installed
+pack.
 
 - Measures 20 s from where the scene is looked at, the view swaying about
   its spot, after a 5 s warm-up, with the settings as they are. It is never
@@ -774,8 +772,7 @@ handoff.
 
 ## Scenes and assets
 
-Every scene is a pack ([`packs.md`](packs.md)). The repository ships the
-Proving Ground (`assets/packs/proving-ground`). Official scene packs are not in
+Every scene is a pack ([`packs.md`](packs.md)). Official scene packs are not in
 the repository: they are signed packs installed into `packs/<id>/` beside
 `assets/` (`BRT_PACKS=<folder>` points at another folder). The environment
 maps used without the atmosphere are in `assets/environment_maps/`.
@@ -1076,8 +1073,7 @@ See [`support_matrix.md`](support_matrix.md) for the full feature/platform
 matrix. A performance matrix (every GPU and backend, every AO technique and
 upscaler, one fresh process per cell) is made with
 `scripts\bench_matrix.ps1 -GpuTimings`; `scripts\bench.ps1` and
-`scripts\validate.ps1` run one cell and take `-Scene <pack id>` (the Proving
-Ground by default).
+`scripts\validate.ps1` run one cell and take `-Scene <pack id>`.
 
 ### Measuring
 

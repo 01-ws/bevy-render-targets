@@ -3,12 +3,12 @@
 # can be written down:
 #
 #   the liquids  a pool of every liquid the water crate has, each stirred by a
-#                ball (scripts/liquids/make_liquids.py, docs/liquids.md), 40 m
+#                ball (scripts/liquids/make_liquids.py, docs/internal/liquids.md), 40 m
 #                to the left of the range;
 #   the range    things that move at known speeds (scripts/range/make_range.py,
-#                docs/range.md), about the origin;
+#                docs/internal/range.md), about the origin;
 #   the gallery  surfaces side by side (scripts/gallery/
-#                make_gallery.py, docs/gallery.md), 36 m to its right.
+#                make_gallery.py, docs/internal/gallery.md), 36 m to its right.
 #
 # docs/packs.md has every field of a pack's manifest.
 format = 1
@@ -373,7 +373,7 @@ position = [42.0, 1.2, -10.0]
 look_at = [42.0, 1.2, -12.62]
 
 # The liquids: a sheet in each basin, made by the engine, written out by
-# `python scripts/liquids/make_liquids.py --manifest` (docs/liquids.md). None
+# `python scripts/liquids/make_liquids.py --manifest` (docs/internal/liquids.md). None
 # mirrors the scene: sixteen mirrors would draw it sixteen more times.
 [[water]]
 liquid = "water"

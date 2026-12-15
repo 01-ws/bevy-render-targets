@@ -354,8 +354,9 @@ blurs and doubles edges. The jitter sequence repeats after
 XeSS is given scene colour from before tonemapping. Bevy's auto exposure
 runs after the upscale, so that colour is as many stops from the picture
 that is shown as auto exposure adds. Measured in the demo, that is 1.2 stops
-too bright on the Range's carts, 0.6 stops too bright and half a stop too dark
-in two scenes since removed, and 3.5 stops too dark in the Range's dark box.
+too bright on moving carts in a test scene, 0.6 stops too bright and half a
+stop too dark in two scenes since removed, and 3.5 stops too dark in a dark
+box in the same test scene.
 Intel's developer guide ("Visual Quality"): "Correct exposure is essential to
 minimize ghosting of moving objects".
 
@@ -363,8 +364,8 @@ Until 12 December XeSS was given no exposure at all: no flag, no texture,
 `exposure_scale` 1.0. Every other upscaler here was set to find it (FSR 3.1
 `ENABLE_AUTO_EXPOSURE`, FSR 4 `ExposureMode::Automatic`, DLSS
 `AUTO_EXPOSURE`, MetalFX `autoExposureEnabled`). Nothing showed it, because
-nothing in the scenes moved. On the Range ([range.md](range.md)) a chart
-crossing the view at 16 m/s left a second outline behind it under XeSS on
+nothing in the scenes moved. In a test scene of things that move, a
+chart crossing the view at 16 m/s left a second outline behind it under XeSS on
 every machine that runs XeSS (RTX 4090 and RTX 3050 Ti under Vulkan, RTX
 3050 Ti under DirectX 12, Iris Xe). It left none under DLSS or FSR 3.1, which
 take the same motion vectors.
@@ -393,7 +394,7 @@ Two things are done about it:
   screen. XeSS is then given it as `exposure_scale` and does not look for
   its own. The demo sets it every frame from what Bevy's auto exposure adds
   (`hand_exposure_to_upscaler`; `upscaler_exposure` in the dev API's
-  `state`): 0.43 on the Range's carts.
+  `state`): 0.43 at the test scene's carts.
 
 What that comes to: with the picture at the exposure it is shown
 at, the outline at sixty frames a second is the "very faint" of the table,
@@ -423,7 +424,7 @@ without the patch sets it from its own exposure. The other upscalers are
 not given it; they have no outline to cure.
 
 Finding the exposure costs nothing that shows: 435 frames a second at the
-Range's "Carts" camera on an RTX 4090 with it, 437 without.
+test scene's carts on an RTX 4090 with it, 437 without.
 
 ## Settings and behaviour
 

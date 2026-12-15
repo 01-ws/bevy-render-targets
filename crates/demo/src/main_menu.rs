@@ -12,9 +12,11 @@
 //! and an "All demos" button over its right end opens every demo as a grid.
 //! With seven or fewer there are no arrows and no button.
 //!
-//! "System", at the top right, says what this machine can run of the engine's
-//! render targets, with the reason for each one it cannot, as the engine
-//! already knows them (`RendererCapabilities` and the reasons beside it).
+//! "System", at the top right, chooses the graphics API and GPU the demo runs
+//! on, where there is a choice (`device.rs`; a change starts the demo again
+//! on it), and says what this machine can run of the engine's render
+//! targets, with the reason for each one it cannot, as the engine already
+//! knows them (`RendererCapabilities` and the reasons beside it).
 //!
 //! The screen is drawn for 1600 by 900 and scaled as a whole to the window
 //! (`fit`): every length and letter here is in rem, and one rem is one pixel
@@ -49,6 +51,7 @@ use bevy_render_targets::{
 
 use crate::CameraMode;
 use crate::bench::Bench;
+use crate::device::{DeviceRow, Devices};
 use crate::scenes::{self, Fit, PackState, SceneChangeRequest, SceneId, SelectedScene};
 
 // The menu's own colours: near black, with one crimson. Everything is
@@ -99,14 +102,26 @@ const LINES: usize = 8;
 pub(crate) struct MainMenuPlugin {
     /// Open when the demo starts: a person started it and named no scene.
     pub open_at_start: bool,
+    /// Open on the System screen, whose first rows choose the graphics API
+    /// and GPU: the player asked to be asked at start (`device.rs`).
+    pub ask_device: bool,
+    /// The demo chosen at start, where not the first listed.
+    pub chosen: Option<SceneId>,
 }
 
 impl Plugin for MainMenuPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(MainMenu {
             open: self.open_at_start,
-            view: View::Home,
-            selected: scenes::listed().first().copied().unwrap_or_default(),
+            view: if self.ask_device {
+                View::System
+            } else {
+                View::Home
+            },
+            selected: self
+                .chosen
+                .or_else(|| scenes::listed().first().copied())
+                .unwrap_or_default(),
             first: 0,
             details: false,
             leave: false,
@@ -307,6 +322,10 @@ enum MainMenuButton {
     Tile(u8),
     /// A demo among all of them.
     Card(SceneId),
+    /// An arrow of a row of the graphics API and GPU: -1 or 1.
+    DeviceStep(DeviceRow, i8),
+    /// Start the demo again on the API and GPU chosen.
+    DeviceRestart,
 }
 
 /// One of the panel's two lists.
@@ -348,6 +367,10 @@ enum MainMenuText {
     Facts,
     System,
     Targets,
+    /// A row's value of the graphics API and GPU.
+    Device(DeviceRow),
+    /// The line under those rows.
+    DeviceNote,
 }
 
 /// A part of the menu that is shown, hidden or redrawn with what is chosen,
@@ -371,6 +394,10 @@ enum Part {
     CardBadge(SceneId),
     /// The square at the Benchmark button's end.
     BenchmarkCap,
+    /// The sheet of the graphics API and GPU: there where it has a row.
+    DeviceSheet,
+    /// One of its rows: there where it has a choice.
+    DeviceRow(DeviceRow),
 }
 
 /// A picture that fills its box and is cut to it, not squeezed into it.
@@ -581,6 +608,119 @@ fn capped(
                     cap.spawn(arrow);
                 });
         });
+}
+
+/// The System screen's sheet of the graphics API and GPU: a row each, its
+/// name, its value between two arrows, then a line of what happens, and the
+/// button that starts the demo again on a new choice (`device.rs`).
+fn device_sheet(sheet: &mut ChildSpawnerCommands) {
+    sheet.spawn(words(
+        "CHOOSE GPU AND API",
+        font(SMALL, FontWeight::NORMAL),
+        ACCENT_TEXT,
+        3.0,
+    ));
+    let arrow = |parent: &mut ChildSpawnerCommands, row: DeviceRow, by: i8| {
+        parent
+            .spawn((
+                MainMenuButton::DeviceStep(row, by),
+                UiButton,
+                Hovered::default(),
+                Node {
+                    width: u(32.0),
+                    height: u(32.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    // The arrow sits low in its line.
+                    padding: UiRect::bottom(u(4.0)),
+                    border: UiRect::all(px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(veil(0.6)),
+                BorderColor::all(INK),
+            ))
+            .with_children(|button| {
+                button.spawn(words(
+                    if by < 0 { "\u{2039}" } else { "\u{203A}" },
+                    font(LEAD, FontWeight::NORMAL),
+                    INK,
+                    0.0,
+                ));
+            });
+    };
+    for row in DeviceRow::ALL {
+        sheet
+            .spawn((
+                Part::DeviceRow(row),
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: u(12.0),
+                    ..default()
+                },
+            ))
+            .with_children(|shown| {
+                shown.spawn((
+                    words(row.label(), font(BODY, FontWeight::NORMAL), SOFT, 0.0),
+                    Node {
+                        width: u(160.0),
+                        ..default()
+                    },
+                ));
+                arrow(shown, row, -1);
+                shown
+                    .spawn(Node {
+                        width: u(400.0),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|value| {
+                        value.spawn((
+                            line(
+                                MainMenuText::Device(row),
+                                font(BODY, FontWeight::BOLD),
+                                INK,
+                                0.0,
+                            ),
+                            one_line(),
+                        ));
+                    });
+                arrow(shown, row, 1);
+            });
+    }
+    sheet.spawn(line(
+        MainMenuText::DeviceNote,
+        font(SMALL, FontWeight::NORMAL),
+        MUTE,
+        0.0,
+    ));
+    sheet.spawn(Node::default()).with_children(|left| {
+        capped(
+            left,
+            MainMenuButton::DeviceRestart,
+            Capped {
+                high: 40.0,
+                wide: 0.0,
+                pad: 20.0,
+                cap: 40.0,
+                back: false,
+                outlined: false,
+            },
+            words(
+                "RESTART ON IT",
+                font(SMALL, FontWeight::BOLD),
+                Color::WHITE,
+                2.0,
+            ),
+            (),
+            words(
+                "\u{203A}",
+                font(LEAD, FontWeight::NORMAL),
+                Color::WHITE,
+                0.0,
+            ),
+        );
+    });
 }
 
 /// The mark on a picture whose demo uses more GPU memory than there is.
@@ -1324,6 +1464,21 @@ fn spawn(mut commands: Commands, asset_server: Res<AssetServer>, mut menu: ResMu
                         },
                     ))
                     .with_children(|body| {
+                        // The graphics API and GPU, first: "Ask each time"
+                        // opens the menu here (`device.rs`).
+                        body.spawn((
+                            Part::DeviceSheet,
+                            Node {
+                                flex_shrink: 0.0,
+                                padding: UiRect::axes(u(28.0), u(24.0)),
+                                border: UiRect::all(px(1.0)),
+                                margin: UiRect::bottom(u(16.0)),
+                                ..column(12.0)
+                            },
+                            BackgroundColor(veil(0.6)),
+                            BorderColor::all(LINE),
+                        ))
+                        .with_children(device_sheet);
                         body.spawn((
                             Node {
                                 flex_shrink: 0.0,
@@ -1622,6 +1777,7 @@ fn on_button(
     selected: Res<SelectedScene>,
     bench: Option<Res<Bench>>,
     mut request: ResMut<SceneChangeRequest>,
+    mut devices: Option<ResMut<Devices>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(button) = buttons.get(activate.entity) else {
@@ -1678,6 +1834,16 @@ fn on_button(
             scenes::start_install(about, false, Some(false));
         }
         MainMenuButton::Run | MainMenuButton::Benchmark => {}
+        MainMenuButton::DeviceStep(row, by) => {
+            if let Some(devices) = devices.as_mut() {
+                devices.step(row, by as i32);
+            }
+        }
+        MainMenuButton::DeviceRestart => {
+            if let Some(devices) = devices.as_mut() {
+                devices.request_restart();
+            }
+        }
     }
 }
 
@@ -1906,6 +2072,7 @@ fn refresh(
     capabilities: Option<Res<RendererCapabilities>>,
     upscalers: Option<Res<UpscalerReasons>>,
     lighting: Option<Res<LightingReasons>>,
+    devices: Option<Res<Devices>>,
     mut texts: Query<(&MainMenuText, &mut Text, &mut TextColor)>,
     mut buttons: Query<
         (
@@ -2075,6 +2242,17 @@ fn refresh(
                 },
                 INK,
             ),
+            MainMenuText::Device(row) => match devices.as_deref() {
+                Some(devices) => {
+                    let (text, pending) = devices.text(row);
+                    (text, if pending { WARN } else { INK })
+                }
+                None => (String::new(), INK),
+            },
+            MainMenuText::DeviceNote => (
+                devices.as_deref().map_or(String::new(), Devices::note),
+                MUTE,
+            ),
         };
         if text.0 != wanted {
             text.0 = wanted;
@@ -2113,6 +2291,12 @@ fn refresh(
                 }
                 (Color::NONE, Color::NONE, true)
             }
+            MainMenuButton::DeviceStep(..) => (if hot { TAG } else { veil(0.6) }, INK, true),
+            MainMenuButton::DeviceRestart => (
+                accent,
+                Color::NONE,
+                devices.as_deref().is_some_and(Devices::pending),
+            ),
         };
         if background.0 != fill {
             background.0 = fill;
@@ -2190,6 +2374,10 @@ fn refresh(
                 edge = Some(if ready { INK } else { LINE });
                 true
             }
+            Part::DeviceSheet => devices.as_deref().is_some_and(Devices::any_row),
+            Part::DeviceRow(row) => devices
+                .as_deref()
+                .is_some_and(|devices| devices.row_shown(row)),
         };
         let display = if there { Display::Flex } else { Display::None };
         if node.display != display {

@@ -5,8 +5,13 @@
 //! Run with the full bundle:
 //! `cargo run -p demo --release`
 //!
-//! The scenes are packs (`scenes.rs`): the Proving Ground is bundled in
-//! `assets/packs`, the others are installed in `packs`.
+//! The scenes are packs (`scenes.rs`): the Proving Ground, our internal test
+//! zoo, is in `assets/packs` of the source tree (not in the package), the
+//! others are installed in `packs`.
+
+// The package's build: a window and no console (what it prints goes to
+// game.log, `device::log_to_file`).
+#![cfg_attr(all(windows, feature = "windowed"), windows_subsystem = "windows")]
 
 use std::{collections::VecDeque, f32::consts::PI};
 
@@ -48,6 +53,7 @@ mod capture_plan;
 mod cli;
 mod clouds;
 mod dev_api;
+mod device;
 mod display;
 mod loading;
 mod main_menu;
@@ -72,8 +78,13 @@ use cli::{Cli, configure_environment};
 use settings::{LightingState, SettingsPlugin, SettingsRoot, sun_transform};
 
 fn main() -> AppExit {
+    device::log_to_file();
     let cli = Cli::parse();
     configure_environment(&cli);
+    // The GPUs and APIs there are, and the player's saved choice of them,
+    // put into `WGPU_BACKEND` and `WGPU_ADAPTER_NAME` where nothing else set
+    // those: before Bevy makes its renderer (`device.rs`).
+    let devices = device::at_start();
     if let Some(refusal) = backend_refusal(
         wgpu::Backends::from_env(),
         wgpu::Instance::enabled_backend_features(),
@@ -161,15 +172,46 @@ fn main() -> AppExit {
     // A person who starts the demo and names no scene gets the main menu
     // (`main_menu.rs`), with no scene behind it. Not a benchmark, a capture
     // plan, an offscreen run or the dev API, which each want a scene.
-    let menu_at_start = !cli.scene_given()
+    let scripted = offscreen::pace().is_some()
+        || std::env::var_os(dev_api::ENV).is_some()
+        || std::env::var_os("BRT_PLAN").is_some();
+    let mut menu_at_start = !cli.scene_given() && !cli.benchmark() && !scripted;
+    // A player's `--benchmark` that names no pack measures the first demo
+    // the main menu lists that is installed (never a test pack); with none,
+    // it says so and opens the main menu. A script's (the dev API, a plan)
+    // opens on the default pack, as any scripted run does.
+    let mut player_benchmark = cli.benchmark();
+    let mut benchmarked = None;
+    if cli.benchmark() && !cli.scene_given() && !scripted {
+        benchmarked = scenes::first_ready_demo();
+        if let Some(scene) = benchmarked {
+            println!("--benchmark: no pack named; measuring {}", scene.label());
+        } else {
+            eprintln!(
+                "--benchmark: no demo is installed yet. Download one in the main menu, \
+                 then run its benchmark there (or pass --scene <pack>)."
+            );
+            menu_at_start = true;
+            player_benchmark = false;
+        }
+    }
+    // "Ask each time" (`device.rs`): a person's run opens on the main menu's
+    // System screen, where the API and GPU are chosen; a scene named on the
+    // command line is the one the menu then runs.
+    let ask_device = devices.ask_at_start()
+        && !scripted
         && !cli.benchmark()
-        && offscreen::pace().is_none()
-        && std::env::var_os(dev_api::ENV).is_none()
-        && std::env::var_os("BRT_PLAN").is_none();
+        && std::env::var_os("BRT_BENCH_SECONDS").is_none();
+    let chosen_at_start = (ask_device && cli.scene_given()).then(|| cli.scene());
+    if ask_device {
+        menu_at_start = true;
+    }
     // A pack named to open on is downloaded first if it is not here: its
     // first run.
     let opening = if menu_at_start {
         scenes::menu()
+    } else if let Some(scene) = benchmarked {
+        scene
     } else {
         cli.scene()
     };
@@ -268,11 +310,14 @@ fn main() -> AppExit {
         .add_plugins(pause::PausePlugin)
         .add_plugins(offscreen::OffscreenPlugin)
         // The main menu: up when a person starts the demo.
+        .add_plugins(device::DevicePlugin { devices })
         .add_plugins(main_menu::MainMenuPlugin {
             open_at_start: menu_at_start,
+            ask_device,
+            chosen: chosen_at_start,
         })
         .add_plugins(bench::BenchPlugin {
-            player: cli.benchmark(),
+            player: player_benchmark,
         })
         .add_plugins(tour::TourPlugin)
         // `BRT_PLAN` and `BRT_DETERMINISTIC` (capture.rs). Read before

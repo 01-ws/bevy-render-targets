@@ -1,3 +1,5 @@
+> Internal developer doc: this describes part of the internal test ground (`assets/packs/proving-ground`), available only with the demo's `--debug` flag (or `BRT_DEBUG=1`) and in internal automation. It is not shipped to players.
+
 # The Gallery
 
 The scenes this workspace is shown on are places. A place has the surfaces
@@ -6,7 +8,7 @@ of four kinds, a floor with depth in it, marks laid on a wall. The Gallery is
 made for those: surfaces side by side, each next to the same thing
 without it.
 
-It is not a demo of its own. It ships with the demo as one of the three yards
+It is not a demo of its own. It is one of the three yards
 of the Proving Ground (`assets/packs/proving-ground`,
 `--scene proving-ground`). The Range is about the origin. The manifest moves
 the Gallery whole, 36 m to the Range's right and 8 m back, against the same
@@ -15,7 +17,7 @@ Range is ([range.md](range.md)): every mesh, the textures, the decals' images
 and the cobbles' height map. In the pack it is `gallery.glb`. Its lamps, its
 decals and what six of its materials have beyond a scene file are in the
 pack's manifest, and `bevy_render_targets` makes them
-([packs.md](packs.md), "The manifest"). There is no code in the demo for it.
+([packs.md](../packs.md), "The manifest"). There is no code in the demo for it.
 
 It opens by day. A metal is the colour of what it reflects, and at night
 there is nothing to reflect: in its first version, which opened at night,

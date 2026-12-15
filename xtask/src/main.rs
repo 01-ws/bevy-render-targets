@@ -18,16 +18,22 @@
 //!                                  screenshot (src/fidelity.rs, docs/capture-plan.md)
 //! ```
 //!
-//! The package is `dist/brt-demo`: the launcher, the game, the vendor upscaler
-//! runtimes that are present, `assets/` and the license and readme files,
-//! nothing to run but the two executables. On macOS it is `dist/brt-demo.app`,
-//! an application bundle whose executable is the launcher:
+//! The package is `dist/brt-demo`: the game (`demo`, the one thing to run;
+//! it chooses its graphics API and GPU itself, in its settings), the vendor
+//! upscaler runtimes that are present, `assets/` and the license and readme
+//! files. On macOS it is `dist/brt-demo.app`, an application bundle whose
+//! executable is the game:
 //!
 //! ```text
 //! brt-demo.app/Contents/Info.plist
-//! brt-demo.app/Contents/MacOS/      launcher, demo
-//! brt-demo.app/Contents/Resources/  launcher.toml, assets/, readme and licenses
+//! brt-demo.app/Contents/MacOS/      demo
+//! brt-demo.app/Contents/Resources/  assets/, readme and licenses
 //! ```
+//!
+//! `assets/` is the tree's own without the packs that are our internal
+//! tests ([`TEST_PACKS`]); a run from the source tree still has them. The
+//! launcher (`bevy_render_launcher`) is not in the package: it stays in the
+//! workspace, a library and a program for other games.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -35,6 +41,14 @@ use std::process::{Command, ExitCode};
 mod fidelity;
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
+
+/// Packs under `assets/packs` that are our internal tests, not for players
+/// (the demo's `scenes::DEBUG_PACKS`): left out of the package.
+const TEST_PACKS: &[&str] = &["proving-ground"];
+
+/// What an earlier package had and this one does not: taken out of a package
+/// that is updated in place.
+const NO_LONGER_PACKAGED: &[&str] = &["launcher.exe", "launcher", "launcher.toml"];
 
 /// Vendor runtimes, loaded from next to the game: the file, what it is for,
 /// and which SDK has it. A missing one only disables that upscaler.
@@ -161,20 +175,18 @@ fn dist(args: Vec<String>) -> Result<(), String> {
     }
 
     if build {
-        // Two builds: in one, cargo unifies features and the launcher would
-        // carry the demo's statically linked DXC (32 MB instead of 9 MB).
         // `full` compiles every target that exists on the platform; on macOS
         // it is left off because it pulls in DLSS, and DLSS pulls in Bevy's
-        // raw Vulkan init, which does not build there.
+        // raw Vulkan init, which does not build there. `windowed`: on
+        // Windows, a window and no console; what the game prints goes to
+        // game.log.
         let mut demo = vec!["build", "--profile", "dist", "-p", "demo"];
         if cfg!(any(windows, target_os = "linux")) {
-            demo.extend(["--features", "full"]);
+            demo.extend(["--features", "full,windowed"]);
+        } else {
+            demo.extend(["--features", "windowed"]);
         }
         cargo(&root, &demo)?;
-        cargo(
-            &root,
-            &["build", "--profile", "dist", "-p", "bevy_render_launcher"],
-        )?;
     }
 
     let target = root.join("target");
@@ -199,16 +211,19 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
 
-    for name in ["demo", "launcher"] {
-        let file = format!("{name}{EXE}");
-        let from = built.join(&file);
-        if !from.is_file() {
-            return Err(format!(
-                "{} is missing; run without --no-build",
-                from.display()
-            ));
+    let game = format!("demo{EXE}");
+    let from = built.join(&game);
+    if !from.is_file() {
+        return Err(format!(
+            "{} is missing; run without --no-build",
+            from.display()
+        ));
+    }
+    copy(&from, &programs.join(&game))?;
+    for gone in NO_LONGER_PACKAGED {
+        for dir in [&programs, &resources] {
+            remove_if_there(&dir.join(gone))?;
         }
-        copy(&from, &programs.join(&file))?;
     }
 
     // Vendor runtimes: the SDK the user named, then `vendor/` (where
@@ -260,7 +275,6 @@ fn dist(args: Vec<String>) -> Result<(), String> {
 
     let files = root.join("crates/demo/dist");
     for (from, to) in [
-        (files.join("launcher.toml"), "launcher.toml"),
         (files.join("README.txt"), "README.txt"),
         (root.join("LICENSE"), "LICENSE"),
         (
@@ -271,7 +285,21 @@ fn dist(args: Vec<String>) -> Result<(), String> {
         copy(&from, &resources.join(to))?;
     }
 
-    let copied = copy_tree(&root.join("assets"), &resources.join("assets"))?;
+    // The assets without our test packs; a package updated in place loses
+    // the ones an earlier package had.
+    let assets = resources.join("assets");
+    let test_packs: Vec<PathBuf> = TEST_PACKS
+        .iter()
+        .map(|pack| root.join("assets/packs").join(pack))
+        .collect();
+    for pack in TEST_PACKS {
+        let packaged = assets.join("packs").join(pack);
+        if packaged.exists() {
+            std::fs::remove_dir_all(&packaged)
+                .map_err(|e| format!("{}: {e}", packaged.display()))?;
+        }
+    }
+    let copied = copy_tree(&root.join("assets"), &assets, &test_packs)?;
 
     if BUNDLE {
         let version = package_version(&root.join("crates/demo/Cargo.toml"))?;
@@ -406,7 +434,7 @@ fn package_version(manifest: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{}: no version", manifest.display()))
 }
 
-/// `Info.plist` of the bundle: the launcher is what macOS starts.
+/// `Info.plist` of the bundle: the game is what macOS starts.
 fn info_plist(version: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -420,7 +448,7 @@ fn info_plist(version: &str) -> String {
     <key>CFBundleIdentifier</key>
     <string>{BUNDLE_IDENTIFIER}</string>
     <key>CFBundleExecutable</key>
-    <string>launcher</string>
+    <string>demo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -463,7 +491,7 @@ fn sign_bundle(bundle: &Path, game: &Path, identity: Option<&str>) -> Result<(),
     Ok(())
 }
 
-/// The game, the launcher and the FSR 4 / XeSS runtimes link the Visual C++
+/// The game and the FSR 4 / XeSS runtimes link the Visual C++
 /// runtime dynamically. Put Microsoft's redistributable copies next to them
 /// (app-local deployment), so the package also runs where the Visual C++
 /// Redistributable is not installed. Taken from `VCToolsRedistDir` (set in a
@@ -564,19 +592,33 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))
 }
 
+/// The file or folder at `path` taken away, if it is there.
+fn remove_if_there(path: &Path) -> Result<(), String> {
+    let result = match std::fs::symlink_metadata(path) {
+        Err(_) => return Ok(()),
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+    };
+    result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Copy `from` into `to`, skipping files that are already there with the same
-/// size and an equal or newer time. Returns how many files were copied.
-fn copy_tree(from: &Path, to: &Path) -> Result<usize, String> {
+/// size and an equal or newer time, and the folders `skip` (paths under
+/// `from`). Returns how many files were copied.
+fn copy_tree(from: &Path, to: &Path, skip: &[PathBuf]) -> Result<usize, String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let mut copied = 0;
     let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
+        if skip.contains(&path) {
+            continue;
+        }
         let dest = to.join(entry.file_name());
         let meta = entry.metadata().map_err(|e| e.to_string())?;
         if meta.is_dir() {
-            copied += copy_tree(&path, &dest)?;
+            copied += copy_tree(&path, &dest, skip)?;
         } else if !up_to_date(&meta, &dest) {
             copy(&path, &dest)?;
             copied += 1;

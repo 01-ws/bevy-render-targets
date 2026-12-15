@@ -61,9 +61,6 @@ ground (a sea at 3.2 m over a beach at 3.1 m) is a band of foam over all of
 that ground; give it `edge_foam = 0` or a smaller `edge_foam_depth`, or a
 `shore`, whose wash takes the place of the edge foam in the shallows.
 
-The Proving Ground's liquids yard ([liquids.md](liquids.md)) has a level
-sheet of each liquid, stirred by a ball that moves through it.
-
 ## What the surface does
 
 | Part | What it does | How |
@@ -227,8 +224,7 @@ The trail feeds the form and the layers as well as the shading:
 The trail is as wide as the widest thing that has stirred that sheet.
 `Wanders` moves an entity round a smooth path that is the same on every run
 (by its `seed`), within `reach` of where it started. It makes a stirring stick
-for a showcase or a test. The Proving Ground's liquids yard
-([liquids.md](liquids.md)) puts a ball in every pool.
+for a showcase or a test.
 
 ### What it does on its own
 

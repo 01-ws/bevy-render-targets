@@ -1,4 +1,10 @@
-# Read by the launcher. See crates/bevy_render_launcher/README.md.
+# The launcher's config for this demo. See crates/bevy_render_launcher/README.md.
+#
+# Not in the package: the demo is its one entry point and chooses its graphics
+# API and GPU itself (main menu > SYSTEM). This file is
+# for running the launcher in front of the demo anyway, e.g. from target/debug:
+# the launcher's pick then wins for that run (it sets WGPU_BACKEND and
+# WGPU_ADAPTER_NAME, which the demo takes over its own saved choice).
 title = "brt-demo"
 game = "demo"
 backends = ["vulkan", "dx12", "metal"]
@@ -8,8 +14,3 @@ preferred_backend = "vulkan"
 vulkan = "The default. FSR 1, FSR 3.1 and Solari; XeSS and DLSS when their runtime DLLs are next to the game."
 metal = "The only choice on a Mac. MetalFX and FSR 1."
 dx12 = "Adds FSR 4 when its runtime DLLs are next to the game."
-
-[[modes]]
-label = "Benchmark"
-args = ["--benchmark"]
-hint = "Measures the frame rate in the Proving Ground and shows the result."

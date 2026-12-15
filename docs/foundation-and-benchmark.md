@@ -195,11 +195,9 @@ Measured 2026-12-09 on a large dense test scene (since removed), Solari:
 
 ### Scenes
 
-Every scene is a pack ([packs.md](packs.md)). The Proving Ground ships in
-the repository; the official scene packs are installed beside it. Each new
-scene should cover what the others do not:
+Every scene is a pack ([packs.md](packs.md)); the official scene packs are
+installed into `packs/`. Each new scene should cover what the others do not:
 
-- a simple scene that loads fast, for quick checks: the Proving Ground;
 - large, dense scenes with foliage, alpha and effects: the official packs,
   several of them converted from Unreal showcase levels;
 - a synthetic AO and edge test scene with known answers (not built);
@@ -207,11 +205,9 @@ scene should cover what the others do not:
   up).
 
 Most scenes stand still. What the upscalers and
-frame generation are judged on is motion, and that has a scene of its own
-since 12 December: the Range ([range.md](range.md)), which a script makes.
-It is one of the yards of the Proving Ground, the one pack that ships in
-the repository. A picture of it can be taken at a known
-moment, so two upscalers are compared on the same one.
+frame generation are judged on is motion. A picture of a scene that moves
+can be taken at a known moment (the dev API's `clip_seconds`,
+[dev-api.md](dev-api.md)), so two upscalers are compared on the same one.
 
 ## 4. Recommendations
 

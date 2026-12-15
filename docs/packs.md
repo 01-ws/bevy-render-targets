@@ -15,7 +15,7 @@ executable's folder in a package):
 
 | Folder | What | Read as |
 | --- | --- | --- |
-| `assets/packs/<id>/` | Bundled: shipped with the demo. The Proving Ground whole (the Range, the Gallery and the liquids, three yards of one pack), the only pack in the repository. It is a test ground: the main menu lists it only with `--debug` or `BRT_DEBUG=1`, it opens by name at any time (`--scene proving-ground`), and it is what automated runs (the dev API, a plan, a benchmark) open on. | `packs/<id>/<file>` |
+| `assets/packs/<id>/` | Bundled: shipped with the demo, inside its own `assets/`. | `packs/<id>/<file>` |
 | `packs/<id>/` | Installed afterwards. The official scene packs are here: signed (sealed) packs, several converted from Unreal showcase levels. They are not in the repository, being too large, and are placed here by hand until they are hosted on a CDN. A pack with a `[[source]]` is downloaded here. | `packs://<id>/<file>` |
 
 `BRT_PACKS=<folder>` names another folder for the installed packs. A pack is
@@ -32,7 +32,7 @@ An installed pack replaces a bundled one of the same id. A folder whose
 manifest does not read is reported at start and left out; the demo runs with
 the rest.
 
-Every pack but the bundled one carries its own licence and attribution
+Every official pack carries its own licence and attribution
 files: nothing about a pack's licence is kept here.
 
 ## Installing a pack
@@ -390,10 +390,8 @@ API has no pointer), and it has not been seen in a window or on the test machine
 ## Showing a pack
 
 - `--scene <id>` (or `BRT_SCENE=<id>`) opens the demo on it. Without it the
-  demo opens on its main menu, with no scene. A run that is not a person's
-  (the dev API, a plan, a benchmark) opens on the Proving Ground. The
-  Proving Ground opens by name at any time, though the main menu lists it
-  only with `--debug` or `BRT_DEBUG=1`.
+  demo opens on its main menu, with no scene. A benchmark started without a
+  scene (`--benchmark`) measures the first installed pack.
 - The main menu (from a scene, the Esc menu's "Main menu") is where a demo is
   chosen. A scene's own menus are about the scene that is shown: they list no
   other and have no way to another.

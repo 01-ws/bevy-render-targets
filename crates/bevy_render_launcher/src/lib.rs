@@ -15,16 +15,21 @@
 //!
 //! Nothing is hard-coded per machine: a GPU that comes and goes (an external
 //! GPU, a laptop's MUX switch) is listed when it is there and not otherwise.
+//!
+//! A game can also offer the choice itself, in its own settings: it links
+//! this library without its default features (no window, no backends of its
+//! own), lists the GPUs with [`detect`] on [`Backend::built`], and starts
+//! itself again on the player's pick with [`launch`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A graphics API the game can run on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
     Vulkan,
@@ -54,13 +59,43 @@ impl Backend {
         }
     }
 
-    fn wgpu(self) -> wgpu::Backends {
+    /// It as wgpu's set of backends.
+    pub fn wgpu(self) -> wgpu::Backends {
         match self {
             Backend::Vulkan => wgpu::Backends::VULKAN,
             Backend::Dx12 => wgpu::Backends::DX12,
             Backend::Metal => wgpu::Backends::METAL,
             Backend::Gl => wgpu::Backends::GL,
         }
+    }
+
+    /// The backend wgpu reports an adapter on.
+    pub fn from_wgpu(backend: wgpu::Backend) -> Option<Self> {
+        match backend {
+            wgpu::Backend::Vulkan => Some(Backend::Vulkan),
+            wgpu::Backend::Dx12 => Some(Backend::Dx12),
+            wgpu::Backend::Metal => Some(Backend::Metal),
+            wgpu::Backend::Gl => Some(Backend::Gl),
+            _ => None,
+        }
+    }
+
+    /// The value of `WGPU_BACKEND` this is, as [`Self::env_value`] writes it.
+    pub fn from_env_value(value: &str) -> Option<Self> {
+        [Backend::Vulkan, Backend::Dx12, Backend::Metal, Backend::Gl]
+            .into_iter()
+            .find(|backend| backend.env_value().eq_ignore_ascii_case(value.trim()))
+    }
+
+    /// The APIs of this platform that the wgpu this is linked with is built
+    /// with: for a game that offers the choice itself, what its own renderer
+    /// can run on.
+    pub fn built() -> Vec<Backend> {
+        let built = wgpu::Instance::enabled_backend_features();
+        [Backend::Vulkan, Backend::Dx12, Backend::Metal, Backend::Gl]
+            .into_iter()
+            .filter(|backend| backend.on_this_platform() && built.contains(backend.wgpu()))
+            .collect()
     }
 
     /// Whether this platform can have it at all. Vulkan on Apple needs
@@ -143,7 +178,9 @@ impl Gpu {
         self.apis.iter().find(|api| api.backend == backend)
     }
 
-    fn is(&self, vendor: u32, device: u32, name: &str) -> bool {
+    /// Whether this is the GPU with these PCI ids, or with this name where
+    /// an API does not report the ids.
+    pub fn is(&self, vendor: u32, device: u32, name: &str) -> bool {
         if vendor != 0 && device != 0 && self.vendor != 0 && self.device != 0 {
             self.vendor == vendor && self.device == device
         } else {
@@ -350,10 +387,11 @@ impl LauncherConfig {
     }
 }
 
-/// Where the log of the game called `title` goes: `<title>` in `%APPDATA%`,
-/// `~/Library/Application Support` or `~/.config`. Nothing the player picked
-/// is kept there, or anywhere: the menu asks every time.
-fn user_dir(title: &str) -> Option<PathBuf> {
+/// The player's folder of the game called `title`, where its log goes:
+/// `<title>` in `%APPDATA%`, `~/Library/Application Support` or `~/.config`.
+/// The launcher keeps nothing the player picked there, or anywhere: its menu
+/// asks every time. A game that offers the choice itself may keep it there.
+pub fn user_dir(title: &str) -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_vendor = "apple") {
@@ -382,8 +420,9 @@ pub fn log_path(title: &str) -> Option<PathBuf> {
     Some(user_dir(title)?.join("game.log"))
 }
 
-/// A new, empty log file at `path`; what was there becomes the previous log.
-fn start_log(path: &Path) -> std::io::Result<std::fs::File> {
+/// A new, empty log file at `path`; what was there becomes the previous log
+/// (`game.previous.log`). For a game that writes its own [`log_path`].
+pub fn start_log(path: &Path) -> std::io::Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -502,6 +541,27 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_backend_reads_as_it_is_written() {
+        for backend in [Backend::Vulkan, Backend::Dx12, Backend::Metal, Backend::Gl] {
+            assert_eq!(Backend::from_env_value(backend.env_value()), Some(backend));
+            assert_eq!(
+                Backend::from_wgpu(match backend {
+                    Backend::Vulkan => wgpu::Backend::Vulkan,
+                    Backend::Dx12 => wgpu::Backend::Dx12,
+                    Backend::Metal => wgpu::Backend::Metal,
+                    Backend::Gl => wgpu::Backend::Gl,
+                }),
+                Some(backend)
+            );
+        }
+        // wgpu's Debug name, as a game reads it off Bevy's adapter info.
+        assert_eq!(Backend::from_env_value("Dx12"), Some(Backend::Dx12));
+        assert_eq!(Backend::from_env_value("webgpu"), None);
+        // What is built is what this platform can have.
+        assert!(Backend::built().iter().all(|backend| backend.on_this_platform()));
     }
 
     #[test]

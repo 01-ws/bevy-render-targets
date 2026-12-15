@@ -10,15 +10,9 @@ mode and lighting path can be compared on the same scene, camera and
 exposure. Weather, water, scatter and the rest can be seen on real
 scenes.
 
-Its demos are packs ([docs/packs.md](../../docs/packs.md)). The Proving
-Ground comes with it: three yards made by script, the Range (things that
-move, [docs/range.md](../../docs/range.md)), the Gallery (surfaces side by
-side, [docs/gallery.md](../../docs/gallery.md)) and the liquids
-([docs/liquids.md](../../docs/liquids.md)). It is a test ground: the main
-menu lists it only with `--debug` (or `BRT_DEBUG=1`), and it opens by
-name at any time; automated runs open on it. The official scene packs
-(signed, sealed packs, several converted from Unreal showcase levels) are not
-part of the repository: they are installed into `packs/<id>/` next to
+Its demos are packs ([docs/packs.md](../../docs/packs.md)), the official
+scene packs: signed, sealed packs, several converted from Unreal showcase
+levels. They are not part of the repository: they are installed into `packs/<id>/` next to
 `assets/`, by hand until they are hosted on a CDN (`BRT_PACKS=<folder>`
 points at another folder). The packs the main menu lists are tiles in the
 strip along its foot.
@@ -33,9 +27,8 @@ Or `play.cmd` (`scripts/play.ps1`) on Windows, which builds the demo and the
 launcher, sets `BEVY_ASSET_ROOT` to the workspace root and starts the
 launcher, as a player would.
 
-`--scene <pack id>` starts in a scene (`proving-ground`, or the id of any
-pack installed into `packs/`); without it the demo starts on its main menu,
-with no scene. `--debug` lists the Proving Ground in the main menu.
+`--scene <pack id>` starts in a scene (the id of any pack installed into
+`packs/`); without it the demo starts on its main menu, with no scene.
 
 ## Controls and settings
 
@@ -49,8 +42,8 @@ The Scene menu holds what a scene has: its cameras, the time of day, the
 weather, its layers, and the scatter detail where it has scatter.
 
 `demo --benchmark` measures the frame rate once the scene is loaded
-and shows the average and 1% low. Without `--scene` it measures the Proving
-Ground. It measures twenty seconds, with the view swaying about its spot;
+and shows the average and 1% low. Without `--scene` it measures the first
+installed pack. It measures twenty seconds, with the view swaying about its spot;
 it is never the camera tour.
 
 The full control list, environment variables and known limits are in

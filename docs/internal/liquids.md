@@ -1,9 +1,11 @@
+> Internal developer doc: this describes part of the internal test ground (`assets/packs/proving-ground`), available only with the demo's `--debug` flag (or `BRT_DEBUG=1`) and in internal automation. It is not shipped to players.
+
 # The liquids
 
 The third yard of the Proving Ground (`assets/packs/proving-ground`,
 `--scene proving-ground`), 40 m to the left of the range
 ([range.md](range.md)). It has sixteen shallow pools in two rows of eight, one
-for each liquid the water crate has ([water.md](water.md#liquids)), from clear
+for each liquid the water crate has ([water.md](../water.md#liquids)), from clear
 water to lava. A ball goes round each pool on a path of its own and stirs the
 liquid, so each liquid shows how it answers something moving through it.
 

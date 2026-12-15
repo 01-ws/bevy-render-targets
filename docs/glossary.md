@@ -6,7 +6,7 @@ use these names and no others for these things.
 | Term | Meaning |
 | --- | --- |
 | **render target** | A rendering technique the engine offers and the application selects: an ambient occlusion technique, an upscaler, a lighting technique ([targets.md](targets.md)). |
-| **demo** | What a person picks in the main menu and runs: an official scene pack installed into `packs/` (several of them converted from Unreal showcase levels). The Proving Ground, the one pack that ships in the repository, is a test ground the main menu lists only with `--debug` or `BRT_DEBUG=1`; it opens by name at any time. |
+| **demo** | What a person picks in the main menu and runs: an official scene pack installed into `packs/` (several of them converted from Unreal showcase levels). |
 | **pack** | A demo's folder: its manifest (`pack.toml`) and its files ([packs.md](packs.md)). |
 | **scene** | What is on screen while a demo runs. |
 | **layer** | A part of a scene that is switched on and off while it runs. |

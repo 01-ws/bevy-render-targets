@@ -36,7 +36,7 @@ Vulkan, DirectX 12 and Metal.
 | Denoising | SVGF, DLSS Ray Reconstruction, MetalFX denoiser |
 | Scenes (since 11 December) | Scene packs (official packs are signed and installed into `packs/`), layers, scatter, geometry caches, baked animation |
 | Environment (since 11 December) | Weather, water |
-| Validation | The demo, the packs in its main menu (installed into `packs/`) and the Proving Ground it ships with (listed with `--debug` or `BRT_DEBUG=1`), its launcher, its benchmark and its dev API |
+| Validation | The demo, the packs in its main menu (installed into `packs/`), its launcher, its benchmark and its dev API |
 
 AO, upscaling and lighting are selected per camera through `RenderFeatures`.
 The application can withhold any target at run time through

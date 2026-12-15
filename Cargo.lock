@@ -2896,6 +2896,7 @@ dependencies = [
  "bevy_cortao",
  "bevy_render_fire",
  "bevy_render_geometry_cache",
+ "bevy_render_launcher",
  "bevy_render_packs",
  "bevy_render_scatter",
  "bevy_render_targets",

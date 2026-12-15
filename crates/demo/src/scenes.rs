@@ -25,13 +25,16 @@ use bevy_render_targets::{CameraEffects, RenderReadiness};
 
 use crate::settings::{LightingState, ShownCamera};
 
-/// The pack a run opens on when it names none and is not a person's (the dev
-/// API, a plan, a benchmark): the one that ships with the demo and is made by
-/// its own scripts. The main menu lists it only in a debug run ([`DEBUG_PACKS`]).
+/// The pack a scripted run opens on when it names none (the dev API, a plan):
+/// the Proving Ground, our internal test zoo, made by the demo's own scripts.
+/// It is in `assets/packs` of the source tree only; the package leaves it out
+/// (`cargo xtask dist`), and nothing a player starts opens it: the main menu
+/// lists it only in a debug run ([`DEBUG_PACKS`]), and a player's
+/// `--benchmark` measures [`first_ready_demo`].
 pub const DEFAULT_PACK: &str = "proving-ground";
 /// Packs that are test grounds, not demos: the main menu lists them only in a
 /// debug run (`--debug` or `BRT_DEBUG=1`). They still open by name
-/// (`--scene`, `BRT_SCENE`, the dev API, the benchmark).
+/// (`--scene`, `BRT_SCENE`, the dev API, capture plans).
 pub const DEBUG_PACKS: &[&str] = &[DEFAULT_PACK];
 static DEBUG: AtomicBool = AtomicBool::new(false);
 
@@ -474,6 +477,16 @@ pub fn listed() -> Vec<SceneId> {
         .into_iter()
         .filter(|scene| debug || !DEBUG_PACKS.contains(&scene.name()))
         .collect()
+}
+
+/// The demo a player's `--benchmark` measures when it names none: the first
+/// the main menu lists that is installed, and never one of [`DEBUG_PACKS`]
+/// (they are for our tests, not for players).
+pub fn first_ready_demo() -> Option<SceneId> {
+    all()
+        .into_iter()
+        .filter(|scene| !DEBUG_PACKS.contains(&scene.name()))
+        .find(|scene| scene.state() == PackState::Ready)
 }
 
 /// The main menu's empty scene ([`MENU`]).

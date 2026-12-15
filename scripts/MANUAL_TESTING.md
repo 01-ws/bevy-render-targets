@@ -10,7 +10,7 @@ API and the starting state come from environment variables:
 $env:WGPU_ADAPTER_NAME = "AMD"     # part of the adapter's name, any case
 $env:WGPU_BACKEND = "dx12"         # vulkan, dx12 or metal
 $env:BRT_AO = "off"; $env:BRT_UPSCALER = "off"; $env:BRT_FULLSCREEN = "1"
-cargo run -p demo --release -- --scene proving-ground
+cargo run -p demo --release -- --scene <pack id>
 ```
 
 AO, upscaler, quality and frame generation can be changed live in the
@@ -57,7 +57,7 @@ rows are in the Graphics menu.
 No screenshots needed: the demo measures itself and writes a JSON line.
 
 ```powershell
-# One cell (fresh process, fullscreen, camera 1; -Scene <pack id>, the Proving Ground by default):
+# One cell (fresh process, fullscreen, camera 1; -Scene <pack id> picks the pack):
 powershell -ExecutionPolicy Bypass -File scripts\bench.ps1 -Adapter Intel -Backend vulkan -GpuTimings
 
 # Same, with tuning knobs (any BRT_* variable from docs/demo.md):

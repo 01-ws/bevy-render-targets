@@ -1,19 +1,23 @@
 brt-demo (the bevy-render-targets demo)
 
-Start the launcher: launcher.exe on Windows, brt-demo.app on macOS.
-Pick the graphics card and graphics API, then Play. The launcher asks every
-time. With only one graphics card and API it starts the game at once; hold
-Shift while starting it to see the launcher anyway. The demo also runs on its
-own; Bevy then picks the graphics card.
+Start the demo: demo.exe on Windows, brt-demo.app on macOS. It opens on its
+main menu. Pick a demo there, then Run demo. The scenes are packs installed
+into the packs folder next to the demo.
 
-The demo opens on its main menu. Pick a demo there, then Run demo. The scenes
-are packs installed into the packs folder next to the demo.
+Graphics card and graphics API: SYSTEM, at the top right of the main menu.
+The Graphics API and GPU rows are there only when this machine has a choice
+(on a Mac with one graphics card there is none). They are not in a scene's
+settings: the API and GPU do not change while a demo runs. A change starts
+the demo again on the new choice and is kept for the next start. At start: "Use this choice" starts on it;
+"Ask each time" opens the main menu on SYSTEM first. The choice is kept in
+device.toml in the folder named below; delete that file to let the demo pick
+again.
 
-Benchmark: the launcher's Benchmark button (it measures the Proving Ground),
-Benchmark in the main menu, or Esc > Run benchmark in a scene. It measures
-with the settings as they are, for 20 seconds, and shows the average and 1%
-low frame rate. The result is also saved, with a screenshot, where
-screenshots go (benchmark.jsonl). Esc cancels it.
+Benchmark: Benchmark in the main menu, or Esc > Run benchmark in a scene. It
+measures with the settings as they are, for 20 seconds, and shows the
+average and 1% low frame rate. The result is also saved, with a screenshot,
+where screenshots go (benchmark.jsonl). Esc cancels it. demo --benchmark
+measures the first installed demo of the main menu.
 
 In a scene: Esc opens the Esc menu (Resume, Run benchmark, Main menu, Quit
 to desktop). H hides the menu bar, F1 toggles the performance overlay, N
