@@ -43,6 +43,8 @@ use bevy::render::{GpuResourceAppExt, RenderApp};
 use bevy_cortao::{Cortao, CortaoPlugin};
 
 pub use ao::*;
+/// The texture crate: a scene texture's roles and largest size (`bevy_textures::loading`).
+pub use bevy_textures;
 /// The upscaler crate, for apps that want its components directly.
 #[cfg(feature = "upscaling")]
 pub use bevy_upscalers;
@@ -50,7 +52,8 @@ pub use cacao::{Cacao, CacaoQuality};
 pub use denoiser::{active_solari_denoiser, SolariDenoiser, SolariDenoiserReasons};
 pub use effects::{Air, CameraEffects, Focus, Grade, Haze, HazeElsewhere, HazeFog, HazeLight, Shutter};
 pub use gpu_memory::{
-    gate::PriceRefusal, GpuLocalMemory, GpuMemoryBudget, GpuMemoryGate, GpuMemoryGateSettings,
+    gate::PriceRefusal, held_memory, texture_limit_for, GpuLocalMemory, GpuMemoryBudget,
+    GpuMemoryGate, GpuMemoryGateSettings, GpuMemoryUse,
     Refusal as GpuMemoryRefusal,
 };
 pub use hbao::{Hbao, HbaoQuality};

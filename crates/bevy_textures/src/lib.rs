@@ -80,12 +80,14 @@ use bevy::{
 
 pub mod cells;
 pub mod detail;
+pub mod loading;
 pub mod mips;
 pub mod scales;
 pub mod wander;
 
 pub use cells::Cells;
 pub use detail::DetailNormal;
+pub use loading::{TextureLimit, TextureRole, TextureRoles};
 pub use mips::{WantMips, stacked, with_mips, with_mips_keeping_coverage};
 pub use scales::Scales;
 pub use wander::Wander;
@@ -102,6 +104,8 @@ impl Plugin for TexturesPlugin {
         app.add_plugins(MaterialPlugin::<TexturedMaterial>::default())
             .init_resource::<Copies>()
             .init_resource::<WantMips>()
+            .init_resource::<TextureLimit>()
+            .init_resource::<TextureRoles>()
             .add_systems(Startup, log_bindless)
             .add_systems(
                 Update,
@@ -109,6 +113,26 @@ impl Plugin for TexturesPlugin {
                     .chain()
                     .in_set(TexturesSystems),
             );
+    }
+
+    /// A scene's textures are prepared as they load ([`loading`]): the roles
+    /// are read off each glTF, and the loader for PNG and JPEG is registered
+    /// after Bevy's own (`bevy_render`'s `TexturePlugin::finish`), which makes
+    /// it the one Bevy uses for an `Image` from those files. It hands any image
+    /// that is not a scene texture back as Bevy's loader made it.
+    fn finish(&self, app: &mut App) {
+        let roles = app.world().resource::<TextureRoles>().clone();
+        let limit = app.world().resource::<TextureLimit>().clone();
+        if let Some(handlers) = app
+            .world()
+            .get_resource::<bevy::gltf::extensions::GltfExtensionHandlers>()
+        {
+            handlers
+                .0
+                .write_blocking()
+                .push(Box::new(loading::ReadRoles(roles.clone())));
+        }
+        app.register_asset_loader(loading::SceneTextureLoader::new(roles, limit));
     }
 }
 

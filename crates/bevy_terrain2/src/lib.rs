@@ -278,17 +278,23 @@ impl TerrainLayer {
         metres: f32,
         rule: LayerRule,
     ) -> Self {
-        let linear = |path: String| {
+        // On the CPU only: the ground stacks each kind into one texture array
+        // (`dress_terrain`), and that array is what the GPU gets. Loaded for
+        // the GPU as well, every layer's textures were held there twice.
+        let cpu_only = |path: String, srgb: bool| {
             assets
                 .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
+                .with_settings(move |settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = srgb;
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                })
                 .load(path)
         };
         Self {
             name: name.to_string(),
-            colour: assets.load(format!("{path}_colour.{extension}")),
-            normal: linear(format!("{path}_normal.{extension}")),
-            data: linear(format!("{path}_data.{extension}")),
+            colour: cpu_only(format!("{path}_colour.{extension}"), true),
+            normal: cpu_only(format!("{path}_normal.{extension}"), false),
+            data: cpu_only(format!("{path}_data.{extension}"), false),
             metres,
             normal_metres: None,
             tint: Color::WHITE,

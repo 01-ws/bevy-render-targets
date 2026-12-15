@@ -806,9 +806,28 @@ fn head(parent: &mut ChildSpawnerCommands, title: &str, about: Option<MainMenuTe
         });
 }
 
-fn spawn(mut commands: Commands, asset_server: Res<AssetServer>, mut menu: ResMut<MainMenu>) {
+/// The largest side a pack's card is kept at: it is shown a few hundred
+/// pixels across, so its 1600 would be held for nothing.
+const CARD_LARGEST: u32 = 800;
+
+fn spawn(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut menu: ResMut<MainMenu>,
+    roles: Option<Res<bevy_render_targets::bevy_textures::TextureRoles>>,
+) {
     let all = scenes::listed();
     menu.selected = all.first().copied().unwrap_or_default();
+    // On the GPU only: nothing reads a picture's texels on the CPU, and with
+    // every pack's card and page picture both copies were about 200 MB each.
+    let gpu_only = |path: String| -> Handle<Image> {
+        asset_server
+            .load_builder()
+            .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+                settings.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+            })
+            .load(path)
+    };
     for scene in &all {
         let Some(pack) = scene.pack() else {
             continue;
@@ -816,14 +835,17 @@ fn spawn(mut commands: Commands, asset_server: Res<AssetServer>, mut menu: ResMu
         if let Some(card) = pack.manifest.card.as_deref()
             && pack.has_file(card)
         {
-            menu.pictures
-                .push((*scene, asset_server.load(pack.asset(card))));
+            let path = pack.asset(card);
+            if let Some(roles) = roles.as_deref() {
+                roles.show(path.clone(), CARD_LARGEST);
+            }
+            menu.pictures.push((*scene, gpu_only(path)));
         }
         if let Some(picture) = pack.manifest.page.picture.as_deref()
             && pack.has_file(picture)
         {
             menu.page_pictures
-                .push((*scene, asset_server.load(pack.asset(picture))));
+                .push((*scene, gpu_only(pack.asset(picture))));
         }
     }
     let tagline = |scene: SceneId| -> String {

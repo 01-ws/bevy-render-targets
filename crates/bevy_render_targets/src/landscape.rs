@@ -270,18 +270,23 @@ pub fn spawn_landscape(
             ChildOf(ground),
         ));
     }
-    let linear = |path: String| {
+    // On the CPU only: `rock_prototypes` makes the copy with mip levels that
+    // the GPU gets.
+    let cpu_only = |path: String, srgb: bool| {
         assets
             .load_builder()
-            .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
+            .with_settings(move |settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = srgb;
+                settings.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD;
+            })
             .load(path)
     };
     for rock in &manifest.rocks {
         commands.spawn((
             Rocks {
                 spec: rock.clone(),
-                colour: assets.load(format!("{}_colour.jpg", pack.asset(&rock.textures))),
-                normal: linear(format!("{}_normal.jpg", pack.asset(&rock.textures))),
+                colour: cpu_only(format!("{}_colour.jpg", pack.asset(&rock.textures)), true),
+                normal: cpu_only(format!("{}_normal.jpg", pack.asset(&rock.textures)), false),
             },
             ChildOf(ground),
         ));
@@ -302,9 +307,12 @@ fn rock_prototypes(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<FoliageMaterial>,
 ) -> Option<Vec<Prototype>> {
+    // The copy with its levels is for the GPU alone; the loaded one stays on
+    // the CPU only.
     let mipped = |images: &mut Assets<Image>, handle: &Handle<Image>| {
         let mut image = images.get(handle)?.clone();
         bevy_textures::with_mips(&mut image);
+        image.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
         Some(images.add(image))
     };
     let colour = mipped(images, &rocks.colour)?;

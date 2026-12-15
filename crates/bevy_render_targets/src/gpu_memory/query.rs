@@ -11,7 +11,7 @@
 //! - DirectX 12: `IDXGIAdapter3::QueryVideoMemoryInfo`, local segment group,
 //!   on the adapter (a D3D12 device is no `IDXGIDevice`, so it is not found
 //!   from the device). `DXGI_ADAPTER_DESC1::DedicatedVideoMemory` is the
-//!   total.
+//!   total; with `SharedSystemMemory` for an integrated GPU.
 //! - Metal: `MTLDevice.recommendedMaxWorkingSetSize` is the budget and the
 //!   total, `currentAllocatedSize` what is in use.
 //!
@@ -78,7 +78,7 @@ pub fn local_memory(
         });
     }
     #[cfg(windows)]
-    if let Some(total) = dx12::total(adapter) {
+    if let Some(total) = dx12::total(adapter, integrated) {
         return Some(LocalMemory {
             total,
             unified: integrated,
@@ -189,12 +189,21 @@ mod dx12 {
         (reading.budget > 0).then_some(reading)
     }
 
-    pub(super) fn total(adapter: &wgpu::Adapter) -> Option<u64> {
+    /// An integrated GPU's dedicated memory is only what the firmware set
+    /// aside (128 MB on an Intel Iris Xe): its textures go to the shared system
+    /// memory Windows gives it (half the RAM), which is its total with that.
+    pub(super) fn total(adapter: &wgpu::Adapter, integrated: bool) -> Option<u64> {
         // SAFETY: as in `budget`.
         let hal = unsafe { adapter.as_hal::<Dx12>() }?;
         // SAFETY: a read-only description of the adapter.
         let description = unsafe { hal.raw_adapter().GetDesc1() }.ok()?;
-        Some(description.DedicatedVideoMemory as u64).filter(|total| *total > 0)
+        let dedicated = description.DedicatedVideoMemory as u64;
+        let total = if integrated {
+            dedicated + description.SharedSystemMemory as u64
+        } else {
+            dedicated
+        };
+        Some(total).filter(|total| *total > 0)
     }
 }
 

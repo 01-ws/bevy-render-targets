@@ -112,16 +112,22 @@ impl SpeciesTextures {
     /// `<path>_colour.jpg`, `<path>_normal.jpg` and, with `opacity`,
     /// `<path>_opacity.jpg`; the last two read as numbers.
     pub fn load(assets: &AssetServer, path: &str, opacity: bool) -> Self {
-        let linear = |path: String| {
+        // On the CPU only: `grow` reads their texels and makes the textures
+        // the GPU gets. Loaded for the GPU as well, they were held there
+        // unused.
+        let cpu_only = |path: String, srgb: bool| {
             assets
                 .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
+                .with_settings(move |settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = srgb;
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                })
                 .load(path)
         };
         Self {
-            colour: assets.load(format!("{path}_colour.jpg")),
-            normal: linear(format!("{path}_normal.jpg")),
-            opacity: opacity.then(|| linear(format!("{path}_opacity.jpg"))),
+            colour: cpu_only(format!("{path}_colour.jpg"), true),
+            normal: cpu_only(format!("{path}_normal.jpg"), false),
+            opacity: opacity.then(|| cpu_only(format!("{path}_opacity.jpg"), false)),
         }
     }
 

@@ -106,6 +106,20 @@ const FACE_MAX: u32 = 2048;
 /// Seconds a new view size has to hold before the cubemap follows it.
 const RESIZE_SETTLE: f32 = 1.0;
 
+/// The side of the faces while the shown scene has no `[probe]`: the camera,
+/// its target and the cubemap stay, at almost no memory (at a face of 2048 they
+/// are about 200 MB, with the filtered maps more).
+const NO_PROBE: u32 = 1;
+
+/// The side of the faces for the shown scene in a view `height` pixels high.
+fn wanted_side(height: u32, percent: f32) -> u32 {
+    if crate::scenes::current().probe().is_some() {
+        face_size(height, percent)
+    } else {
+        NO_PROBE
+    }
+}
+
 /// The side of a face for a view `height` pixels high at `percent`.
 fn face_size(height: u32, percent: f32) -> u32 {
     let wanted = (height as f32 * percent / 100.0).max(1.0);
@@ -401,7 +415,7 @@ fn spawn(
     let height = windows
         .single()
         .map_or(1080, |window| window.physical_height());
-    let captured = capture_images(&mut images, face_size(height, resolution.percent));
+    let captured = capture_images(&mut images, wanted_side(height, resolution.percent));
     info!(
         "street probe: cubemap faces {} pixels ({}% of {height} lines)",
         captured.side, resolution.percent
@@ -498,7 +512,7 @@ fn follow_resolution(
     else {
         return;
     };
-    let side = face_size(height, setting.percent);
+    let side = wanted_side(height, setting.percent);
     if side == captured.side {
         *settling = None;
         return;
@@ -508,8 +522,11 @@ fn follow_resolution(
         _ => 0.0,
     };
     *settling = Some((side, held));
+    // A scene coming or going with its probe is followed at once: it is no
+    // window-mode switch passing through sizes.
+    let probe_changed = side == NO_PROBE || captured.side == NO_PROBE;
     // Not while a cubemap is being taken: its faces go to the images it began with.
-    if held < RESIZE_SETTLE || state.queued > 0 || state.filter > 0 {
+    if (held < RESIZE_SETTLE && !probe_changed) || state.queued > 0 || state.filter > 0 {
         return;
     }
     *settling = None;

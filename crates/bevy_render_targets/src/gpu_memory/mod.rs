@@ -28,18 +28,33 @@
 //!
 //! `BEVY_RENDER_TARGETS_MEMORY_GATE=off` switches the gate and the Solari
 //! rule off, to reproduce a failure.
+//!
+//! `BEVY_RENDER_TARGETS_GPU_MEMORY=4G` (or `4096`, in MiB) holds the device
+//! to that much memory, whatever it has: its size and its budget are read as
+//! no more than that, so the gate, Solari's rule and a texture limit chosen
+//! from the memory ([`texture_limit_for`]) act as they would on such a GPU.
+//! For checking, on any machine, that a scene fits a 4 GB or 8 GB GPU.
+//!
+//! [`GpuMemoryUse`] says what the memory goes to: images, meshes, the rest
+//! ([`usage`]).
 
 pub mod costs;
 pub mod gate;
 pub mod query;
+pub mod usage;
 
-use std::sync::{Arc, Mutex, PoisonError};
+pub use usage::GpuMemoryUse;
+
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bevy::platform::collections::HashMap;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
+use bevy::render::mesh::RenderMesh;
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice};
+use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::{
@@ -54,6 +69,106 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// A change of the budget or the use smaller than this is not logged.
 const LOG_STEP: u64 = 64 * MIB;
+
+/// Holds the device to this much memory: `4G`, `8GB`, `512M` or a number of
+/// MiB.
+pub const GPU_MEMORY_ENV: &str = "BEVY_RENDER_TARGETS_GPU_MEMORY";
+
+/// The memory [`GPU_MEMORY_ENV`] holds the device to, in bytes; read once.
+pub fn held_memory() -> Option<u64> {
+    static HELD: OnceLock<Option<u64>> = OnceLock::new();
+    *HELD.get_or_init(|| {
+        let value = std::env::var(GPU_MEMORY_ENV).ok()?;
+        let held = parse_memory(&value);
+        match held {
+            Some(bytes) => warn!(
+                "{GPU_MEMORY_ENV}={value}: the GPU is held to {} of memory",
+                gate::gigabytes(bytes, false)
+            ),
+            None => warn!("{GPU_MEMORY_ENV}={value}: not a size (4G, 8GB, 512M or MiB); ignored"),
+        }
+        held
+    })
+}
+
+fn parse_memory(value: &str) -> Option<u64> {
+    let value = value.trim().to_ascii_lowercase();
+    let value = value.strip_suffix('b').unwrap_or(&value);
+    let (number, unit) = match value.char_indices().last()? {
+        (at, 'g') => (&value[..at], 1u64 << 30),
+        (at, 'm') => (&value[..at], 1u64 << 20),
+        _ => (value, 1u64 << 20),
+    };
+    let number: f64 = number.trim().parse().ok()?;
+    (number > 0.0).then(|| (number * unit as f64) as u64)
+}
+
+/// Sets the largest side of a scene's texture: the side
+/// [`TEXTURE_LIMIT_ENV`] names, or [`texture_limit_for`] the GPU's memory
+/// (none where its memory is not known).
+fn set_texture_limit(app: &mut App, memory: Option<GpuLocalMemory>) {
+    let Some(limit) = app.world().get_resource::<bevy_textures::TextureLimit>() else {
+        return;
+    };
+    let (side, from) = match std::env::var(TEXTURE_LIMIT_ENV) {
+        Ok(value) => match parse_texture_limit(&value) {
+            Some(side) => (side, TEXTURE_LIMIT_ENV),
+            None => {
+                warn!("{TEXTURE_LIMIT_ENV}={value}: not a side (2048) or `off`; ignored");
+                (memory.and_then(texture_limit_for), "the GPU's memory")
+            }
+        },
+        Err(_) => (memory.and_then(texture_limit_for), "the GPU's memory"),
+    };
+    limit.set(side);
+    match side {
+        Some(side) => info!("Scene textures: at most {side}x{side} (from {from})"),
+        None => info!("Scene textures: as authored (from {from})"),
+    }
+}
+
+/// The largest side of a scene's texture, whatever the GPU's memory: a
+/// number of texels, or `off` for none.
+pub const TEXTURE_LIMIT_ENV: &str = "BEVY_RENDER_TARGETS_TEXTURE_LIMIT";
+
+/// `Some(None)`: no limit.
+fn parse_texture_limit(value: &str) -> Option<Option<u32>> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "full" | "0" => Some(None),
+        other => other.parse::<u32>().ok().filter(|side| *side >= 1).map(Some),
+    }
+}
+
+/// The largest side a scene's texture is given on a GPU with `memory`;
+/// `None` for no limit. A scene's textures are most of its memory
+/// (docs/gpu-memory.md), and the full size of a texture only shows within a
+/// few metres of it, so a smaller GPU is given smaller textures:
+///
+/// | memory     | largest side |
+/// |------------|--------------|
+/// | 16 GB on   | as authored  |
+/// | 8–16 GB    | 2048         |
+/// | 4–8 GB     | 1024         |
+/// | under 4 GB | 512          |
+///
+/// The memory is the GPU's own, or what a GPU that shares the system's is
+/// given of it: Metal's recommended working set on Apple silicon, the
+/// shared system memory DirectX gives an integrated GPU (half the RAM), the
+/// device-local heap Vulkan reports. Each already leaves the system its share.
+pub fn texture_limit_for(memory: GpuLocalMemory) -> Option<u32> {
+    let own = memory.total;
+    // A little under each size: a "16 GB" card reports a few hundred MB less.
+    let gb = |n: u64| (n << 30) - (n << 30) / 16;
+    if own >= gb(16) {
+        None
+    } else if own >= gb(8) {
+        Some(2048)
+    } else if own >= gb(4) {
+        Some(1024)
+    } else {
+        Some(512)
+    }
+}
 
 /// The device's local memory as the driver last reported it, in bytes. In
 /// the main world, where the backend reports it (Vulkan with
@@ -356,6 +471,7 @@ struct Polled {
     /// The render world has asked at least once.
     asked: bool,
     reading: Option<(query::Reading, &'static str)>,
+    usage: Option<GpuMemoryUse>,
 }
 
 pub(crate) fn build(app: &mut App) {
@@ -407,20 +523,26 @@ pub(crate) fn finish(app: &mut App) {
     };
     let adapter: &wgpu::Adapter = adapter;
     let integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
-    let Some(local) = query::local_memory(device.wgpu_device(), adapter, integrated) else {
+    let Some(mut local) = query::local_memory(device.wgpu_device(), adapter, integrated) else {
         info!("GPU memory: the size of the device's memory is not reported on this backend");
+        set_texture_limit(app, None);
         return;
     };
+    if let Some(held) = held_memory() {
+        local.total = local.total.min(held);
+    }
     let discrete = info.device_type == wgpu::DeviceType::DiscreteGpu;
     info!(
         "GPU memory: {} of {} memory",
         gate::gigabytes(local.total, false),
         if local.unified { "shared" } else { "local" }
     );
-    app.insert_resource(GpuLocalMemory {
+    let local = GpuLocalMemory {
         total: local.total,
         unified: local.unified,
-    });
+    };
+    app.insert_resource(local);
+    set_texture_limit(app, Some(local));
 
     let settings = app.world().resource::<GpuMemoryGateSettings>().clone();
     if let Some(reason) = solari_too_small(&settings, local.total, discrete) {
@@ -457,11 +579,14 @@ pub fn solari_too_small(
     })
 }
 
-/// Render world: reads the budget every [`POLL_INTERVAL`].
+/// Render world: reads the budget, and adds up the images and meshes, every
+/// [`POLL_INTERVAL`].
 fn poll(
     device: Res<RenderDevice>,
     adapter: Res<RenderAdapter>,
     shared: Res<Shared>,
+    images: Option<Res<RenderAssets<GpuImage>>>,
+    meshes: Option<Res<RenderAssets<RenderMesh>>>,
     mut last: Local<Option<Instant>>,
 ) {
     let now = Instant::now();
@@ -470,10 +595,18 @@ fn poll(
     }
     *last = Some(now);
     let adapter: &wgpu::Adapter = &adapter;
-    let reading = query::budget(device.wgpu_device(), adapter);
+    let mut reading = query::budget(device.wgpu_device(), adapter);
+    if let (Some((reading, _)), Some(held)) = (reading.as_mut(), held_memory()) {
+        reading.budget = reading.budget.min(held);
+    }
+    let usage = match (images, meshes) {
+        (Some(images), Some(meshes)) => Some(GpuMemoryUse::of(&images, &meshes)),
+        _ => None,
+    };
     let mut polled = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
     polled.asked = true;
     polled.reading = reading;
+    polled.usage = usage;
 }
 
 /// Main world: publishes the render world's reading as [`GpuMemoryBudget`].
@@ -486,12 +619,15 @@ fn publish(
     let Some(shared) = shared else {
         return;
     };
-    let (asked, reading) = {
+    let (asked, reading, usage) = {
         let polled = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        (polled.asked, polled.reading)
+        (polled.asked, polled.reading, polled.usage)
     };
     if !asked {
         return;
+    }
+    if let Some(usage) = usage {
+        commands.insert_resource(usage);
     }
     let Some((reading, source)) = reading else {
         if !*told {
@@ -801,5 +937,34 @@ mod tests {
             ..default()
         };
         assert_eq!(solari_too_small(&off, 4 << 30, true), None);
+    }
+
+    #[test]
+    fn a_held_memory_reads_as_bytes() {
+        assert_eq!(parse_memory("4G"), Some(4 << 30));
+        assert_eq!(parse_memory(" 8gb "), Some(8 << 30));
+        assert_eq!(parse_memory("512M"), Some(512 << 20));
+        assert_eq!(parse_memory("6144"), Some(6 << 30));
+        assert_eq!(parse_memory("1.5G"), Some(3 << 29));
+        assert_eq!(parse_memory("lots"), None);
+        assert_eq!(parse_memory("0"), None);
+    }
+
+    #[test]
+    fn a_smaller_gpu_is_given_smaller_textures() {
+        let gpu = |gb: f64, unified: bool| GpuLocalMemory {
+            total: (gb * (1u64 << 30) as f64) as u64,
+            unified,
+        };
+        // As the drivers report them: a little under the size on the box.
+        assert_eq!(texture_limit_for(gpu(23.5, false)), None);
+        assert_eq!(texture_limit_for(gpu(15.6, false)), None);
+        assert_eq!(texture_limit_for(gpu(11.8, false)), Some(2048));
+        assert_eq!(texture_limit_for(gpu(7.8, false)), Some(2048));
+        assert_eq!(texture_limit_for(gpu(5.8, false)), Some(1024));
+        assert_eq!(texture_limit_for(gpu(3.8, false)), Some(1024));
+        assert_eq!(texture_limit_for(gpu(1.9, false)), Some(512));
+        // A shared-memory GPU by what it is given: an Iris Xe with 16 GB of RAM.
+        assert_eq!(texture_limit_for(gpu(7.9, true)), Some(2048));
     }
 }

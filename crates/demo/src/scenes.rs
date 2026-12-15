@@ -1459,7 +1459,12 @@ pub fn apply_layers(
                 commands.spawn((
                     bevy_render_scatter::Scatter {
                         table: asset_server.load(&scatter.table),
-                        prototypes: Some(asset_server.load(&scatter.prototypes)),
+                        prototypes: Some(
+                            asset_server
+                                .load_builder()
+                                .with_settings(crate::gpu_only_textures)
+                                .load(&scatter.prototypes),
+                        ),
                     },
                     SceneRoot,
                     SceneLayer(index),
@@ -1717,7 +1722,14 @@ fn dress(build: &mut SceneBuild, pack: &Pack) {
         world.resource_scope(|world, mut materials: Mut<Assets<dress::DecalMaterial>>| {
             let mut commands = world.commands();
             for decal in &pack.manifest.decals {
-                let image = assets.load(pack.asset(&decal.image));
+                // For the GPU alone, as the scene's own textures: with every
+                // level and the scene's largest size (bevy_textures::loading).
+                let image: Handle<Image> = assets
+                    .load_builder()
+                    .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+                        settings.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                    })
+                    .load(pack.asset(&decal.image));
                 let entity = dress::spawn_decal(&mut commands, &mut materials, decal, image);
                 commands.entity(entity).insert(SceneRoot);
             }
@@ -1820,7 +1832,13 @@ pub fn spawn_scene(build: &mut SceneBuild, scene: SceneId) -> SceneDefinition {
                 build.commands.spawn((
                     bevy_render_scatter::Scatter {
                         table: build.asset_server.load(&entry.table),
-                        prototypes: Some(build.asset_server.load(&entry.prototypes)),
+                        prototypes: Some(
+                            build
+                                .asset_server
+                                .load_builder()
+                                .with_settings(crate::gpu_only_textures)
+                                .load(&entry.prototypes),
+                        ),
                     },
                     SceneRoot,
                 ));

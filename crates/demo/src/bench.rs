@@ -840,7 +840,7 @@ fn run_bench(
     windows: Query<&Window>,
     mut transforms: Query<(Entity, &mut Transform), crate::MainView>,
     mut tour: TourControl,
-    frame_gen: Option<Res<FrameGenStats>>,
+    (frame_gen, memory): (Option<Res<FrameGenStats>>, MemoryReading),
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -945,6 +945,9 @@ fn run_bench(
                     &denoiser_reasons,
                 );
                 let mut line = with_field(&line, "motion", json_str(bench.motion.name()));
+                if let Some(memory) = memory.field() {
+                    line = with_field(&line, "gpu_memory_mib", memory);
+                }
                 let (rendered, generated) = presented(frame_gen.as_deref());
                 let (rendered_0, generated_0) = bench.presented_at_start;
                 if bench.player {
@@ -1461,4 +1464,59 @@ mod tests {
         );
         assert!(upscaler_outcome(&reasons, UpscalerTechnique::Fsr1).is_empty());
     }
+}
+
+/// What the GPU memory goes to, for a benchmark line (`gpu_memory_mib`).
+#[derive(SystemParam)]
+pub(crate) struct MemoryReading<'w> {
+    budget: Option<Res<'w, bevy_render_targets::GpuMemoryBudget>>,
+    usage: Option<Res<'w, bevy_render_targets::GpuMemoryUse>>,
+    limit: Option<Res<'w, bevy_render_targets::bevy_textures::TextureLimit>>,
+}
+
+impl MemoryReading<'_> {
+    /// The field's JSON; `None` where nothing is known.
+    pub(crate) fn field(&self) -> Option<String> {
+        memory_json(
+            self.budget.as_deref(),
+            self.usage.as_deref(),
+            self.limit.as_deref().and_then(|limit| limit.get()),
+        )
+    }
+}
+
+/// In MiB: what the driver says this process uses and may use, what of it
+/// the images and the meshes take, and the rest (render targets, shadow
+/// maps, the driver's own); how many images and meshes; and the largest side
+/// a scene's texture was given (`null`: as authored).
+pub(crate) fn memory_json(
+    budget: Option<&bevy_render_targets::GpuMemoryBudget>,
+    usage: Option<&bevy_render_targets::GpuMemoryUse>,
+    texture_limit: Option<u32>,
+) -> Option<String> {
+    if budget.is_none() && usage.is_none() {
+        return None;
+    }
+    let mib = |bytes: u64| bytes >> 20;
+    let mut fields = Vec::new();
+    if let Some(budget) = budget {
+        fields.push(format!("\"used\":{}", mib(budget.used)));
+        fields.push(format!("\"budget\":{}", mib(budget.budget)));
+        fields.push(format!("\"source\":{}", json_str(budget.source)));
+    }
+    if let Some(usage) = usage {
+        fields.push(format!("\"images\":{}", mib(usage.images)));
+        fields.push(format!("\"meshes\":{}", mib(usage.meshes)));
+        if let Some(budget) = budget {
+            let rest = budget.used.saturating_sub(usage.images + usage.meshes);
+            fields.push(format!("\"rest\":{}", mib(rest)));
+        }
+        fields.push(format!("\"image_count\":{}", usage.image_count));
+        fields.push(format!("\"mesh_count\":{}", usage.mesh_count));
+    }
+    fields.push(format!(
+        "\"texture_limit\":{}",
+        texture_limit.map_or("null".to_string(), |side| side.to_string())
+    ));
+    Some(format!("{{{}}}", fields.join(",")))
 }

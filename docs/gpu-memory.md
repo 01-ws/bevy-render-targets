@@ -29,7 +29,7 @@ world gets it as `GpuMemoryBudget { used, budget, available, source }`:
 | Backend | Query | Total memory (read once) |
 | --- | --- | --- |
 | Vulkan | `VK_EXT_memory_budget` chained to `vkGetPhysicalDeviceMemoryProperties2`, the largest device-local heap | that heap's size |
-| DirectX 12 | `IDXGIAdapter3::QueryVideoMemoryInfo`, local segment group, on the adapter | `DXGI_ADAPTER_DESC1::DedicatedVideoMemory` |
+| DirectX 12 | `IDXGIAdapter3::QueryVideoMemoryInfo`, local segment group, on the adapter | `DXGI_ADAPTER_DESC1::DedicatedVideoMemory`; an integrated GPU adds `SharedSystemMemory` (its dedicated memory is only the firmware's carve-out, 128 MB on an Iris Xe) |
 | Metal | `MTLDevice.currentAllocatedSize` against `recommendedMaxWorkingSetSize` | `recommendedMaxWorkingSetSize` (shared memory) |
 | GL, WebGPU, Vulkan without the extension (RADV) | none | none (Vulkan: the heap size) |
 
@@ -155,6 +155,69 @@ budget. `GpuMemoryGateSettings::solari_min_local_memory` changes the line.
 `margin_min`, `margin_fraction`, `solari_min_local_memory`, `settle`,
 `hysteresis`. `BEVY_RENDER_TARGETS_MEMORY_GATE=off` turns the gate and the
 Solari rule off, to reproduce a failure.
+
+`BEVY_RENDER_TARGETS_GPU_MEMORY=4G` (or `8GB`, `512M`, a number of MiB) holds
+the device to that much: its total and its budget read as no more than that,
+so the gate, the Solari rule and the texture limit act as on such a GPU. A
+smoke check on a large GPU; the figures that count come from the small GPUs
+themselves.
+
+## What the memory goes to
+
+With the budget the render world adds up its images and meshes from their
+descriptors (the bytes they need, not what the allocator rounded them to), and
+the main world gets `GpuMemoryUse { images, image_count, meshes, mesh_count }`.
+The rest of `used` is render targets, shadow maps, the probe, Solari's scene
+and the driver's own. A benchmark line carries all of it as `gpu_memory_mib`:
+`used`, `budget`, `source`, `images`, `meshes`, `rest`, `image_count`,
+`mesh_count` and `texture_limit`.
+
+Measured on an RTX 4090 before this work (alpha-0.2.0, default settings):
+
+| MiB | Dragon Graveyard | Beach House |
+| --- | ---: | ---: |
+| Total | 3,514 | 8,966 |
+| Engine and menu | 893 | 893 |
+| Scene textures | 1,920 | about 7,300 |
+| Terrain textures | 112 | 448 |
+| Meshes | 530 | 113 |
+| Shadows, probe, water, the rest | about 60 | about 210 |
+
+## A scene's textures
+
+A scene's textures are most of its memory, and Bevy uploads a PNG or a JPEG as
+one level of four channels at its authored size. `bevy_textures::loading`
+prepares each texture the demo loads for the GPU alone
+(`RenderAssetUsages::RENDER_WORLD`) while it loads, on the loading threads,
+before the GPU first gets it:
+
+- **Every mip level.** Given afterwards (as `dress.rs` did) they came too late
+  for a texture the render world had already taken, which then stayed one
+  level and shimmered.
+- **No larger than the texture limit.** The levels over it are left out. The
+  limit comes from the GPU's memory:
+
+  | Memory | Largest side |
+  | --- | --- |
+  | 16 GB and more | as authored |
+  | 8 to 16 GB | 2048 |
+  | 4 to 8 GB | 1024 |
+  | under 4 GB | 512 |
+
+  `BEVY_RENDER_TARGETS_TEXTURE_LIMIT=2048` (or `off`) sets it on any GPU. The
+  log says which: `Scene textures: at most 1024x1024 (from the GPU's memory)`.
+- **The channels the material reads.** A normal map keeps two (Bevy rebuilds
+  the third: `TWO_COMPONENT_NORMAL_MAP`), an occlusion map one. What a texture
+  is comes from the glTF's materials, read as the glTF starts loading (a glTF
+  extension handler), never from its name. A texture any other slot reads, or
+  that two materials read differently, keeps four. A cut-out's base colour
+  gets levels that keep its coverage.
+
+Other images: a menu card is kept at 800 across; terrain layers, rocks and
+plants are loaded for the CPU only, since the GPU gets the arrays and copies
+made from them; a scene without a `[probe]` keeps a 1-pixel cubemap; scene
+textures go to the GPU at most 256 MiB a frame (`RenderAssetBytesPerFrame`).
+
 
 ## In the demo
 
