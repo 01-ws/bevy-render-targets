@@ -144,7 +144,15 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<SolariSceneRules>()
         .init_resource::<SolariSceneProgress>()
         .add_systems(Update, sync_lighting.after(crate::sync_ao_technique))
-        .add_systems(PostUpdate, (sync_raytracing_meshes, sync_light_stand_ins));
+        // After the welding: Solari is given a scene file's mesh as it will
+        // stay, not one that is changed again after it (weld.rs).
+        .add_systems(
+            PostUpdate,
+            (
+                sync_raytracing_meshes.after(crate::weld::WeldSystems),
+                sync_light_stand_ins,
+            ),
+        );
 }
 
 /// Radiance per lumen of a one-sided panel `width` by `height`: what Bevy gives a `RectLight`

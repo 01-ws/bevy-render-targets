@@ -5,8 +5,8 @@
 //! same position, normal, tangent and texture coordinates to the bit. Such a
 //! mesh holds up to six times the vertices it needs, on the GPU and on the
 //! CPU (the meshes keep their CPU copy: Solari reads it). Welding keeps one of
-//! each and points the triangles at it, through indices of 16 bits where the
-//! vertices fit. A vertex is merged only with one equal to it in every byte
+//! each and points the triangles at it, through indices as wide as the file's
+//! (32 bits stay 32 bits: what Solari traces). A vertex is merged only with one equal to it in every byte
 //! of every attribute, so nothing drawn changes; tangents, which Bevy makes
 //! at load where the file has none and which then differ in their last bits
 //! between corners that are one vertex, are compared to 1/1024 and by their
@@ -22,10 +22,12 @@
 //! Meshes with morph targets (which address the vertices by position in the
 //! list), and meshes made in code (no asset path), are left as they are.
 //!
-//! The welding runs in the main world once a mesh has arrived and before the
-//! render world first takes it ([`WeldSystems`], after Bevy's asset events in
-//! `PostUpdate`), so the GPU only ever gets the welded mesh. It does not mark
-//! the mesh changed. Many meshes arriving together are welded in parallel.
+//! The welding runs in the main world once a mesh has arrived, or has been
+//! put in again in place (a file loaded again), and before the render world
+//! takes it ([`WeldSystems`], after Bevy's asset events in `PostUpdate`), so
+//! the GPU only ever gets the welded mesh. It does not mark the mesh changed:
+//! the render world would take it again. Many meshes arriving together are
+//! welded in parallel.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap as StdHashMap;
@@ -209,12 +211,23 @@ fn weld_arrivals(
     assets: Res<AssetServer>,
     without: Res<WithoutSecondUv>,
 ) {
+    // A mesh that arrived, and one that was put in again in place (a file
+    // loaded again replaces its meshes): the render world takes either as it
+    // is this frame. Welding writes back without marking a change, so its own
+    // writes are not seen here again.
+    let mut seen = HashSet::new();
+    let mut replaced = 0;
     let arrived: Vec<AssetId<Mesh>> = events
         .read()
         .filter_map(|event| match event {
             AssetEvent::Added { id } => Some(*id),
+            AssetEvent::Modified { id } => {
+                replaced += 1;
+                Some(*id)
+            }
             _ => None,
         })
+        .filter(|id| seen.insert(*id))
         .collect();
     if arrived.is_empty() {
         return;
@@ -268,22 +281,27 @@ fn weld_arrivals(
     let after: usize = taken.iter().map(|(_, mesh, ..)| mesh.count_vertices()).sum();
     // One line a batch, so a run's log says what the welding did.
     info!(
-        "Meshes arrived: {count} ({} from files, {made_in_code} made in code, {not_in_assets} not \
-         in the assets); {} welded, {dropped_uv1} without their second UV; vertices {before} -> {after}",
+        "Meshes arrived: {count} ({replaced} of them put in again; {} from files, {made_in_code} made \
+         in code, {not_in_assets} not in the assets); {} welded, {dropped_uv1} without their second \
+         UV; vertices {before} -> {after}",
         taken.len(),
         welded.load(std::sync::atomic::Ordering::Relaxed),
     );
-    // Put back as a change (`get_mut`): the render world takes the welded
-    // mesh, and frees what it had of it if it took the mesh as it arrived.
+    // Put back unmarked. Bevy sends this frame's asset events before the
+    // welding (`AssetEventSystems`) and the render world takes the meshes they
+    // name after it, so it takes the welded mesh. Marked as a change, the mesh
+    // was sent to the GPU a second time the next frame, and Solari built and
+    // prepared its acceleration structure twice (a validation error that
+    // quits).
     for (id, mesh, ..) in taken {
-        if let Some(mut slot) = meshes.get_mut(id) {
+        if let Some(slot) = meshes.get_mut_untracked(id) {
             *slot = mesh;
         }
     }
 }
 
 /// Welds `mesh`: each vertex once, its triangles through indices (16 bits
-/// where the vertices fit). Says whether it changed it. A mesh that is not a
+/// where the file's were and the vertices fit, else 32). Says whether it changed it. A mesh that is not a
 /// triangle list, has morph targets or has no vertex to merge is left as it
 /// is.
 pub fn weld(mesh: &mut Mesh) -> bool {
@@ -373,6 +391,11 @@ pub fn weld(mesh: &mut Mesh) -> bool {
         };
         rebuilt.push((attribute, values));
     }
+    // The index width stays what the file had: 32-bit indices are what Solari
+    // traces (bevy_solari's `is_mesh_raytracing_compatible`), and a mesh
+    // narrowed here would be widened again for it (`solari::make_ready`) and
+    // sent to the GPU a second time.
+    let was_16_bit = matches!(mesh.indices(), Some(Indices::U16(_)));
     let indices: Vec<u32> = match mesh.indices() {
         Some(indices) => indices.iter().map(|index| remap[index]).collect(),
         None => remap,
@@ -380,7 +403,7 @@ pub fn weld(mesh: &mut Mesh) -> bool {
     for (attribute, values) in rebuilt {
         mesh.insert_attribute(attribute, values);
     }
-    mesh.insert_indices(if kept.len() <= u16::MAX as usize + 1 {
+    mesh.insert_indices(if was_16_bit && kept.len() <= u16::MAX as usize + 1 {
         Indices::U16(indices.into_iter().map(|index| index as u16).collect())
     } else {
         Indices::U32(indices)
@@ -489,8 +512,21 @@ mod tests {
         let before = triangles(&mesh);
         assert!(weld(&mut mesh));
         assert_eq!(mesh.count_vertices(), 4);
-        assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
         assert_eq!(triangles(&mesh), before);
+    }
+
+    /// The index width is the file's: 32-bit indices stay 32-bit (what
+    /// Solari traces), 16-bit ones stay 16-bit.
+    #[test]
+    fn the_index_width_is_the_files() {
+        let mut wide = split_quad();
+        wide.insert_indices(Indices::U32((0..6).collect()));
+        assert!(weld(&mut wide));
+        assert!(matches!(wide.indices(), Some(Indices::U32(_))));
+        let mut narrow = split_quad();
+        narrow.insert_indices(Indices::U16((0..6).collect()));
+        assert!(weld(&mut narrow));
+        assert!(matches!(narrow.indices(), Some(Indices::U16(_))));
     }
 
     #[test]

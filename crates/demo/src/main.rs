@@ -328,14 +328,8 @@ fn main() -> AppExit {
         // The loading screen, and the render readiness it waits for (`loading.rs`).
         .add_plugins(loading::LoadingPlugin)
         .add_plugins(clouds::CloudsPlugin)
-        // A scene's textures and meshes go to the GPU at most this much a
-        // frame. Unlimited, a large scene's gigabytes went up in a few frames,
-        // each staged in system memory first: the peak an AMD APU that shares
-        // the system's memory did not survive. At 256 MiB a frame a
-        // scene of 7 GB is up in under thirty frames of the loading screen.
-        .insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(
-            256 << 20,
-        ))
+        // No `RenderAssetBytesPerFrame`: Bevy 0.20 sends a mesh it puts off
+        // to a later frame to the GPU wrong (CHALLENGES.md, B55).
         .insert_resource(scenes::SelectedScene(opening))
         .insert_resource(scenes::SceneChangeRequest::default())
         .init_resource::<scenes::LayerFiles>()

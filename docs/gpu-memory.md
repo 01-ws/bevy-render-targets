@@ -219,17 +219,19 @@ before the GPU first gets it:
 
 Other images: a menu card is kept at 800 across; terrain layers, rocks and
 plants are loaded for the CPU only, since the GPU gets the arrays and copies
-made from them; a scene without a `[probe]` keeps a 1-pixel cubemap; scene
-textures go to the GPU at most 256 MiB a frame (`RenderAssetBytesPerFrame`).
+made from them; a scene without a `[probe]` keeps a 1-pixel cubemap. There is
+no cap on what goes to the GPU a frame: Bevy sends a mesh it puts off to a
+later frame wrong (CHALLENGES.md, B55).
 
 ## A scene's meshes
 
 A glTF primitive often has a vertex of its own at every corner of every
 triangle, most of them the same as a neighbour's. `bevy_render_targets::weld`
-welds every mesh that arrives from a file, in the main world before the render
-world first takes it (so the GPU only gets the welded mesh), many in parallel:
+welds every mesh that arrives from a file, or is put in again in place, in the
+main world before the render world takes it (so the GPU only gets the welded mesh), many in parallel:
 each vertex equal in every byte of every attribute is kept once, and the
-triangles point at it through 16-bit indices where the vertices fit. It is
+triangles point at it through indices as wide as the file's (32-bit ones stay
+32-bit: what Solari traces). It is
 exact; nothing drawn changes. The second texture coordinates (`UV_1`) are
 dropped from a primitive whose material, as the glTF says, reads none of its
 textures with them. Meshes with morph targets, and meshes made in code, are
