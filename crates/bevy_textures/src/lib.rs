@@ -88,7 +88,7 @@ pub mod wander;
 pub use cells::Cells;
 pub use detail::DetailNormal;
 pub use loading::{TextureLimit, TextureRole, TextureRoles};
-pub use mips::{WantMips, stacked, with_mips, with_mips_keeping_coverage};
+pub use mips::{WantMips, stacked, stacked_within, with_mips, with_mips_keeping_coverage};
 pub use scales::Scales;
 pub use wander::Wander;
 

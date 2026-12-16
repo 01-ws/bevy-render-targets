@@ -102,18 +102,36 @@ fn with_mips_cut(image: &mut Image, cutoff: Option<f32>) -> bool {
 /// with every level of each. With `srgb` the array holds colour. `None` if
 /// they are not all one size or have no texels.
 pub fn stacked(layers: &[&Image], srgb: bool) -> Option<Image> {
+    stacked_within(layers, srgb, None)
+}
+
+/// [`stacked`], with the levels larger than `limit` on their longer side left
+/// out of every layer (the top level then the first no larger than it).
+pub fn stacked_within(layers: &[&Image], srgb: bool, limit: Option<u32>) -> Option<Image> {
     let first = layers.first()?;
-    let size = first.texture_descriptor.size;
+    let full = first.texture_descriptor.size;
     let mut data = Vec::new();
     let mut count = 1;
+    let mut size = full;
     for layer in layers {
         let own = layer.texture_descriptor.size;
-        if own.width != size.width || own.height != size.height {
+        if own.width != full.width || own.height != full.height {
             return None;
         }
-        let (levels, levels_count) = levels(layer.data.as_ref()?, size.width, size.height, srgb);
-        data.extend_from_slice(&levels);
-        count = levels_count;
+        let (levels, levels_count) = levels(layer.data.as_ref()?, full.width, full.height, srgb);
+        // The levels over the limit are skipped.
+        let (mut w, mut h, mut skip, mut offset) = (full.width, full.height, 0, 0usize);
+        if let Some(limit) = limit {
+            while w.max(h) > limit && skip + 1 < levels_count {
+                offset += w as usize * h as usize * 4;
+                w = (w / 2).max(1);
+                h = (h / 2).max(1);
+                skip += 1;
+            }
+        }
+        data.extend_from_slice(&levels[offset..]);
+        count = levels_count - skip;
+        size = Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     }
     // Bevy's texels of an array are layer after layer, each with all its
     // levels.
@@ -279,5 +297,13 @@ mod tests {
         assert_eq!(&data[21 * 4..21 * 4 + 4], &[0, 255, 0, 255]);
         let small = image(2, |_, _| [0; 4], TextureFormat::Rgba8UnormSrgb);
         assert!(stacked(&[&red, &small], true).is_none());
+        // Within 2: the 4 by 4 level of each layer left out.
+        let within = stacked_within(&[&red, &green], true, Some(2)).unwrap();
+        let size = within.texture_descriptor.size;
+        assert_eq!((size.width, size.height, size.depth_or_array_layers), (2, 2, 2));
+        assert_eq!(within.texture_descriptor.mip_level_count, 2);
+        let data = within.data.as_ref().unwrap();
+        assert_eq!(data.len(), 2 * 5 * 4);
+        assert_eq!(&data[5 * 4..5 * 4 + 4], &[0, 255, 0, 255]);
     }
 }

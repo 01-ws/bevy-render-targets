@@ -86,7 +86,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<TerrainDetail>()
             .add_systems(
                 Update,
-                (shape_terrain, dress_terrain, shade_ground, choose_levels)
+                (shape_terrain, dress_terrain, shade_ground, choose_levels, size_layers)
                     .chain()
                     .in_set(TerrainSystems),
             );
@@ -624,6 +624,7 @@ fn imported_ground(
 fn dress_terrain(
     mut commands: Commands,
     terrains: Query<(Entity, &Terrain, &TerrainMap, &GlobalTransform), Without<TerrainDressed>>,
+    viewers: Query<(&GlobalTransform, &Projection, &Camera), With<TerrainViewer>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GroundMaterial>>,
@@ -641,20 +642,14 @@ fn dress_terrain(
         if !ready {
             continue;
         }
-        let stack =
-            |images: &Assets<Image>, pick: fn(&TerrainLayer) -> &Handle<Image>, srgb: bool| {
-                let each: Vec<Image> = layers
-                    .iter()
-                    .filter_map(|layer| images.get(pick(layer)).map(|image| rgba8(image, srgb)))
-                    .collect();
-                let refs: Vec<&Image> = each.iter().collect();
-                bevy_textures::stacked(&refs, srgb)
-            };
-        let (Some(colour), Some(normal), Some(data)) = (
-            stack(&images, |layer| &layer.colour, true),
-            stack(&images, |layer| &layer.normal, false),
-            stack(&images, |layer| &layer.data, false),
-        ) else {
+        // The layers' textures at the size the ground in view needs.
+        let top = viewers
+            .iter()
+            .find(|(_, _, camera)| camera.is_active)
+            .and_then(|(eye, projection, camera)| {
+                layers_wanted(layers, &images, &map.0, transform.translation(), eye.translation(), projection, camera)
+            });
+        let Some((colour, normal, data)) = stack_layers(&images, layers, top) else {
             warn!("terrain: a layer's textures are not the size of the others of their kind");
             commands.entity(entity).insert(TerrainDressed);
             continue;
@@ -740,10 +735,13 @@ fn dress_terrain(
                     .id()
             })
             .collect();
-        commands
-            .entity(entity)
-            .add_children(&chunks)
-            .insert(TerrainDressed);
+        commands.entity(entity).add_children(&chunks).insert((
+            TerrainDressed,
+            TerrainLayerSize {
+                material: material.clone(),
+                top,
+            },
+        ));
     }
 }
 
@@ -856,6 +854,119 @@ fn choose_levels(
     }
 }
 
+/// The size a dressed terrain's layer textures are held at: the largest side
+/// their arrays keep (`None`: as authored), and the material that reads them.
+#[derive(Component, Clone, Debug)]
+pub struct TerrainLayerSize {
+    pub material: Handle<GroundMaterial>,
+    pub top: Option<u32>,
+}
+
+/// The side a layer's texture needs for one repeat of `metres` to be shown,
+/// `distance` metres away with a lens of `focal` pixels: the next power of two
+/// over the pixels it covers, no less than 256; `None` (as authored) when
+/// that is the `authored` side or more.
+pub fn layer_side(metres: f32, distance: f32, focal: f32, authored: u32) -> Option<u32> {
+    let pixels = metres * focal / distance.max(0.05);
+    let side = (pixels.max(256.0).min(u32::MAX as f32) as u32).next_power_of_two();
+    (side < authored).then_some(side)
+}
+
+/// The side the layers' textures need from where the viewer is: the nearest
+/// ground is under it, its height above the terrain away.
+fn layers_wanted(
+    layers: &[TerrainLayer],
+    images: &Assets<Image>,
+    data: &TerrainData,
+    place: Vec3,
+    eye: Vec3,
+    projection: &Projection,
+    camera: &Camera,
+) -> Option<u32> {
+    let Projection::Perspective(perspective) = projection else {
+        return None;
+    };
+    let high = camera.physical_target_size().map_or(1080.0, |size| size.y as f32);
+    let focal = high / (2.0 * (perspective.fov * 0.5).tan());
+    let local = eye - place;
+    let ground = data.field.height_at(Vec2::new(local.x, local.z));
+    let distance = (local.y - ground).abs();
+    let authored = layers
+        .first()
+        .and_then(|layer| images.get(&layer.colour))
+        .map_or(u32::MAX, |image| image.width().max(image.height()));
+    // The finest repeat any layer's maps have.
+    let metres = layers
+        .iter()
+        .map(|layer| layer.metres.min(layer.normal_metres.unwrap_or(layer.metres)))
+        .fold(f32::MAX, f32::min);
+    layer_side(metres, distance, focal, authored)
+}
+
+/// A terrain's layers' textures as its three arrays (colour, normal, data),
+/// none larger than `top` on its longer side.
+fn stack_layers(images: &Assets<Image>, layers: &[TerrainLayer], top: Option<u32>) -> Option<(Image, Image, Image)> {
+    let stack = |pick: fn(&TerrainLayer) -> &Handle<Image>, srgb: bool| {
+        let each: Vec<Image> = layers
+            .iter()
+            .filter_map(|layer| images.get(pick(layer)).map(|image| rgba8(image, srgb)))
+            .collect();
+        let refs: Vec<&Image> = each.iter().collect();
+        bevy_textures::stacked_within(&refs, srgb, top)
+    };
+    Some((
+        stack(|layer| &layer.colour, true)?,
+        stack(|layer| &layer.normal, false)?,
+        stack(|layer| &layer.data, false)?,
+    ))
+}
+
+/// Holds each terrain's layer textures at the size the ground in view needs
+/// ([`layers_wanted`]): larger at once when the viewer comes down to the
+/// ground, smaller when it is two sizes above what is needed. The arrays are
+/// made again from the layers' images and the old ones go.
+fn size_layers(
+    viewers: Query<(&GlobalTransform, &Projection, &Camera), With<TerrainViewer>>,
+    mut terrains: Query<(&Terrain, &TerrainMap, &GlobalTransform, &mut TerrainLayerSize)>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<GroundMaterial>>,
+    mut last: Local<Option<std::time::Instant>>,
+) {
+    let now = std::time::Instant::now();
+    if last.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(500)) {
+        return;
+    }
+    *last = Some(now);
+    let Some((eye, projection, camera)) = viewers.iter().find(|(_, _, camera)| camera.is_active) else {
+        return;
+    };
+    for (terrain, map, transform, mut size) in &mut terrains {
+        let layers = &terrain.layers[..terrain.layers.len().min(LAYERS)];
+        let wanted = layers_wanted(layers, &images, &map.0, transform.translation(), eye.translation(), projection, camera);
+        let order = |top: Option<u32>| top.unwrap_or(u32::MAX);
+        let grow = order(wanted) > order(size.top);
+        let shrink = order(wanted).saturating_mul(4) <= order(size.top);
+        if !(grow || shrink) {
+            continue;
+        }
+        let Some((colour, normal, data)) = stack_layers(&images, layers, wanted) else {
+            continue;
+        };
+        let (colour, normal, data) = (images.add(colour), images.add(normal), images.add(data));
+        if let Some(mut material) = materials.get_mut(&size.material) {
+            material.extension.colour = colour;
+            material.extension.normal = normal;
+            material.extension.data = data;
+        }
+        info!(
+            "terrain: layer textures from {} to {}",
+            size.top.map_or("as authored".to_string(), |side| side.to_string()),
+            wanted.map_or("as authored".to_string(), |side| side.to_string())
+        );
+        size.top = wanted;
+    }
+}
+
 /// The coarsest level whose cells, `spacing` metres at level 0 and twice
 /// as wide each level after, are no more than `pixels` across on screen
 /// at `distance` with a lens of `focal` pixels.
@@ -870,6 +981,17 @@ pub fn level_for(spacing: f32, distance: f32, focal: f32, pixels: f32) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_textures_are_held_at_what_the_ground_in_view_shows() {
+        let focal = 1080.0 / (2.0 * (45f32.to_radians() * 0.5).tan());
+        // A 1.25 m repeat from eye height: about 960 pixels, so 1024 of 2048.
+        assert_eq!(layer_side(1.25, 1.7, focal, 2048), Some(1024));
+        // Down at the ground: as authored.
+        assert_eq!(layer_side(1.25, 0.3, focal, 2048), None);
+        // High above it: never under 256.
+        assert_eq!(layer_side(1.25, 500.0, focal, 2048), Some(256));
+    }
 
     #[test]
     fn crowns_shade_the_ground_under_them_and_not_the_open() {
