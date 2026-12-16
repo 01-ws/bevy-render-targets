@@ -84,7 +84,9 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat},
+    render::render_resource::{
+        AsBindGroup, AsBindGroupShaderType, Extent3d, ShaderType, TextureDimension, TextureFormat,
+    },
     shader::ShaderRef,
 };
 
@@ -482,7 +484,8 @@ impl Shape {
 }
 
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
-pub(crate) struct WaterUniform {
+/// The water's settings as the shader reads them (`water.wesl`).
+pub struct WaterUniform {
     /// xy: the flow (world X and Z), m/s. z: the larger ripples' size, m.
     /// w: how steep the ripples are.
     flow: Vec4,
@@ -545,9 +548,24 @@ pub(crate) struct WaterUniform {
 }
 
 /// The part of [`WaterMaterial`] that is water.
+///
+/// It is bindless where `StandardMaterial` is, so water is drawn bindless as
+/// Bevy draws the material it extends (as `bevy_textures`' `Laying` is): its
+/// textures and sampler are then in binding arrays, and not in a shader
+/// stage's directly bound slots (16 samplers on Apple's GPUs). Bound
+/// directly, the ripples' sampler came after all of `StandardMaterial`'s,
+/// which with the transmission textures is one more than Metal has: a pack
+/// with water did not open on a Mac. Where the device has no binding arrays
+/// both are bound as usual, at the bindings below.
+///
+/// The bindless index table (`water.wesl`'s `WaterIndices`) is at binding
+/// 100 and the settings at 101: bindings only the bindless layout has, which
+/// cannot meet `StandardMaterial`'s (0 to 10) or its own resources' bindless
+/// indices (100 to 105, which are not bindings there).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[data(100, WaterUniform, binding_array(101))]
+#[bindless(index_table(range(100..106), binding(100)))]
 pub struct WaterSurface {
-    #[uniform(100)]
     uniform: WaterUniform,
     /// Ripples: slopes in red and green, height in blue. It tiles.
     #[texture(101)]
@@ -558,24 +576,30 @@ pub struct WaterSurface {
     #[texture(105)]
     foam: Handle<Image>,
     /// The scene above the water, from under it ([`mirror`]). It has no
-    /// sampler of its own and is read with the ripples': a fragment shader
-    /// has sixteen samplers on Metal and `StandardMaterial` with its sky,
-    /// shadows and transmission uses fifteen, so a seventeenth here is a
-    /// pipeline that cannot be made. The ripples' sampler repeats, which the
-    /// shader keeps from mattering by never reading the picture at its edge.
+    /// sampler of its own and is read with the ripples'. The ripples'
+    /// sampler repeats, which the shader keeps from mattering by never
+    /// reading the picture at its edge.
     #[texture(103)]
     pub(crate) mirror: Option<Handle<Image>>,
     /// What is under the sheet, cell by cell: the height of the ground
     /// ([`bed`]), or the water that fills it ([`fill`]). Never both, so one
     /// texture does for both. It is read texel by texel, in the vertex
-    /// shader too, and has no sampler.
-    #[texture(
-        104,
-        sample_type = "float",
-        filterable = false,
-        visibility(vertex, fragment)
-    )]
+    /// shader too, and has no sampler. Its 32-bit floats are kept as the
+    /// bytes of eight-bit texels (`Rgba8Unorm`: one a float for a bed, four
+    /// a cell for a filling), which the shader puts back together exactly:
+    /// a texture of that format may sit in Bevy's binding arrays on every
+    /// backend, where one of 32-bit floats needs a feature to.
+    #[texture(104, visibility(vertex, fragment))]
     pub(crate) ground: Option<Handle<Image>>,
+}
+
+impl AsBindGroupShaderType<WaterUniform> for WaterSurface {
+    fn as_bind_group_shader_type(
+        &self,
+        _: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+    ) -> WaterUniform {
+        self.uniform
+    }
 }
 
 impl WaterSurface {
@@ -669,14 +693,29 @@ pub type WhiteWaterMaterial = ExtendedMaterial<StandardMaterial, WhiteWater>;
 /// The part of [`WhiteWaterMaterial`] that says where the water is clear
 /// and where it is foam. It reads how fast each vertex moves from the
 /// alpha of the mesh's vertex colour, 0 (still) to 1 (as fast as it gets).
+///
+/// Bindless where `StandardMaterial` is, as [`WaterSurface`] is: bound
+/// directly it would hold `StandardMaterial` to its directly bound samplers,
+/// all sixteen Metal has.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[data(100, WhiteWaterUniform, binding_array(101))]
+#[bindless(index_table(range(100..101), binding(100)))]
 pub struct WhiteWater {
-    #[uniform(100)]
     uniform: WhiteWaterUniform,
 }
 
+impl AsBindGroupShaderType<WhiteWaterUniform> for WhiteWater {
+    fn as_bind_group_shader_type(
+        &self,
+        _: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+    ) -> WhiteWaterUniform {
+        self.uniform
+    }
+}
+
+/// White water's settings as the shader reads them (`white_water.wesl`).
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
-struct WhiteWaterUniform {
+pub struct WhiteWaterUniform {
     /// rgb: the water's own tint where it is clear.
     tint: Vec4,
     /// x, y: the speed shares between which broken water turns to foam.
@@ -1566,5 +1605,30 @@ mod tests {
         assert_eq!(surface.uniform.shallow.w, 0.6);
         // The ground's grid stays; its w is the water's pace, from the settings.
         assert_eq!(surface.uniform.grid, Vec4::new(-2.0, -1.0, 2.0, 2.0));
+    }
+
+    /// Water is drawn bindless where `StandardMaterial` is (Bevy makes an
+    /// extended material bindless only where base and extension both are):
+    /// bound directly, the ripples' sampler was one more than the sixteen
+    /// Apple's GPUs bind directly, and a pack with water did not open on a Mac.
+    #[test]
+    fn water_is_bindless_where_standard_material_is() {
+        assert!(StandardMaterial::bindless_slot_count().is_some());
+        assert!(<WaterMaterial as AsBindGroup>::bindless_slot_count().is_some());
+        assert!(<WhiteWaterMaterial as AsBindGroup>::bindless_slot_count().is_some());
+    }
+
+    /// The grid's floats are the bytes of eight-bit texels; water.wesl's
+    /// `float_of` puts them back together from what the GPU reads (each byte
+    /// over 255), exactly. The same arithmetic, here.
+    #[test]
+    fn a_grid_float_comes_back_exactly_from_its_texel() {
+        for value in [0.0f32, -0.0, 1.0, -3.25, 1234.567, f32::MIN_POSITIVE, 6.02e23, -1e-30] {
+            let bytes = value.to_le_bytes();
+            let read: Vec<f32> = bytes.iter().map(|&byte| byte as f32 / 255.0).collect();
+            let back: Vec<u32> = read.iter().map(|&unorm| (unorm * 255.0).round() as u32).collect();
+            let bits = back[0] | (back[1] << 8) | (back[2] << 16) | (back[3] << 24);
+            assert_eq!(f32::from_bits(bits).to_bits(), value.to_bits(), "{value}");
+        }
     }
 }

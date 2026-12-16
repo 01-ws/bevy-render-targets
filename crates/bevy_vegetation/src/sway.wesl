@@ -6,10 +6,11 @@ import bevy_pbr::render::{
     mesh_functions,
     view_transformations::position_world_to_clip,
 };
-import bevy_vegetation::wind::{sway, swayed};
+import bevy_vegetation::wind::{sway, bind_sway, swayed};
 
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
+    bind_sway(vertex_in.instance_index);
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);

@@ -14,7 +14,34 @@ struct SwayUniform {
     motion: vec4<f32>,
 }
 
+import bevy_pbr::render::mesh_bindings::mesh;
+
+// Where Bevy draws the material bindless (BINDLESS), its settings are in an
+// array found through the material's slot (lib.rs, `Sway`); elsewhere they
+// are bound as they are. Each vertex shader calls `bind_sway` first, which
+// reads them into `sway` where the material is bindless.
+@if(BINDLESS) {
+// A material's entry in the bindless index table: its bindless index 100.
+struct SwayIndices {
+    sway: u32, // 100
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> sway_indices: array<SwayIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> sway_array: array<SwayUniform>;
+var<private> sway: SwayUniform;
+}
+@else
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sway: SwayUniform;
+
+/// Reads the settings of the material that draws the mesh instance
+/// `instance_index` into `sway`, where it is bindless; nothing to do
+/// elsewhere.
+fn bind_sway(instance_index: u32) {
+@if(BINDLESS) {
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    sway = sway_array[sway_indices[slot].sway];
+}
+}
 
 /// Where a point of a plant is at `time`: `world` where it is at rest,
 /// `root` the plant's foot, `scale` its size.

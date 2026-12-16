@@ -19,6 +19,9 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals, lights},
     view_transformations::{position_world_to_clip, position_world_to_view, depth_ndc_to_view_z},
 };
+import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS)
+import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
 @if(DEPTH_PREPASS)
 import bevy_pbr::prepass::utils::prepass_depth;
@@ -127,29 +130,166 @@ struct Moved {
     rate: f32,
 }
 
+// Where Bevy draws the material bindless (BINDLESS), its settings are in an
+// array and its textures and sampler in Bevy's binding arrays, found
+// through the material's slot as Bevy finds StandardMaterial's
+// (pbr_bindings.wesl), so they do not count against a shader stage's
+// directly bound samplers (16 on Apple's GPUs); elsewhere they are bound as
+// they are. The settings are read once at the start of each entry point
+// into `water` (`bind_water`), so the rest of the shader reads them either
+// way; the textures are read through the functions below.
+@if(BINDLESS) {
+// A material's entries in the bindless index table: its bindless indices
+// 100 to 105 (lib.rs, `WaterSurface`).
+struct WaterIndices {
+    water: u32,          // 100
+    ripple_texture: u32, // 101
+    ripple_sampler: u32, // 102
+    mirror_texture: u32, // 103
+    ground_texture: u32, // 104
+    foam_texture: u32,   // 105
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> water_indices: array<WaterIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> water_array: array<WaterUniform>;
+var<private> water: WaterUniform;
+var<private> water_slot: u32;
+}
+@else {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterUniform;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var ripple_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var ripple_sampler: sampler;
-// Read with the ripples' sampler: there is no sampler to spare (lib.rs).
+// Read with the ripples' sampler (lib.rs).
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var mirror_texture: texture_2d<f32>;
-// The bed's height, or water that fills. Read texel by texel.
+// The bed's height, or water that fills, as the bytes of 32-bit floats.
+// Read texel by texel (`grid_cell`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var ground_texture: texture_2d<f32>;
 // What foam is drawn with (foam.rs): its lace in red, its body in green,
 // its patches in blue. Read with the ripples' sampler.
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var foam_texture: texture_2d<f32>;
+}
+
+/// Reads the settings of the material that draws the mesh instance
+/// `instance_index`, where it is bindless; nothing to do elsewhere. Called
+/// first in each entry point.
+fn bind_water(instance_index: u32) {
+@if(BINDLESS) {
+    water_slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    water = water_array[water_indices[water_slot].water];
+}
+}
+
+/// The ripple texture at `uv`, with the ripples' sampler.
+fn ripples(uv: vec2<f32>) -> vec4<f32> {
+@if(BINDLESS) {
+    let indices = water_indices[water_slot];
+    return textureSample(
+        bindless_textures_2d[indices.ripple_texture],
+        bindless_samplers_filtering[indices.ripple_sampler],
+        uv,
+    );
+}
+@else {
+    return textureSample(ripple_texture, ripple_sampler, uv);
+}
+}
+
+/// The foam texture at `uv`, with the ripples' sampler.
+fn foam_texel(uv: vec2<f32>) -> vec4<f32> {
+@if(BINDLESS) {
+    let indices = water_indices[water_slot];
+    return textureSample(
+        bindless_textures_2d[indices.foam_texture],
+        bindless_samplers_filtering[indices.ripple_sampler],
+        uv,
+    );
+}
+@else {
+    return textureSample(foam_texture, ripple_sampler, uv);
+}
+}
+
+/// The mirror picture at `uv`, its top level, with the ripples' sampler.
+fn mirror_texel(uv: vec2<f32>) -> vec4<f32> {
+@if(BINDLESS) {
+    let indices = water_indices[water_slot];
+    return textureSampleLevel(
+        bindless_textures_2d[indices.mirror_texture],
+        bindless_samplers_filtering[indices.ripple_sampler],
+        uv,
+        0.0,
+    );
+}
+@else {
+    return textureSampleLevel(mirror_texture, ripple_sampler, uv, 0.0);
+}
+}
+
+/// A texel of the ground texture, as it is.
+fn ground_texel(at: vec2<i32>) -> vec4<f32> {
+@if(BINDLESS) {
+    return textureLoad(bindless_textures_2d[water_indices[water_slot].ground_texture], at, 0);
+}
+@else {
+    return textureLoad(ground_texture, at, 0);
+}
+}
+
+/// The ground texture's size, in texels.
+fn ground_texels() -> vec2<i32> {
+@if(BINDLESS) {
+    return vec2<i32>(textureDimensions(bindless_textures_2d[water_indices[water_slot].ground_texture]));
+}
+@else {
+    return vec2<i32>(textureDimensions(ground_texture));
+}
+}
+
+/// The 32-bit float whose four bytes an eight-bit texel holds (bed.rs,
+/// fill.rs: the grid's floats as the bytes of `Rgba8Unorm` texels, so that
+/// it is a texture any binding array takes). Exact.
+fn float_of(texel: vec4<f32>) -> f32 {
+    let bytes = vec4<u32>(round(texel * 255.0));
+    return bitcast<f32>(bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u));
+}
+
+/// The grid's size in cells: a bed's cell is one texel (one float), a
+/// filling's four (four floats).
+fn grid_cells() -> vec2<i32> {
+    let texels = ground_texels();
+    if water.sheet.z > 1.5 {
+        return vec2<i32>(texels.x / 4, texels.y);
+    }
+    return texels;
+}
+
+/// A cell of the grid (in range): a bed's height in x (as an `R32Float`
+/// texel read: y and z 0, w 1), or a filling's four values.
+fn grid_cell(cell: vec2<i32>) -> vec4<f32> {
+    if water.sheet.z > 1.5 {
+        let x = cell.x * 4;
+        return vec4<f32>(
+            float_of(ground_texel(vec2<i32>(x, cell.y))),
+            float_of(ground_texel(vec2<i32>(x + 1, cell.y))),
+            float_of(ground_texel(vec2<i32>(x + 2, cell.y))),
+            float_of(ground_texel(vec2<i32>(x + 3, cell.y))),
+        );
+    }
+    return vec4<f32>(float_of(ground_texel(cell)), 0.0, 0.0, 1.0);
+}
 
 /// The ground texture between the middles of the four cells about `grid`
 /// (in cells, from the grid's corner), as bed.rs reads its bed.
 fn ground_between(grid: vec2<f32>) -> vec4<f32> {
-    let most = vec2<i32>(textureDimensions(ground_texture)) - vec2<i32>(1);
+    let most = grid_cells() - vec2<i32>(1);
     let start = grid - 0.5;
     let low = floor(start);
     let share = start - low;
     let cell = vec2<i32>(low);
-    let a = textureLoad(ground_texture, clamp(cell, vec2<i32>(0), most), 0);
-    let b = textureLoad(ground_texture, clamp(cell + vec2<i32>(1, 0), vec2<i32>(0), most), 0);
-    let c = textureLoad(ground_texture, clamp(cell + vec2<i32>(0, 1), vec2<i32>(0), most), 0);
-    let d = textureLoad(ground_texture, clamp(cell + vec2<i32>(1, 1), vec2<i32>(0), most), 0);
+    let a = grid_cell(clamp(cell, vec2<i32>(0), most));
+    let b = grid_cell(clamp(cell + vec2<i32>(1, 0), vec2<i32>(0), most));
+    let c = grid_cell(clamp(cell + vec2<i32>(0, 1), vec2<i32>(0), most));
+    let d = grid_cell(clamp(cell + vec2<i32>(1, 1), vec2<i32>(0), most));
     let near = a + (b - a) * share.x;
     let far = c + (d - c) * share.x;
     return near + (far - near) * share.y;
@@ -204,6 +344,7 @@ fn swell(rest: vec2<f32>, time: f32, count: i32, depth: f32) -> Moved {
 /// fills. Everything else is as Bevy's own mesh vertex shader has it.
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
+    bind_water(vertex_in.instance_index);
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
@@ -214,14 +355,14 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     if water.sheet.z > 1.5 {
         // Water that fills: this point is the middle of a cell, and the
         // cell says how high the water stands.
-        let cells = vec2<i32>(textureDimensions(ground_texture));
+        let cells = grid_cells();
         let most = cells - vec2<i32>(1);
         let cell = clamp(vec2<i32>(vertex.uv * vec2<f32>(cells)), vec2<i32>(0), most);
-        place.y = textureLoad(ground_texture, cell, 0).x;
-        let east = textureLoad(ground_texture, min(cell + vec2<i32>(1, 0), most), 0).x;
-        let west = textureLoad(ground_texture, max(cell - vec2<i32>(1, 0), vec2<i32>(0)), 0).x;
-        let south = textureLoad(ground_texture, min(cell + vec2<i32>(0, 1), most), 0).x;
-        let north = textureLoad(ground_texture, max(cell - vec2<i32>(0, 1), vec2<i32>(0)), 0).x;
+        place.y = grid_cell(cell).x;
+        let east = grid_cell(min(cell + vec2<i32>(1, 0), most)).x;
+        let west = grid_cell(max(cell - vec2<i32>(1, 0), vec2<i32>(0))).x;
+        let south = grid_cell(min(cell + vec2<i32>(0, 1), most)).x;
+        let north = grid_cell(max(cell - vec2<i32>(0, 1), vec2<i32>(0))).x;
         // A fall is steep, and the edge of the water steeper: neither is
         // taken for more than it is worth.
         let slope = clamp(vec2<f32>(east - west, south - north) * 0.5 * water.grid.z, vec2<f32>(-1.5), vec2<f32>(1.5));
@@ -498,10 +639,10 @@ fn foam_at(at: vec2<f32>, made: f32, left: f32, push: vec2<f32>, time: f32) -> F
     let first_at = at * 0.55 + push * 0.03 + vec2<f32>(time * 0.005, time * 0.002);
     let turned = vec2<f32>(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8);
     let second_at = turned * 1.27 - push * 0.02 + vec2<f32>(-time * 0.004, time * 0.007);
-    let one = textureSample(foam_texture, ripple_sampler, first_at);
-    let two = textureSample(foam_texture, ripple_sampler, second_at);
+    let one = foam_texel(first_at);
+    let two = foam_texel(second_at);
     // Foam lies in rags: there is more of it here and less there.
-    let blotch = textureSample(foam_texture, ripple_sampler, at * 0.047 + vec2<f32>(0.0, time * 0.002)).b;
+    let blotch = foam_texel(at * 0.047 + vec2<f32>(0.0, time * 0.002)).b;
     let ragged = 0.45 + 1.1 * blotch;
     let much = clamp(max(made, left) * ragged, 0.0, 1.0);
     let fresh = clamp(made * ragged, 0.0, 1.0);
@@ -542,7 +683,7 @@ fn foam_at(at: vec2<f32>, made: f32, left: f32, push: vec2<f32>, time: f32) -> F
 
 /// The ripples' slope at `at` (in tiles of the ripple texture).
 fn ripple_slope(at: vec2<f32>) -> vec2<f32> {
-    return textureSample(ripple_texture, ripple_sampler, at).xy * 2.0 - 1.0;
+    return ripples(at).xy * 2.0 - 1.0;
 }
 
 /// Where in its cell (0 to 1 each way) the middle of the plate of `cell` is.
@@ -609,7 +750,7 @@ fn crust_at(at: vec2<f32>, cover: f32, size: f32) -> Crust {
     var crust: Crust;
     var plate_at = at / size;
     // Plates are not polygons: their outlines are pulled about.
-    let warp = textureSample(ripple_texture, ripple_sampler, plate_at * 0.21).xy * 2.0 - 1.0;
+    let warp = ripples(plate_at * 0.21).xy * 2.0 - 1.0;
     plate_at += warp * 0.22;
     let plate = plates(plate_at);
     // Some plates are larger than others, the more so where there are few
@@ -617,8 +758,8 @@ fn crust_at(at: vec2<f32>, cover: f32, size: f32) -> Crust {
     let share = clamp(cover + (plate.y - 0.5) * (0.15 + 0.6 * (1.0 - cover)), 0.0, 1.0);
     let half_crack = (1.0 - share) * 0.45 + 0.004;
     // Its edge is ragged, and the rag is torn finer still.
-    let rag = (textureSample(foam_texture, ripple_sampler, at * 0.9 / size).g - 0.5) * 0.09
-        + (textureSample(foam_texture, ripple_sampler, at * 3.1 / size).r - 0.5) * 0.04;
+    let rag = (foam_texel(at * 0.9 / size).g - 0.5) * 0.09
+        + (foam_texel(at * 3.1 / size).r - 0.5) * 0.04;
     let into = plate.x - half_crack + rag * (0.4 + share);
     let blur = max(fwidth(plate.x) * 0.75, 0.002);
     crust.cover = smoothstep(-blur, blur, into);
@@ -642,7 +783,7 @@ fn crust_at(at: vec2<f32>, cover: f32, size: f32) -> Crust {
     crust.shade = 0.7 + 0.6 * hash(vec2<f32>(plate.y * 91.7, 3.3));
     // Each plate tilts its own way, and is rough on its face.
     let tilt = vec2<f32>(hash(vec2<f32>(plate.y * 17.3, 1.1)), hash(vec2<f32>(plate.y * 29.9, 2.2))) - 0.5;
-    let grain = textureSample(ripple_texture, ripple_sampler, at * 1.7 / size + vec2<f32>(plate.y * 5.0)).xy * 2.0 - 1.0;
+    let grain = ripples(at * 1.7 / size + vec2<f32>(plate.y * 5.0)).xy * 2.0 - 1.0;
     crust.bump = (tilt * 0.12 + grain * 0.18) * crust.cover;
     return crust;
 }
@@ -725,6 +866,7 @@ fn blackbody(kelvin: f32) -> vec3<f32> {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    bind_water(in.instance_index);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     let position = in.world_position.xyz;
@@ -758,8 +900,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Whitecaps come in groups, as the wind does: the sea breaks a little
     // sooner here and a little later there.
     // And a crest does not break along a ruled line: its edge is torn.
-    let gust = (textureSample(foam_texture, ripple_sampler, position.xz * 0.011 + vec2<f32>(time * 0.0015, 0.0)).b - 0.5) * 0.14
-        + (textureSample(foam_texture, ripple_sampler, position.xz * 0.13 + vec2<f32>(0.0, time * 0.004)).g - 0.5) * 0.11;
+    let gust = (foam_texel(position.xz * 0.011 + vec2<f32>(time * 0.0015, 0.0)).b - 0.5) * 0.14
+        + (foam_texel(position.xz * 0.13 + vec2<f32>(0.0, time * 0.004)).g - 0.5) * 0.11;
     // Which way and how fast the water runs here, and how much of it
     // stands over the ground (DEEP where that is not known).
     var run = water.flow.xy;
@@ -768,7 +910,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var trail = 0.0;
     if fills {
         // Water that fills: its cells say.
-        let filled = ground_between(in.uv * vec2<f32>(textureDimensions(ground_texture)));
+        let filled = ground_between(in.uv * vec2<f32>(grid_cells()));
         column = filled.y;
         run = filled.zw;
         // Dry ground with no water beside it has no surface over it.
@@ -944,7 +1086,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         slag_cover = clamp(slag_cover * (1.0 - wake.x) + wake.y * 0.7, 0.0, 1.0);
         slag_height = max(slag_height * (1.0 - wake.x), wake.y);
         // Lumps: darker in the hollows between them, lighter on top.
-        let lumps = textureSample(foam_texture, ripple_sampler, slag_at * 1.9 / size).g;
+        let lumps = foam_texel(slag_at * 1.9 / size).g;
         slag_shade = slag.shade * (0.6 + 0.7 * lumps);
         crust.heat *= 1.0 - slag_cover;
         slope = mix(slope, slope * 0.1 + slag.bump * 2.2 + (vec2<f32>(lumps) - 0.5) * 0.3, slag_cover);
@@ -954,7 +1096,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var rim_cover = 0.0;
 @if(DEPTH_PREPASS) {
     if water.film.z > 0.0 {
-        let ragged = textureSample(foam_texture, ripple_sampler, rest * 0.6 / water.film.z).b;
+        let ragged = foam_texel(rest * 0.6 / water.film.z).b;
         let reach = water.film.z * (0.55 + 0.7 * ragged);
         rim_cover = 1.0 - smoothstep(reach * 0.3, reach, deep);
         crust.heat *= 1.0 - rim_cover;
@@ -974,7 +1116,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // What of the liquid that shows is hottest: a skin cools on it in
     // streaks that it carries, and where a bubble has burst it is fresh.
     if water.glow.a > 0.0 {
-        let skin = textureSample(ripple_texture, ripple_sampler, (rest - run * time * 0.85 + wobble) * 0.37 + vec2<f32>(time * 0.013, 0.0)).z;
+        let skin = ripples((rest - run * time * 0.85 + wobble) * 0.37 + vec2<f32>(time * 0.013, 0.0)).z;
         let fresh = smoothstep(0.15, 0.85, skin);
         // (Deeper streaks between plates of crust; a bare melt is more even.)
         let skin_depth = select(0.25, 0.45, water.crust.a > 0.0);
@@ -987,7 +1129,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // water laps: the line reaches a little further out and back as the
     // ripples pass and over a few seconds, and is a little heavier here
     // than there, so it is not a stripe painted round everything.
-    let lap_ripple = textureSample(ripple_texture, ripple_sampler, rest * per_metre * 0.5 + vec2<f32>(time * 0.023, -time * 0.017)).z;
+    let lap_ripple = ripples(rest * per_metre * 0.5 + vec2<f32>(time * 0.023, -time * 0.017)).z;
     let lap = 0.5 + 0.5 * sin(time * 0.8 + lap_ripple * 6.283);
     let reach = water.tune.z * (0.8 + 0.4 * lap);
     var edge = (1.0 - smoothstep(0.0, min(reach, 0.4 * column), deep)) * (0.85 + 0.3 * lap_ripple);
@@ -1004,7 +1146,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     );
     var streaks = 0.0;
     if !fills {
-        let carried = textureSample(ripple_texture, ripple_sampler, along).z;
+        let carried = ripples(along).z;
         streaks = smoothstep(0.7, 0.85, carried) * clamp(speed / 0.6, 0.0, 1.0) * 0.45;
     }
     // on a crest that is about to break, where the swell draws the surface
@@ -1098,8 +1240,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let on_bed = position - towards_eye * through;
         // Where the light that lands there came through the surface.
         let came_through = on_bed.xz + sun.xz / sun.y * deep;
-        let one = textureSample(ripple_texture, ripple_sampler, came_through * 0.31 + vec2<f32>(time * 0.021, time * 0.013)).z;
-        let other = textureSample(ripple_texture, ripple_sampler, came_through * 0.37 - vec2<f32>(time * 0.017, -time * 0.019)).z;
+        let one = ripples(came_through * 0.31 + vec2<f32>(time * 0.021, time * 0.013)).z;
+        let other = ripples(came_through * 0.37 - vec2<f32>(time * 0.017, -time * 0.019)).z;
         let lines = pow(clamp(1.0 - abs(one - other) * 5.0, 0.0, 1.0), 5.0);
         // They need some water to gather in, and are lost in a lot of it.
         let gathered = smoothstep(0.03, 0.4, deep) * (1.0 - smoothstep(2.0, 6.0, deep));
@@ -1178,7 +1320,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // steep ripple would.
         let tilt = slope + clamp(sea.slope, vec2<f32>(-0.3), vec2<f32>(0.3));
         at += vec2<f32>(tilt.x, -tilt.y) * water.look.w / (1.0 + distance * 0.04);
-        mirrored = textureSampleLevel(mirror_texture, ripple_sampler, clamp(at, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        mirrored = mirror_texel(clamp(at, vec2<f32>(0.002), vec2<f32>(0.998)));
         // With the sky drawn in it (look.z 2), the picture is whole: the sky
         // is drawn with no coverage, but it is there.
         if water.look.z > 1.5 {
@@ -1210,11 +1352,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // the liquid swirls, and by the angle it is seen at.
     if water.film.x > 0.0 {
         let film_at = rest - run * time * 0.85;
-        let swirl = textureSample(ripple_texture, ripple_sampler, film_at * 0.13 + vec2<f32>(time * 0.004, 0.0)).z
-            + 0.5 * textureSample(ripple_texture, ripple_sampler, film_at * 0.41 - vec2<f32>(0.0, time * 0.006)).z;
+        let swirl = ripples(film_at * 0.13 + vec2<f32>(time * 0.004, 0.0)).z
+            + 0.5 * ripples(film_at * 0.41 - vec2<f32>(0.0, time * 0.006)).z;
         let path = swirl * 2.4 + (1.0 - facing) * 0.8 + wake.x * 1.5;
         // It lies in slicks, thicker here and gone there.
-        let slick = smoothstep(0.35, 0.75, textureSample(ripple_texture, ripple_sampler, film_at * 0.07 + vec2<f32>(0.0, time * 0.002)).z);
+        let slick = smoothstep(0.35, 0.75, ripples(film_at * 0.07 + vec2<f32>(0.0, time * 0.002)).z);
         let bands = 0.5 + 0.5 * cos(6.2832 * (path * vec3<f32>(1.0, 1.21, 1.47) + vec3<f32>(0.0, 0.25, 0.55)));
         let shows = water.film.x * slick * (1.0 - foam) * (1.0 - layers) * (0.15 + 0.85 * fresnel);
         out.color = vec4<f32>(out.color.rgb + lit * bands * bands * shows * 0.06 + mirrored.rgb * mirrored.a * (bands - 0.5) * shows, out.color.a);

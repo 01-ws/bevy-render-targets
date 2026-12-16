@@ -188,7 +188,10 @@ impl Bed {
         bed
     }
 
-    /// The bed as a texture for the shader: one 32-bit float a cell.
+    /// The bed as a texture for the shader: one 32-bit float a cell, as the
+    /// four bytes of an `Rgba8Unorm` texel (water.wesl puts it back
+    /// together): a texture of that format may sit in Bevy's binding arrays
+    /// on every backend.
     pub(crate) fn image(&self) -> Image {
         let mut image = Image::new(
             Extent3d {
@@ -201,7 +204,7 @@ impl Bed {
                 .iter()
                 .flat_map(|height| height.to_le_bytes())
                 .collect(),
-            TextureFormat::R32Float,
+            TextureFormat::Rgba8Unorm,
             RenderAssetUsages::RENDER_WORLD,
         );
         image.sampler = bevy::image::ImageSampler::nearest();
@@ -435,7 +438,7 @@ mod tests {
         assert_eq!(pond.size, UVec2::new(80, 40));
         assert_eq!(
             pond.image().texture_descriptor.format,
-            TextureFormat::R32Float
+            TextureFormat::Rgba8Unorm
         );
     }
 }

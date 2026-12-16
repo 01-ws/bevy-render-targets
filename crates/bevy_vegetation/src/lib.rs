@@ -41,7 +41,9 @@ use bevy::{
     image::ImageLoaderSettings,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat},
+    render::render_resource::{
+        AsBindGroup, AsBindGroupShaderType, Extent3d, ShaderType, TextureDimension, TextureFormat,
+    },
     shader::{ShaderRef, load_shader_library},
 };
 
@@ -191,17 +193,34 @@ pub struct Grown {
 /// The material of plants: Bevy's own, moved by the wind.
 pub type FoliageMaterial = ExtendedMaterial<StandardMaterial, Sway>;
 
+/// The wind's settings as the shaders read them (`wind.wesl`).
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
-struct SwayUniform {
+pub struct SwayUniform {
     wind: Vec4,
     motion: Vec4,
 }
 
 /// The part of [`FoliageMaterial`] that is the wind.
+///
+/// Bindless where `StandardMaterial` is (as `bevy_textures`' `Laying` is),
+/// so plants are drawn bindless as Bevy draws the material they extend: bound
+/// directly, an extension holds `StandardMaterial` to its directly bound
+/// samplers, all sixteen Apple's GPUs have. The bindless index table
+/// (`wind.wesl`'s `SwayIndices`) is at binding 100 and the settings at 101.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
+#[data(100, SwayUniform, binding_array(101))]
+#[bindless(index_table(range(100..101), binding(100)))]
 pub struct Sway {
-    #[uniform(100)]
     uniform: SwayUniform,
+}
+
+impl AsBindGroupShaderType<SwayUniform> for Sway {
+    fn as_bind_group_shader_type(
+        &self,
+        _: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+    ) -> SwayUniform {
+        self.uniform
+    }
 }
 
 impl MaterialExtension for Sway {
@@ -539,5 +558,15 @@ mod tests {
             .get(leaf.base.base_color_texture.as_ref().unwrap())
             .unwrap();
         assert!(texture.texture_descriptor.mip_level_count > 1);
+    }
+
+    /// Plants are drawn bindless where `StandardMaterial` is (Bevy makes an
+    /// extended material bindless only where base and extension both are):
+    /// bound directly, the extension holds `StandardMaterial` to the sixteen
+    /// samplers Apple's GPUs bind directly.
+    #[test]
+    fn plants_are_bindless_where_standard_material_is() {
+        assert!(StandardMaterial::bindless_slot_count().is_some());
+        assert!(<FoliageMaterial as AsBindGroup>::bindless_slot_count().is_some());
     }
 }

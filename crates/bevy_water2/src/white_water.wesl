@@ -17,6 +17,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, alpha_discard},
 };
+import bevy_pbr::render::mesh_bindings::mesh;
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
@@ -37,6 +38,21 @@ struct WhiteWaterUniform {
     broken: vec4<f32>,
 }
 
+// Where Bevy draws the material bindless (BINDLESS), its settings are in an
+// array found through the material's slot, read once into `white_water` at
+// the start of the fragment shader; elsewhere they are bound as they are.
+@if(BINDLESS) {
+// A material's entry in the bindless index table: its bindless index 100
+// (lib.rs, `WhiteWater`).
+struct WhiteWaterIndices {
+    white_water: u32, // 100
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> white_water_indices: array<WhiteWaterIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> white_water_array: array<WhiteWaterUniform>;
+var<private> white_water: WhiteWaterUniform;
+}
+@else
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> white_water: WhiteWaterUniform;
 
 fn hash(p: vec3<f32>) -> f32 {
@@ -59,6 +75,10 @@ fn noise(p: vec3<f32>) -> f32 {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+@if(BINDLESS) {
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    white_water = white_water_array[white_water_indices[slot].white_water];
+}
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     var speed = 0.0;

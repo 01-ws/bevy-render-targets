@@ -38,6 +38,10 @@ use bevy::{
 
 use crate::{Water, WaterMaterial, bed::Bed, swell::Surface};
 
+/// The texels of the texture a cell takes: its four floats, four bytes each
+/// (`Filled::image`).
+const TEXELS_A_CELL: u32 = 4;
+
 /// Gravity, in metres a second squared.
 const GRAVITY: f32 = 9.81;
 /// The deepest water the pipes count on: deeper water runs no faster. It
@@ -397,16 +401,21 @@ impl Filled {
         data
     }
 
+    /// The filling as a texture for the shader: four 32-bit floats a cell,
+    /// as the bytes of four `Rgba8Unorm` texels side by side (water.wesl puts
+    /// them back together), the same bytes as one `Rgba32Float` texel a cell:
+    /// a texture of that format may sit in Bevy's binding arrays on every
+    /// backend.
     fn image(&self) -> Image {
         let mut image = Image::new(
             Extent3d {
-                width: self.size.x,
+                width: self.size.x * TEXELS_A_CELL,
                 height: self.size.y,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
             self.texels(),
-            TextureFormat::Rgba32Float,
+            TextureFormat::Rgba8Unorm,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         );
         image.sampler = bevy::image::ImageSampler::nearest();
@@ -473,7 +482,7 @@ pub(crate) fn run(
         if steps > 0 {
             let data = filled.texels();
             let same_size = images.get(&filled.picture).is_some_and(|image| {
-                image.texture_descriptor.size.width == filled.size.x
+                image.texture_descriptor.size.width == filled.size.x * TEXELS_A_CELL
                     && image.texture_descriptor.size.height == filled.size.y
             });
             if same_size {
