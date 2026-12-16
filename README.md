@@ -243,6 +243,22 @@ scene is made of:
 | [`bevy_render_vfx`](crates/bevy_render_vfx/README.md) | Authored particle effects described engine-neutrally (`*.effect.json`), played with bevy_hanabi ([docs/vfx.md](docs/vfx.md)). |
 | [`bevy_render_geometry_cache`](crates/bevy_render_geometry_cache/README.md) | Geometry caches: a mesh that is a different mesh every frame, such as a simulated flood ([docs/geometry-cache.md](docs/geometry-cache.md)). |
 
+## Where the scenes come from
+
+The demo's scenes are made with three tools of their own, each usable without
+the others (private repositories of 01-ws for now, to be released):
+
+| Tool | What |
+| --- | --- |
+| `unreal-to-blender` | An Unreal plugin that exports a level as it is, and the Blender add-on that imports it. |
+| `blender-to-bevy` | A Blender add-on that exports a scene as a pack ([docs/packs.md](docs/packs.md)), with a scene tree meant for the Jackdaw editor ([docs/authoring.md](docs/authoring.md)). |
+| `bevy-ship` | Packing, preparing, sealing and publishing game data: the `bevy-ship` command line (this workspace's `brt-pack`, moved out) and a Jackdaw extension. |
+
+Our pipeline uses all three: an Unreal showcase level is exported, imported into
+Blender, exported as a pack, and published with `bevy-ship`; the demo reads the
+published catalog. `bevy_render_packs` and `brt-pack` stay in this workspace until
+it depends on `bevy-ship`.
+
 ## The demo and benchmark
 
 The `demo` crate ([docs/demo.md](docs/demo.md)) is exactly what it sounds

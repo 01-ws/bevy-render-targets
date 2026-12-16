@@ -2,7 +2,10 @@
 
 Scenes are made anywhere glTF comes from (Unreal and Blender among them) and
 brought in as packs ([`packs.md`](packs.md)); the conversion tools are not part
-of this repository. The official tool for
+of this repository: `unreal-to-blender` (an Unreal plugin and a Blender importer),
+`blender-to-bevy` (a Blender exporter writing packs) and `bevy-ship` (publishing,
+with a Jackdaw extension), each in its own repository (README, "Where the scenes
+come from"). The official tool for
 editing and refining a scene, and for anyone making a scene of their own, is to be
 **Jackdaw** (https://github.com/jbuehler23/jackdaw, MIT or Apache-2.0), a Bevy
 scene and level editor. It is not a dependency of this repository: the bridge

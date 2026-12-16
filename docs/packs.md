@@ -6,7 +6,9 @@ a demo is adding a folder, and nothing in the demo's code names one.
 
 The format and the code that finds and reads packs are the library crate
 [`bevy_render_packs`](../crates/bevy_render_packs/README.md). The demo is one
-consumer of it, and uses nothing a game could not.
+consumer of it, and uses nothing a game could not. The publishing side (`brt-pack`) has
+moved to its own repository as `bevy-ship`, which carries this format's
+document too; the crate here stays until this workspace depends on it.
 
 ## Where packs are
 
