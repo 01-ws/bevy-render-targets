@@ -116,7 +116,7 @@ pub struct Publish {
     /// A GitHub organisation (or user) the packs are released under, if
     /// they are, in its public repository `repo`: each pack's manifest and
     /// pictures in the folder `<id>/`, its sealed file and update as assets of
-    /// the release `<id>-v<version>`, and the catalog as `catalog.json` at the
+    /// the release `<id>-v<version>`, and the catalog as `catalog-v2.json` at the
     /// top. The catalog then names those addresses.
     #[serde(default)]
     pub github: String,
@@ -300,7 +300,7 @@ impl Publisher {
         let catalog = if self.publish.base_url.is_empty() {
             String::new()
         } else {
-            format!("{}/catalog.json", self.publish.base_url.trim_end_matches('/'))
+            format!("{}/{}", self.publish.base_url.trim_end_matches('/'), crate::catalog::FILE)
         };
         text.push_str(&format!("catalog_url = \"{catalog}\"
 "));

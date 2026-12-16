@@ -218,25 +218,49 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         [command, file] if command == "catalog" => {
+            // A catalog on disk, and each demo's releases beside it.
             let bytes = std::fs::read(file).map_err(|error| format!("{file}: {error}"))?;
             let listed = catalog::verify(&bytes, false)?;
             let trusted = catalog::verify(&bytes, true).is_ok();
             println!(
-                "{file}: sequence {}, {} packs, signed by {}{}",
+                "{file}: sequence {}, {} demos, signed by {}{}",
                 listed.sequence,
-                listed.packs.len(),
+                listed.demos.len(),
                 listed.publisher,
                 if trusted { " (trusted)" } else { " (not trusted by this build)" }
             );
-            for pack in &listed.packs {
-                println!(
-                    "  {} {} ({}): {}, {} update(s)",
-                    pack.id,
-                    pack.version,
-                    pack.name,
-                    megabytes(pack.size),
-                    pack.updates.len()
-                );
+            let folder = Path::new(file).parent().unwrap_or(Path::new("."));
+            for demo in &listed.demos {
+                // Beside the catalog as it is served, or where publish wrote it.
+                let path = Some(folder.join(&demo.releases))
+                    .filter(|path| path.is_file())
+                    .unwrap_or_else(|| folder.join("packs").join(&demo.id).join(catalog::RELEASES));
+                let releases = std::fs::read(&path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| catalog::verify_releases(&bytes, &demo.id, &listed.publisher, false));
+                match releases {
+                    Ok(releases) => {
+                        let taken = catalog::choose(&releases, catalog::READS).map(|release| release.version.clone());
+                        println!(
+                            "  {} ({}): releases sequence {}, this build takes {}",
+                            demo.id,
+                            demo.name,
+                            releases.sequence,
+                            taken.as_deref().unwrap_or("none")
+                        );
+                        for release in &releases.releases {
+                            println!(
+                                "    {} ({}): {}, needs {}, {} update(s)",
+                                release.version,
+                                release.published,
+                                megabytes(release.size),
+                                release.needs.join(" + "),
+                                release.updates.len()
+                            );
+                        }
+                    }
+                    Err(error) => println!("  {}: {}: {error}", demo.id, path.display()),
+                }
             }
             Ok(())
         }

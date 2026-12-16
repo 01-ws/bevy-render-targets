@@ -214,18 +214,35 @@ make a new one when the key rotates.
 `brt-pack publish` goes through the pack folders. A pack that did not change
 (its manifest and every file's SHA-256, remembered by size and time so
 unchanged files are not read) keeps its publication. One that changed is
-sealed again from its last publication, with the next version written into
+sealed again from its last release, with the next version written into
 its manifest when its own version did not move on, and an **update** from
 the version before: the new pack as runs of bytes the old one has and the
 bytes it does not (`bevy_render_packs::patch`). Applying an update needs no
 key; it copies runs and checks the result's SHA-256 before it replaces the
-installed pack. Then the **catalog** is signed: every official pack, its
-version, size, SHA-256 and address, its menu entry (manifest and pictures),
-and its update. It counts up, so an older catalog is not taken for a newer
-one.
+installed pack.
+
+Two signed files say what there is (`bevy_render_packs::catalog`):
+
+- the **catalog**, `catalog-v2.json`: a global record of the publisher's
+  demos, each with its name and where its releases are. It is signed again
+  only when a demo is added or renamed;
+- each demo's **releases**, `releases-v1.json` beside its manifest: every
+  version still released, what each needs of the build that opens it
+  (`sealed-3`, `index-image-sizes`, `basis-uastc`), its sealed file, size,
+  SHA-256, menu entry and updates. Releasing a demo writes this file and
+  nothing else, so demos are released one at a time.
+
+A build fetches the catalog, then each demo's releases, and takes the latest
+release it opens (`catalog::choose`, against `catalog::READS`): a build
+that predates prepared textures keeps the version it can open. Both files
+count up, so an older one is not taken for a newer one. Each file's name
+carries its format, so a later format is a new file older builds never meet;
+the first catalog, `catalog.json` (format 1, one version per pack), is kept
+as the builds that read it last saw it.
 
 ```
-dist/cdn/catalog.json
+dist/cdn/catalog-v2.json
+dist/cdn/packs/<id>/releases-v1.json
 dist/cdn/packs/<id>/<version>/<id>.pak, <id>-<from>-<to>.brtpatch, pack.toml, card.jpg, picture.jpg
 ```
 
@@ -234,12 +251,12 @@ packs are released on GitHub, in one public repository (`repo`): each pack's
 manifest and pictures in its folder `<id>/`, tagged `<id>-v<version>`; its
 sealed file and its update as the assets of that tag's release (GitHub takes
 files up to 2 GB there, with no limit on a release's total); and
-`catalog.json` at the top, which `base_url` then points at
+`catalog-v2.json` and each demo's `<id>/releases-v1.json`, which `base_url` points at
 (`https://raw.githubusercontent.com/<github>/<repo>/main`). The catalog names
 the release and raw addresses, and a player's machine needs no git: the
 demo downloads over https as before. `scripts/release_packs.ps1 -Org <github>`
 creates the repository if need be, pushes the folders and tags, creates the
-releases that are missing, and pushes the catalog last, once everything it
+releases that are missing, and pushes each demo's releases and the catalog last, once everything they
 names is released. Git pushes over SSH; the repository and the releases are
 made through GitHub's REST API, with a classic token of the publishing account
 (`public_repo` only) in `GH_TOKEN`.

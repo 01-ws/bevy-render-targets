@@ -49,7 +49,8 @@ fn main() {
                 }
                 signer = format!("Some({public:?})");
                 if catalog.is_none() && !base_url.is_empty() {
-                    catalog = Some(format!("{}/catalog.json", base_url.trim_end_matches('/')));
+                    // The catalog of format 2 (bevy_render_packs::catalog::FILE).
+                    catalog = Some(format!("{}/catalog-v2.json", base_url.trim_end_matches('/')));
                 }
             }
             Err(error) => println!("cargo:warning={}: {error}", config.display()),
@@ -79,7 +80,11 @@ fn from_keyring(text: &str) -> Result<Ring, String> {
     let signer = keyring.get("signer").and_then(|v| v.as_str()).ok_or("no signer")?.to_string();
     let catalog = keyring.get("catalog_url").and_then(|v| v.as_str()).unwrap_or_default();
     // The catalog's address names the file; the ring carries the folder it is in.
-    let base = catalog.strip_suffix("/catalog.json").unwrap_or(catalog).to_string();
+    let base = catalog
+        .strip_suffix("/catalog-v2.json")
+        .or_else(|| catalog.strip_suffix("/catalog.json"))
+        .unwrap_or(catalog)
+        .to_string();
     let mut ring = Vec::new();
     for key in keyring.get("key").and_then(|v| v.as_array()).ok_or("no [[keyring.key]]")? {
         let id = key.get("id").and_then(|v| v.as_str()).ok_or("a key without an id")?;
