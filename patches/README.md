@@ -492,6 +492,16 @@ with the second camera's uniforms in it. The Bistro is unchanged (65.7): its
 capture camera does draw. In a window, auto exposure on: 90 before the last
 point, 117.8 after, which is offscreen's 117.8.
 
+## `bevy_pbr` 0.20.1: entities whose mesh is not ready yet
+
+The backport of bevyengine/bevy#25815 (merged into Bevy's main after 0.20.1).
+`specialize_material_meshes` (`material.rs`), the prepass's
+(`prepass/mod.rs`), `specialize_shadows` (`render/light.rs`) and
+`specialize_wireframes` (`wireframe.rs`) skipped an entity whose `RenderMesh`
+was not prepared yet without putting it back in the view's pending queue, as
+they do when its material is not ready, so it was never drawn (CHALLENGES.md
+P26, B55). Each now goes back in the pending queue.
+
 ## `bevy_pbr` and `bevy_post_process` 0.20.1: textures that outlived their component
 
 Bevy keeps a view's render entity from frame to frame. A render system that

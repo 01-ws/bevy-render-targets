@@ -530,6 +530,24 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
   retention (PVCPC/delirium-physics#41) and another engine the crash
   (Renzora's r1-alpha8 notes); neither is reported upstream.
 
+#### P26. An entity specialized before its mesh is ready is never drawn
+
+- **Where:** `bevy_pbr` 0.20.1 (`material.rs` `specialize_material_meshes`,
+  `prepass/mod.rs`, `render/light.rs` `specialize_shadows`, `wireframe.rs`).
+- **Symptom:** with meshes put off to later frames (`RenderAssetBytesPerFrame`)
+  the terrain chunks and the sea of Beach House were not drawn. Found on
+  15 December 2026 (B55).
+- **Cause:** an entity whose `RenderMesh` was not prepared yet was skipped
+  and, unlike one whose material was not ready, not put back in the view's
+  pending queue, so it was never specialized again.
+- **Change:** the backport of bevyengine/bevy#25815 (merged into Bevy's main on
+  5 October 2026, after 0.20.1): the entity goes back in the pending queue in
+  the main, prepass, shadow and wireframe specializers. With only meshes put
+  off, Beach House draws whole. (#25815 also covers 2D materials in
+  `bevy_sprite_render`, not patched here.)
+- **Upstream:** fixed in bevyengine/bevy#25815; the patch goes when Bevy releases
+  it.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size
@@ -573,7 +591,7 @@ An upscaled view draws into the top-left corner of full-size textures
 | --- | --- | --- | --- | --- |
 | B34 | HDR display output is not in Bevy 0.20. | None. The upscalers' HDR paths wait for it. | Open | `docs/remaining-work.md` |
 | B54 | Bevy's colour grading has a contrast for shadows, midtones and highlights, and it is `0.5 + (colour - 0.5) * contrast` on the scene's light before tone mapping. It turns about a half in linear light, where a picture's middle is nearer 0.18 and a lamp-lit scene's is far below. A contrast of 1.05 takes 0.025 off every value, and what is darker than that goes below nothing, to black. The internal test scene at night: the picture's mean from 82 to 34, everything outside the lamps' pools black. | `bevy_render_targets`' grade (`CameraEffects::grade`, a pack's `[effects.grade]`) has temperature, tint and saturation and no contrast. A contrast that turns about the picture's middle after tone mapping wants a pass of its own. | Open | `crates/bevy_render_targets/src/effects.rs` (`Grade`); `bevy_core_pipeline` `tonemapping.wesl` |
-| B55 | `RenderAssetBytesPerFrame` puts off to a later frame what is over its bytes; a mesh put off reaches the GPU wrong. Beach House under a 256 MiB cap (4,110 terrain chunks and 222 scene meshes in one frame): the terrain missing or drawn as blocks at wrong heights, the palm crowns missing, the sea missing, a different part each run, on an RTX 4090, an RTX 3050 Ti and an Iris Xe. Not found reported upstream (searched 2026-12-15; bevyengine/bevy#26095 and #26245 are other faults). | None yet: the demo sets no cap, so it is not met, but the fault is in `bevy_render` (deferred mesh preparation against the mesh allocator) and is to be fixed there, with a test, and offered upstream. | Open | `bevy_render` `render_asset.rs`, `mesh/allocator.rs` |
+| B55 | `RenderAssetBytesPerFrame` puts off to a later frame what is over its bytes. Beach House under a 256 MiB cap (RTX 4090, RTX 3050 Ti, Iris Xe): the terrain, palm crowns or sea missing, materials drawn with wrong textures, a different part each run. Two faults. A mesh put off: its entities were never specialized again, so never drawn; known upstream and fixed after 0.20.1 (bevyengine/bevy#25815). A texture put off (bisected 2026-12-16: deferring textures alone breaks the palm crowns and the rocks, deferring meshes alone does not): cause not found; not bevyengine/bevy#25956 (its material-binding fix backported changed nothing), not the GPU-driven path (the same with direct drawing), not a material uniform built without its normal map. | Meshes: the #25815 fix backported (P26). Textures: none; the demo sets no cap, as alpha-0.2.0 did not. | Open | `bevy_pbr` `material.rs`, `prepass/mod.rs`, `render/light.rs`, `wireframe.rs` (P26); textures: not found |
 | B56 | A labelled part of a file (`scene.gltf#Scene0`) asked for apart from its file starts a load of its own, so a file asked for both ways is loaded twice and its meshes put in again in place. Known upstream: bevyengine/bevy#21878, and the TODO naming bevyengine/bevy#10549 in `bevy_asset`'s `load_internal`. | The demo asks for the scene only; the readiness waits on it (its load state follows the whole file, textures included). | Worked around (known upstream) | `crates/demo/src/main.rs` (`load_scene`) |
 | B52 | Bevy does not say what auto exposure did to the picture: its state is in a GPU buffer, and it is applied after an upscaler has run. An upscaler that judges by the level of its input (XeSS: X8) cannot be told the exposure the picture is shown at from stock Bevy. | The workspace's patched `bevy_post_process` reads it back (`AutoExposureReadings`, written for metered capture plans), and the demo hands it on as `UpscalingExposure` each frame. The facade has no way to do the same without that patch. | Patched for the demo, Open for the facade | `patches/README.md` ("Reading what auto exposure reached"); `crates/demo/src/main.rs` (`hand_exposure_to_upscaler`) |
 | B35 | `render_sky` is a private system. The SVGF filter cannot be ordered against it. | None. Both orders give a correct picture. | Open | `docs/svgf.md` |

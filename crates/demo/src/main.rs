@@ -328,8 +328,9 @@ fn main() -> AppExit {
         // The loading screen, and the render readiness it waits for (`loading.rs`).
         .add_plugins(loading::LoadingPlugin)
         .add_plugins(clouds::CloudsPlugin)
-        // No `RenderAssetBytesPerFrame`: Bevy 0.20 sends a mesh it puts off
-        // to a later frame to the GPU wrong (CHALLENGES.md, B55).
+        // No `RenderAssetBytesPerFrame`: with a texture put off to a later
+        // frame, some materials are drawn wrongly or not at all (CHALLENGES.md,
+        // B55, open). A mesh put off is drawn once ready (patches/bevy_pbr).
         .insert_resource(scenes::SelectedScene(opening))
         .insert_resource(scenes::SceneChangeRequest::default())
         .init_resource::<scenes::LayerFiles>()
