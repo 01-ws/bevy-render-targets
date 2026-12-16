@@ -36,8 +36,12 @@
 pub mod costs;
 pub mod gate;
 pub mod query;
+#[cfg(feature = "packs")]
+pub mod scene_fit;
 pub mod usage;
 
+#[cfg(feature = "packs")]
+pub use scene_fit::{RoomFigures, SceneTextureFit, SceneTexturePlan};
 pub use usage::GpuMemoryUse;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -489,6 +493,9 @@ pub(crate) fn build(app: &mut App) {
             );
         }
     }
+    #[cfg(feature = "packs")]
+    app.init_resource::<SceneTexturePlan>()
+        .add_systems(Update, scene_fit::refit_scene_textures);
     app.insert_resource(settings)
         .init_resource::<GpuMemoryGate>()
         .init_resource::<BeforeGate>()
@@ -506,8 +513,9 @@ pub(crate) fn build(app: &mut App) {
 
 /// The largest buffer Bevy's mesh allocator holds meshes in (a slab).
 ///
-/// A slab grows as meshes go into it and never shrinks; it is let go only
-/// when nothing is left in it. Bevy's default lets one grow to 512 MiB. A mesh
+/// A slab grows as meshes go into it; it shrinks again only once most of it is
+/// freed (CHALLENGES.md P27), and is let go when nothing is left in it. Bevy's
+/// default lets one grow to 512 MiB. A mesh
 /// that outlives the scenes (the sky's, the clouds', the menu's) then sits in
 /// a slab the biggest scene grew, and holds all of it after that scene is
 /// left: on Dragon Graveyard then Megastructure, 566 MiB of slabs for 9 MiB
@@ -558,20 +566,35 @@ pub(crate) fn finish(app: &mut App) {
         total: local.total,
         unified: local.unified,
     };
+    // The first reading, so that the scene shown at start-up is given its
+    // textures' size from the driver's figures (`scene_fit`) as every later
+    // one is; the render world reads it again from the first frame on.
+    let first = query::budget(device.wgpu_device(), adapter).map(|(mut reading, source)| {
+        if let Some(held) = held_memory() {
+            reading.budget = reading.budget.min(held);
+        }
+        GpuMemoryBudget::new(reading, source)
+    });
     app.insert_resource(local);
+    if let Some(first) = first {
+        app.insert_resource(first);
+    }
     set_texture_limit(app, Some(local));
 }
 
 /// Render world: reads the budget, and adds up the images and meshes, every
 /// [`POLL_INTERVAL`].
+#[allow(clippy::too_many_arguments)]
 fn poll(
     device: Res<RenderDevice>,
     adapter: Res<RenderAdapter>,
+    info: Res<RenderAdapterInfo>,
     shared: Res<Shared>,
     images: Option<Res<RenderAssets<GpuImage>>>,
     meshes: Option<Res<RenderAssets<RenderMesh>>>,
     allocator: Option<Res<bevy::render::mesh::allocator::MeshAllocator>>,
     mut last: Local<Option<Instant>>,
+    mut local: Local<Option<Option<u64>>>,
 ) {
     let now = Instant::now();
     if last.is_some_and(|last| now.duration_since(last) < POLL_INTERVAL) {
@@ -580,6 +603,20 @@ fn poll(
     *last = Some(now);
     let adapter: &wgpu::Adapter = &adapter;
     let mut reading = query::budget(device.wgpu_device(), adapter);
+    // A driver that gives no budget (RADV without VK_EXT_memory_budget): what
+    // wgpu's allocator has reserved is what this process uses, of the
+    // device's memory. It leaves out what is allocated outside wgpu's
+    // allocator (an SDK's own), which the driver's figure has.
+    if reading.is_none() {
+        let total = *local.get_or_insert_with(|| {
+            let integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
+            query::local_memory(device.wgpu_device(), adapter, integrated).map(|local| local.total)
+        });
+        if let (Some(total), Some(report)) = (total, device.wgpu_device().generate_allocator_report()) {
+            let used = report.total_reserved_bytes;
+            reading = Some((query::Reading { used, budget: total }, "wgpu allocator (reserved)"));
+        }
+    }
     if let (Some((reading, _)), Some(held)) = (reading.as_mut(), held_memory()) {
         reading.budget = reading.budget.min(held);
     }

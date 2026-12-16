@@ -190,18 +190,41 @@ before the GPU first gets it:
 - **Every mip level.** Given afterwards (as `dress.rs` did) they came too late
   for a texture the render world had already taken, which then stayed one
   level and shimmered.
-- **No larger than the texture limit.** The levels over it are left out. The
-  limit comes from the GPU's memory:
+- **No larger than the texture limit.** The levels over it are left out. Each
+  scene is given its own limit when it loads, from what is free then and what
+  its own textures need (`gpu_memory::scene_fit`, since 16 December 2026), so
+  that no GPU is named and no size of memory is a step:
 
-  | Memory | Largest side |
-  | --- | --- |
-  | 16 GB and more | as authored |
-  | 8 to 16 GB | 2048 |
-  | 4 to 8 GB | 1024 |
-  | under 4 GB | 512 |
+  1. Before any of its files is asked for, every texture the pack's glTF
+     files and manifest name is counted from its header (`figures`): its size,
+     and how the GPU holds it (four channels, two for a normal map, blocks for
+     a prepared texture). A sealed pack's index keeps the sizes, so nothing is
+     decrypted for them; a pack sealed before that has its images read whole
+     once.
+  2. The room is the budget (the driver's figure; where the driver gives
+     none, the device's memory, and what wgpu's allocator has reserved as what
+     is in use), less what is in use and stays (the scene being left is taken
+     off), less the new scene's meshes as its files hold them, less the
+     gate's margin. Until the scene is up and measured, its textures may take
+     half of it: the meshes made in code and the render targets sized to the
+     scene are not in its files.
+  3. The largest limit under which they fit is set (`brt_texels::fit`, which
+     counts the levels as the loader keeps them): as authored where they fit.
+  4. Once the scene is up, what is free is measured each time things settle:
+     under half the margin, its textures are loaded again one size down; where
+     the next size up fits whole beside them (both are there while they are
+     loaded again) with the margin to spare, one size up. A scene stepped down
+     is not stepped up again.
 
-  `BEVY_RENDER_TARGETS_TEXTURE_LIMIT=2048` (or `off`) sets it on any GPU. The
-  log says which: `Scene textures: at most 1024x1024 (from the GPU's memory)`.
+  Held to 4 GB on an RTX 4090: Megastructure as authored (1155 MiB in use),
+  Beach House at 1024 (2209), Atompunk Factory at 1024 (3223). Not held:
+  Beach House as authored. Where nothing is known of the device's memory,
+  the limit is the one its size gives at start-up (16 GB and more as
+  authored, 8 to 16 GB 2048, 4 to 8 GB 1024, under that 512).
+  `BEVY_RENDER_TARGETS_TEXTURE_LIMIT=2048` (or `off`) sets it on any GPU and
+  turns the rest off. The log says what was chosen and from what:
+  `Scene textures for beach-house: at most 1024x1024, 0.7 GB for 176 textures
+  in 1.7 GB of room, ...`.
 - **The channels the material reads.** A normal map keeps two (Bevy rebuilds
   the third: `TWO_COMPONENT_NORMAL_MAP`), an occlusion map one. What a texture
   is comes from the glTF's materials, read as the glTF starts loading (a glTF

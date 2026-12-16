@@ -246,6 +246,23 @@ pub struct Entry {
     /// Compressed with zstd before it was encrypted.
     #[serde(default)]
     zstd: bool,
+    /// An image's width and height, read from its header when it was sealed,
+    /// so that what a scene's textures will take is known before any of them
+    /// is read (`figures`). A pack sealed before this has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<[u32; 2]>,
+}
+
+/// The width and height of the image file at `source`, from its header.
+fn image_of(source: &Path) -> Option<[u32; 2]> {
+    let mut head = Vec::with_capacity(brt_texels::header::HEAD);
+    File::open(source)
+        .ok()?
+        .take(brt_texels::header::HEAD as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    let size = brt_texels::header::image_size(&head)?;
+    Some([size.width, size.height])
 }
 
 impl Entry {
@@ -498,6 +515,7 @@ pub fn seal(
             reused += 1;
             Entry {
                 offset: at,
+                image: image_of(&source),
                 ..(*old).clone()
             }
         } else {
@@ -539,6 +557,7 @@ pub fn seal(
                 key: hex(&*key),
                 nonce: hex(&nonce),
                 zstd,
+                image: image_of(&source),
             }
         };
         at += entry.length;

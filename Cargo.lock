@@ -1777,6 +1777,7 @@ dependencies = [
  "bevy_upscalers",
  "bevy_vegetation",
  "bevy_water2",
+ "brt_texels",
  "naga",
  "objc2-metal 0.3.2",
  "pollster",

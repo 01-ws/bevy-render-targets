@@ -4,6 +4,12 @@
 //! textures load, and by `bevy_render_packs` when a pack is published.
 //! A colour texture is averaged in linear light; any other as the numbers it
 //! holds. A cut-out keeps its coverage ([`levels_keeping_coverage`]).
+//!
+//! [`fit`] counts what a scene's textures take under each texture limit, and
+//! the largest limit that fits a room.
+
+pub mod fit;
+pub mod header;
 
 /// The value of an 8-bit sRGB channel in linear light.
 pub fn linear_of(byte: u8) -> f32 {

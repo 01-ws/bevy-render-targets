@@ -2049,6 +2049,7 @@ pub fn scene_swap(
     detail: Res<crate::SceneDetail>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     mut state: SceneSwapState,
+    mut texture_fit: bevy_render_targets::gpu_memory::SceneTextureFit,
     overlays: Query<(), With<crate::loading::LoadingOverlay>>,
     scenes: Query<
         Entity,
@@ -2092,6 +2093,7 @@ pub fn scene_swap(
     set_current(scene);
     state.selected.0 = scene;
 
+    crate::fit_scene_textures(&mut texture_fit, scene);
     let definition = spawn_scene(
         &mut SceneBuild {
             commands: &mut commands,

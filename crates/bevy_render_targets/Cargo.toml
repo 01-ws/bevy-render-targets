@@ -13,6 +13,8 @@ bevy = "0.20.1"
 bevy_cortao = { path = "../bevy_cortao" }
 bevy_render_packs = { path = "../bevy_render_packs", optional = true }
 bevy_textures = { path = "../bevy_textures", optional = true }
+# The texture limit each scene is given (src/gpu_memory/scene_fit.rs): what its textures take under each.
+brt_texels = { path = "../brt_texels", optional = true }
 bevy_terrain2 = { path = "../bevy_terrain2", optional = true }
 bevy_vegetation = { path = "../bevy_vegetation", optional = true }
 bevy_render_scatter = { path = "../bevy_render_scatter", optional = true }
@@ -48,6 +50,7 @@ default = []
 packs = [
     "dep:bevy_render_packs",
     "dep:bevy_textures",
+    "dep:brt_texels",
     "dep:bevy_terrain2",
     "dep:bevy_vegetation",
     "dep:bevy_render_scatter",

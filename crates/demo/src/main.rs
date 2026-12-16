@@ -1353,6 +1353,48 @@ pub(crate) fn load_scene_behind(
         .load(format!("{path}#Scene0"))
 }
 
+/// Gives `scene` its texture limit before any of its files is asked for: the
+/// largest under which its pack's textures fit what is free now
+/// (`bevy_render_targets::gpu_memory::scene_fit`). Their sizes come from
+/// their headers, or from a sealed pack's index.
+pub(crate) fn fit_scene_textures(
+    fit: &mut bevy_render_targets::gpu_memory::SceneTextureFit,
+    scene: scenes::SceneId,
+) {
+    let Some(pack) = scene.pack() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    match bevy_render_packs::figures::pack_figures(&pack) {
+        Ok(figures) => {
+            let elapsed = started.elapsed();
+            if !figures.unknown.is_empty() {
+                warn!(
+                    "{}: the size of {} texture(s) is not known and not counted: {:?}",
+                    pack.manifest.name,
+                    figures.unknown.len(),
+                    figures.unknown
+                );
+            }
+            if figures.read_whole > 0 {
+                info!(
+                    "{}: {} image(s) read whole for their size in {:.1} s (the pack's index keeps none)",
+                    pack.manifest.name,
+                    figures.read_whole,
+                    elapsed.as_secs_f32()
+                );
+            }
+            let textures: Vec<_> = figures
+                .textures
+                .iter()
+                .map(|(path, figure)| (pack.asset(path), *figure))
+                .collect();
+            fit.fit(&pack.manifest.id, &textures, figures.buffer_bytes);
+        }
+        Err(error) => warn!("{}: its textures' sizes could not be read: {error}", pack.manifest.name),
+    }
+}
+
 /// Loads a glTF file's first scene with [`gpu_only_textures`], and has the
 /// readiness wait for it and everything in its file (on Beach House the
 /// assets are ready at 16.4 s against 5.9 s for the scene alone: the
@@ -1403,6 +1445,7 @@ fn setup(
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     mut readiness: ResMut<RenderReadiness>,
     mut images: ResMut<Assets<Image>>,
+    mut texture_fit: bevy_render_targets::gpu_memory::SceneTextureFit,
 ) {
     let profile = ScaleProfile::detect(adapter.as_deref());
     info!("Scene profile: {profile:?} (BRT_PROFILE=full|igpu overrides)");
@@ -1426,6 +1469,7 @@ fn setup(
     // one shared pipeline (below) spawns the camera, sun and IBL for all.
     // The same path a scene change takes (`scenes::scene_swap`).
     let scene = scenes::current();
+    fit_scene_textures(&mut texture_fit, scene);
     let definition = scenes::spawn_scene(
         &mut scenes::SceneBuild {
             commands: &mut commands,
