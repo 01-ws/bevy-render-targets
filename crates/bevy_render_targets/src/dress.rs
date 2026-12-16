@@ -92,7 +92,13 @@ pub fn spawn_light(commands: &mut Commands, light: &Light) -> Entity {
         };
         Transform::from_translation(position).looking_at(target, up)
     };
-    let mut entity = commands.spawn((Dressed(light.layer.clone()), Name::new(light.name.clone())));
+    // Its shadow maps as its author asked; given within the GPU's share
+    // (`gpu_memory::shadows`).
+    let mut entity = commands.spawn((
+        Dressed(light.layer.clone()),
+        Name::new(light.name.clone()),
+        crate::gpu_memory::ShadowWish(light.shadows),
+    ));
     match light.kind {
         LightKind::Point => entity.insert((
             PointLight {

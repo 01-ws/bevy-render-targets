@@ -40,12 +40,14 @@ pub mod query;
 pub mod scene_fit;
 #[cfg(feature = "packs")]
 pub mod streaming;
+pub mod shadows;
 pub mod usage;
 
 #[cfg(feature = "packs")]
 pub use scene_fit::{RoomFigures, SceneTextureFit, SceneTexturePlan};
 #[cfg(feature = "packs")]
 pub use streaming::TextureStreaming;
+pub use shadows::ShadowWish;
 pub use usage::GpuMemoryUse;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -505,7 +507,7 @@ pub(crate) fn build(app: &mut App) {
         .init_resource::<GpuMemoryGate>()
         .init_resource::<BeforeGate>()
         .add_systems(PreUpdate, publish)
-        .add_systems(Update, decide.before(crate::sync_capabilities));
+        .add_systems(Update, (decide.before(crate::sync_capabilities), shadows::budget_shadows));
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         let shared = Shared::default();
         render_app

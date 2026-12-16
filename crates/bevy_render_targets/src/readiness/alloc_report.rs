@@ -146,12 +146,13 @@ impl AllocWatch {
             );
         }
         let mut lines = vec![header];
-        if let Some((baseline, base)) = same
+        // The first report against nothing: its largest allocations.
+        let nothing = Snapshot::default();
+        let (baseline, base) = same
             .map(|same| ("the last report with these settings", same))
             .or_else(|| self.last.as_ref().map(|last| ("the last report", last)))
-        {
-            lines.extend(changes(&current, base, baseline));
-        }
+            .unwrap_or(("the start", &nothing));
+        lines.extend(changes(&current, base, baseline));
         self.by_settings.insert(settings, current.clone());
         self.last = Some(current);
         lines
@@ -288,9 +289,15 @@ mod tests {
         let mut watch = AllocWatch::default();
         let (off, on) = (1, 2);
         let base = [("depth", 8 * MIB), ("main", 16 * MIB)];
+        // The first report: its largest allocations.
         assert_eq!(
             watch.observe(snapshot(&base), off),
-            ["allocator report 1: 24.00 MiB allocated, 256.00 MiB reserved"]
+            [
+                "allocator report 1: 24.00 MiB allocated, 256.00 MiB reserved",
+                "allocator: 2 names new or grown since the start (top 20 by growth):",
+                "allocator:   +16.00 MiB \"main\": 16.00 MiB in 1 (+1), new",
+                "allocator:   +8.00 MiB \"depth\": 8.00 MiB in 1 (+1), new",
+            ]
         );
         // Upscaler on: smaller main textures and one of its own.
         let upscaled = [("depth", 4 * MIB), ("main", 8 * MIB), ("fsr", 2 * MIB)];
