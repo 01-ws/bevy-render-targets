@@ -11,6 +11,7 @@
 
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::Resource;
+use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{IndexFormat, TextureAspect, TextureDimension, TextureFormat};
@@ -22,13 +23,28 @@ use bevy::render::texture::GpuImage;
 pub struct GpuMemoryUse {
     pub images: u64,
     pub image_count: u32,
+    /// The meshes' own data: their vertices and indices.
     pub meshes: u64,
     pub mesh_count: u32,
+    /// The buffers Bevy's mesh allocator holds the meshes in (its slabs),
+    /// all of them: what is in use and what is not. A slab grows and does
+    /// not shrink, and is let go only when nothing is left in it, so this is
+    /// at least `meshes`, and what it is more is room held for nothing.
+    pub mesh_buffers: u64,
+    pub mesh_slabs: u32,
 }
 
 impl GpuMemoryUse {
-    pub(super) fn of(images: &RenderAssets<GpuImage>, meshes: &RenderAssets<RenderMesh>) -> Self {
+    pub(super) fn of(
+        images: &RenderAssets<GpuImage>,
+        meshes: &RenderAssets<RenderMesh>,
+        allocator: Option<&MeshAllocator>,
+    ) -> Self {
         let mut usage = Self::default();
+        if let Some(allocator) = allocator {
+            usage.mesh_buffers = allocator.slabs_size();
+            usage.mesh_slabs = allocator.slab_count() as u32;
+        }
         for (_, image) in images.iter() {
             let descriptor = &image.texture_descriptor;
             usage.images += texture_bytes(

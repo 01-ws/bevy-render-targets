@@ -10,7 +10,8 @@
 //! of every attribute, so nothing drawn changes; tangents, which Bevy makes
 //! at load where the file has none and which then differ in their last bits
 //! between corners that are one vertex, are compared to 1/1024 and by their
-//! handedness.
+//! handedness; and where the file had none they are left out and made again
+//! for the welded mesh (`weld_remaking_tangents`).
 //!
 //! The second set of texture coordinates (`UV_1`) is dropped from a primitive
 //! whose material reads none of its textures with it, as the glTF says: an
@@ -64,20 +65,36 @@ impl Plugin for MeshWeldPlugin {
     }
 }
 
-/// The primitives (by asset path, `file.gltf#Mesh3/Primitive0`) whose
-/// material reads no texture with the second texture coordinates.
+/// What the glTF files say of their primitives (by asset path,
+/// `file.gltf#Mesh3/Primitive0`): which have a material that reads no
+/// texture with the second texture coordinates, and which have no tangents
+/// of their own (Bevy makes them at load).
 #[derive(Resource, Clone, Default)]
-pub struct WithoutSecondUv(Arc<RwLock<HashSet<AssetPath<'static>>>>);
+pub struct WithoutSecondUv {
+    second_uv_unread: Arc<RwLock<HashSet<AssetPath<'static>>>>,
+    tangents_made: Arc<RwLock<HashSet<AssetPath<'static>>>>,
+}
 
 impl WithoutSecondUv {
     fn contains(&self, path: &AssetPath<'static>) -> bool {
-        let set = self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let set = self
+            .second_uv_unread
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.contains(path)
+    }
+
+    fn tangents_made(&self, path: &AssetPath<'static>) -> bool {
+        let set = self
+            .tangents_made
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         set.contains(path)
     }
 }
 
 /// Reads off each glTF, as it starts loading, which primitives' materials
-/// read the second texture coordinates.
+/// read the second texture coordinates, and which primitives have tangents.
 #[derive(Clone)]
 struct ReadUvUse(WithoutSecondUv);
 
@@ -93,17 +110,29 @@ impl GltfExtensionHandler for ReadUvUse {
         _settings: &GltfLoaderSettings,
     ) {
         let file = load_context.path().clone();
-        let mut set = self.0 .0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut unread = self
+            .0
+            .second_uv_unread
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut made = self
+            .0
+            .tangents_made
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for mesh in gltf.meshes() {
             for primitive in mesh.primitives() {
-                if material_reads_second_uv(&primitive.material()) {
-                    continue;
-                }
                 let label = GltfAssetLabel::Primitive {
                     mesh: mesh.index(),
                     primitive: primitive.index(),
                 };
-                set.insert(file.clone().with_label(label.to_string()));
+                let path = file.clone().with_label(label.to_string());
+                if primitive.get(&gltf::Semantic::Tangents).is_none() {
+                    made.insert(path.clone());
+                }
+                if !material_reads_second_uv(&primitive.material()) {
+                    unread.insert(path);
+                }
             }
         }
     }
@@ -191,8 +220,8 @@ fn weld_arrivals(
         return;
     }
     let count = arrived.len();
-    // Taken out of the assets to be welded in parallel, put back unmarked.
-    let mut taken: Vec<(AssetId<Mesh>, Mesh, bool)> = Vec::new();
+    // Taken out of the assets to be welded in parallel, then put back.
+    let mut taken: Vec<(AssetId<Mesh>, Mesh, bool, bool)> = Vec::new();
     let (mut made_in_code, mut not_in_assets) = (0, 0);
     for id in arrived {
         let Some(path) = assets.get_path(id) else {
@@ -203,33 +232,40 @@ fn weld_arrivals(
             not_in_assets += 1;
             continue;
         };
-        let drop_uv1 = without.contains(&path.into_owned());
+        let path = path.into_owned();
+        let drop_uv1 = without.contains(&path);
+        let remake_tangents = without.tangents_made(&path);
         let placeholder = Mesh::new(mesh.primitive_topology(), mesh.asset_usage);
-        taken.push((id, std::mem::replace(mesh, placeholder), drop_uv1));
+        taken.push((id, std::mem::replace(mesh, placeholder), drop_uv1, remake_tangents));
     }
     if taken.is_empty() {
         return;
     }
-    let before: usize = taken.iter().map(|(_, mesh, _)| mesh.count_vertices()).sum();
+    let before: usize = taken.iter().map(|(_, mesh, ..)| mesh.count_vertices()).sum();
     let dropped_uv1 = taken
         .iter()
-        .filter(|(_, mesh, drop)| *drop && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1))
+        .filter(|(_, mesh, drop, _)| *drop && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1))
         .count();
     let welded = std::sync::atomic::AtomicUsize::new(0);
     ComputeTaskPool::get().scope(|scope| {
-        for (_, mesh, drop_uv1) in taken.iter_mut() {
+        for (_, mesh, drop_uv1, remake_tangents) in taken.iter_mut() {
             let welded = &welded;
             scope.spawn(async move {
                 if *drop_uv1 {
                     mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
                 }
-                if weld(mesh) {
+                let done = if *remake_tangents {
+                    weld_remaking_tangents(mesh)
+                } else {
+                    weld(mesh)
+                };
+                if done {
                     welded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
         }
     });
-    let after: usize = taken.iter().map(|(_, mesh, _)| mesh.count_vertices()).sum();
+    let after: usize = taken.iter().map(|(_, mesh, ..)| mesh.count_vertices()).sum();
     // One line a batch, so a run's log says what the welding did.
     info!(
         "Meshes arrived: {count} ({} from files, {made_in_code} made in code, {not_in_assets} not \
@@ -237,8 +273,10 @@ fn weld_arrivals(
         taken.len(),
         welded.load(std::sync::atomic::Ordering::Relaxed),
     );
-    for (id, mesh, _) in taken {
-        if let Some(slot) = meshes.get_mut_untracked(id) {
+    // Put back as a change (`get_mut`): the render world takes the welded
+    // mesh, and frees what it had of it if it took the mesh as it arrived.
+    for (id, mesh, ..) in taken {
+        if let Some(mut slot) = meshes.get_mut(id) {
             *slot = mesh;
         }
     }
@@ -347,6 +385,34 @@ pub fn weld(mesh: &mut Mesh) -> bool {
     } else {
         Indices::U32(indices)
     });
+    true
+}
+
+/// Welds `mesh` as [`weld`] does, but for a mesh whose file had no tangents
+/// (Bevy made them at load, with mikktspace over the mesh as it arrived, a
+/// vertex for every corner): its tangents are left out of the comparison
+/// and made again for the welded mesh, as mikktspace makes them for a mesh
+/// whose corners share their vertices. Made over corners of their own they
+/// differed enough between corners that are one vertex to keep most of them
+/// apart. A mesh that cannot have them made (no normals or no texture
+/// coordinates) is welded with its tangents compared, as [`weld`] does.
+pub fn weld_remaking_tangents(mesh: &mut Mesh) -> bool {
+    let can_make = mesh.contains_attribute(Mesh::ATTRIBUTE_NORMAL)
+        && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0)
+        && mesh.primitive_topology() == PrimitiveTopology::TriangleList;
+    if !can_make {
+        return weld(mesh);
+    }
+    let Some(tangents) = mesh.remove_attribute(Mesh::ATTRIBUTE_TANGENT) else {
+        return weld(mesh);
+    };
+    if !weld(mesh) {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        return false;
+    }
+    if let Err(error) = mesh.generate_tangents() {
+        warn!("a welded mesh's tangents could not be made again ({error}); it has none");
+    }
     true
 }
 
@@ -492,5 +558,26 @@ mod tests {
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
         assert!(weld(&mut mesh));
         assert_eq!(mesh.count_vertices(), 5);
+    }
+
+    #[test]
+    fn tangents_made_at_load_are_made_again_for_the_welded_mesh() {
+        // Tangents far apart between corners that are one vertex, as made over
+        // corners of their own: left out, the corners come together, and the
+        // welded mesh has tangents again, one a vertex.
+        let mut mesh = split_quad();
+        let tangents: Vec<[f32; 4]> = (0..6)
+            .map(|corner| [1.0, corner as f32 * 0.1, 0.0, 1.0])
+            .collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        assert!(weld_remaking_tangents(&mut mesh));
+        assert_eq!(mesh.count_vertices(), 4);
+        let Some(VertexAttributeValues::Float32x4(made)) = mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("no tangents");
+        };
+        assert_eq!(made.len(), 4);
+        // Along the quad's U, which is world X.
+        assert!(made.iter().all(|tangent| tangent[0] > 0.99));
     }
 }

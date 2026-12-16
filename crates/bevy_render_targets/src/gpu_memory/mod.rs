@@ -593,6 +593,7 @@ fn poll(
     shared: Res<Shared>,
     images: Option<Res<RenderAssets<GpuImage>>>,
     meshes: Option<Res<RenderAssets<RenderMesh>>>,
+    allocator: Option<Res<bevy::render::mesh::allocator::MeshAllocator>>,
     mut last: Local<Option<Instant>>,
 ) {
     let now = Instant::now();
@@ -606,7 +607,7 @@ fn poll(
         reading.budget = reading.budget.min(held);
     }
     let usage = match (images, meshes) {
-        (Some(images), Some(meshes)) => Some(GpuMemoryUse::of(&images, &meshes)),
+        (Some(images), Some(meshes)) => Some(GpuMemoryUse::of(&images, &meshes, allocator.as_deref())),
         _ => None,
     };
     let mut polled = shared.0.lock().unwrap_or_else(PoisonError::into_inner);

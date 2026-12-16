@@ -170,8 +170,10 @@ the main world gets `GpuMemoryUse { images, image_count, meshes, mesh_count }`.
 The rest of `used` is render targets, shadow maps, the probe, Solari's scene
 and the driver's own. A benchmark line, a capture plan's line and the dev
 API's report carry all of it as `gpu_memory_mib`: `used`, `budget`,
-`available`, `source`, `images`, `meshes`, `rest`, `image_count`,
-`mesh_count` and `texture_limit`.
+`available`, `source`, `images`, `meshes` (the meshes' own data),
+`mesh_buffers` and `mesh_slabs` (the buffers Bevy's mesh allocator holds
+them in, used or not: a slab grows, never shrinks, and goes only when
+empty), `rest`, `image_count`, `mesh_count` and `texture_limit`.
 
 Measured on an RTX 4090 before this work (alpha-0.2.0, default settings):
 

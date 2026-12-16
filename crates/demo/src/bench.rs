@@ -1562,8 +1562,11 @@ pub(crate) fn memory_json(
     if let Some(usage) = usage {
         fields.push(format!("\"images\":{}", mib(usage.images)));
         fields.push(format!("\"meshes\":{}", mib(usage.meshes)));
+        fields.push(format!("\"mesh_buffers\":{}", mib(usage.mesh_buffers)));
+        fields.push(format!("\"mesh_slabs\":{}", usage.mesh_slabs));
         if let Some(budget) = budget {
-            let rest = budget.used.saturating_sub(usage.images + usage.meshes);
+            // The rest: what is neither an image nor the meshes' buffers.
+            let rest = budget.used.saturating_sub(usage.images + usage.mesh_buffers.max(usage.meshes));
             fields.push(format!("\"rest\":{}", mib(rest)));
         }
         fields.push(format!("\"image_count\":{}", usage.image_count));
