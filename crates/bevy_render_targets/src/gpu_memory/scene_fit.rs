@@ -22,7 +22,12 @@
 //! half the margin free has its textures loaded again one size down; one
 //! where the next size up fits whole beside the textures it replaces (both
 //! are there while they are loaded again) with the margin to spare, one size
-//! up, until neither holds. A scene stepped down is not stepped up again. A texture is
+//! up, until neither holds. While it loads, the same reading is taken: as
+//! soon as less than half the margin is free, the textures still to come are
+//! given the next size down at once (a first load can run out before the
+//! scene is up: Atompunk Factory on an Iris Xe did, at 2048); those that
+//! came in larger stay as they are (loading them again would hold both sizes
+//! at once). A scene stepped down is not stepped up again. A texture is
 //! loaded again with the settings it was first loaded with (Bevy keeps them
 //! with the asset), under the new limit.
 
@@ -51,7 +56,8 @@ pub struct SceneTexturePlan {
     /// when the limit changes).
     pub textures: Vec<TextureFigure>,
     pub assets: Vec<String>,
-    /// It was stepped down once it was up: it is not stepped up again.
+    /// It was stepped down (once it was up, or while it loaded): it is not
+    /// stepped up again.
     pub stepped_down: bool,
 }
 
@@ -214,6 +220,8 @@ pub struct RefitWait {
     since: Option<(Instant, u64)>,
     /// The images' bytes last seen, and since when they have been that.
     images: Option<(u64, Instant)>,
+    /// When the limit was last lowered while the scene loaded.
+    loading_step: Option<Instant>,
 }
 
 /// How long the images' bytes must hold still after a step before the next
@@ -237,11 +245,44 @@ pub fn refit_scene_textures(
     let (Some(readiness), Some(budget), Some(limit)) = (readiness, budget, limit) else {
         return;
     };
-    if plan.assets.is_empty() || !readiness.ready() || std::env::var_os(TEXTURE_LIMIT_ENV).is_some() {
+    if plan.assets.is_empty() || std::env::var_os(TEXTURE_LIMIT_ENV).is_some() {
         wait.since = None;
         return;
     }
     let now = Instant::now();
+    let margin = settings.margin(budget.budget);
+    let gb = |bytes: u64| gate::gigabytes(bytes, false);
+    let side = |limit: Option<u32>| limit.map_or("as authored".to_string(), |side| format!("{side}x{side}"));
+    if !readiness.ready() {
+        wait.since = None;
+        // While it loads: as soon as little is free, the textures still to
+        // come are given the next size down, without waiting for the scene to
+        // be up (a first load can run out before it is measured). Those that
+        // came in larger stay as they are: loading them again holds both sizes
+        // at once, and the allocator keeps what that took.
+        let due = wait.loading_step.is_none_or(|at| now.duration_since(at) >= SETTLED);
+        if budget.available < margin / 2 && due {
+            let (_, down) = neighbours(&plan.textures, plan.limit);
+            if let Some(to) = down {
+                info!(
+                    "Scene textures for {}: {} free of {} while it loads, with {} kept free; \
+                     the textures still to come from {} to {}",
+                    plan.scene,
+                    gb(budget.available),
+                    gb(budget.budget),
+                    gb(margin),
+                    side(plan.limit),
+                    side(to),
+                );
+                limit.set(to);
+                plan.texture_bytes = bytes_at(&plan.textures, to);
+                plan.limit = to;
+                plan.stepped_down = true;
+                wait.loading_step = Some(now);
+            }
+        }
+        return;
+    }
     let images = usage.map_or(0, |usage| usage.images);
     match wait.images {
         Some((seen, _)) if seen == images => {}
@@ -256,15 +297,12 @@ pub fn refit_scene_textures(
         }
         wait.since = None;
     }
-    let margin = settings.margin(budget.budget);
     let Some(next) = step(&plan.textures, plan.limit, budget.available, margin, plan.stepped_down) else {
         return;
     };
     let to = match next {
         Step::Up(to) | Step::Down(to) => to,
     };
-    let gb = |bytes: u64| gate::gigabytes(bytes, false);
-    let side = |limit: Option<u32>| limit.map_or("as authored".to_string(), |side| format!("{side}x{side}"));
     info!(
         "Scene textures for {}: {} free of {} with {} kept free; {} from {} to {} ({} to {})",
         plan.scene,
