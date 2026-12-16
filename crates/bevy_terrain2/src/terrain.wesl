@@ -9,13 +9,15 @@ import bevy_pbr::{
     },
     decal::clustered::apply_decals,
 };
-import bevy_terrain2::ground::ground_at;
+import bevy_terrain2::ground::{ground_at, ground_slot};
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let distance = length(view.world_position - in.world_position.xyz);
     let ground = ground_at(
+        // The material's place in its bindless tables, where it is bindless.
+        ground_slot(in.instance_index),
         in.world_position.xyz,
         in.uv,
         distance,

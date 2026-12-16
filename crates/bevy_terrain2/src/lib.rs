@@ -56,7 +56,7 @@ use bevy::{
     image::ImageLoaderSettings,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{AsBindGroup, AsBindGroupShaderType, ShaderType},
     shader::{ShaderRef, load_shader_library},
 };
 
@@ -362,8 +362,9 @@ impl TerrainGround<'_, '_> {
 /// The material of the ground.
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, Ground>;
 
+/// The ground's settings as the shader reads them (`ground.wesl`).
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
-struct GroundUniform {
+pub struct GroundUniform {
     tiles: [Vec4; 2],
     tints: [Vec4; 8],
     /// xy: the terrain's X and Z of the shade's first texel. z: texels a
@@ -380,9 +381,24 @@ struct GroundUniform {
 
 /// The part of [`GroundMaterial`] that is ground: its layers, as arrays,
 /// and where each lies.
+///
+/// It is bindless where `StandardMaterial` is, so the ground is drawn
+/// bindless as Bevy draws the material it extends (as `bevy_textures`'
+/// `Laying` is): its textures and sampler are then in binding arrays, and not
+/// in a shader stage's directly bound slots (16 samplers on Apple's GPUs).
+/// Bound directly, the ground's own sampler came after all of
+/// `StandardMaterial`'s, one more than Metal has (a pack with a `[terrain]`
+/// did not open on a Mac). Where the device has no binding arrays both are
+/// bound as usual, at the bindings below.
+///
+/// The bindless index table (`ground.wesl`'s `GroundIndices`) is at binding
+/// 100 and the settings at 101: bindings only the bindless layout has, which
+/// cannot meet `StandardMaterial`'s (0 to 10) or its own resources' bindless
+/// indices (100 to 107, which are not bindings there).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[data(100, GroundUniform, binding_array(101))]
+#[bindless(index_table(range(100..108), binding(100)))]
 pub struct Ground {
-    #[uniform(100)]
     uniform: GroundUniform,
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
@@ -391,17 +407,26 @@ pub struct Ground {
     normal: Handle<Image>,
     #[texture(104, dimension = "2d_array")]
     data: Handle<Image>,
-    /// The layers' weights, read texel by texel: a fragment shader has
-    /// sixteen samplers on Metal and `StandardMaterial` uses fifteen, so the
-    /// layers' is the last.
-    #[texture(105, sample_type = "float", filterable = false)]
+    /// The layers' weights, read texel by texel (with no sampler of their
+    /// own). Eight-bit, so they may sit in the bindless arrays of filterable
+    /// textures.
+    #[texture(105)]
     splat_low: Handle<Image>,
-    #[texture(106, sample_type = "float", filterable = false)]
+    #[texture(106)]
     splat_high: Handle<Image>,
     /// How much sky light reaches the ground ([`TerrainShade`]), read texel
     /// by texel.
-    #[texture(107, sample_type = "float", filterable = false)]
+    #[texture(107)]
     shade: Handle<Image>,
+}
+
+impl AsBindGroupShaderType<GroundUniform> for Ground {
+    fn as_bind_group_shader_type(
+        &self,
+        _: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+    ) -> GroundUniform {
+        self.uniform
+    }
 }
 
 /// How much of the sky's light reaches the ground under what stands on it:
@@ -945,5 +970,15 @@ mod imported_tests {
         assert_eq!(values[0], 0.0);
         assert!((values[1] - 0.5).abs() < 1e-4);
         assert_eq!(values[2], 1.0);
+    }
+
+    /// The ground is drawn bindless where `StandardMaterial` is (Bevy makes
+    /// an extended material bindless only where base and extension both
+    /// are): bound directly, it had one sampler more than Apple's GPUs have.
+    #[test]
+    fn the_ground_is_bindless_where_standard_material_is() {
+        use bevy::render::render_resource::AsBindGroup;
+        assert!(StandardMaterial::bindless_slot_count().is_some());
+        assert!(<GroundMaterial as AsBindGroup>::bindless_slot_count().is_some());
     }
 }
