@@ -6,8 +6,11 @@
 //! mesh holds up to six times the vertices it needs, on the GPU and on the
 //! CPU (the meshes keep their CPU copy: Solari reads it). Welding keeps one of
 //! each and points the triangles at it, through indices of 16 bits where the
-//! vertices fit. It is exact: a vertex is merged only with one equal to it in
-//! every byte of every attribute, so nothing drawn changes.
+//! vertices fit. A vertex is merged only with one equal to it in every byte
+//! of every attribute, so nothing drawn changes; tangents, which Bevy makes
+//! at load where the file has none and which then differ in their last bits
+//! between corners that are one vertex, are compared to 1/1024 and by their
+//! handedness.
 //!
 //! The second set of texture coordinates (`UV_1`) is dropped from a primitive
 //! whose material reads none of its textures with it, as the glTF says: an
@@ -187,13 +190,17 @@ fn weld_arrivals(
     if arrived.is_empty() {
         return;
     }
+    let count = arrived.len();
     // Taken out of the assets to be welded in parallel, put back unmarked.
     let mut taken: Vec<(AssetId<Mesh>, Mesh, bool)> = Vec::new();
+    let (mut made_in_code, mut not_in_assets) = (0, 0);
     for id in arrived {
         let Some(path) = assets.get_path(id) else {
+            made_in_code += 1;
             continue;
         };
         let Some(mesh) = meshes.get_mut_untracked(id) else {
+            not_in_assets += 1;
             continue;
         };
         let drop_uv1 = without.contains(&path.into_owned());
@@ -204,23 +211,32 @@ fn weld_arrivals(
         return;
     }
     let before: usize = taken.iter().map(|(_, mesh, _)| mesh.count_vertices()).sum();
+    let dropped_uv1 = taken
+        .iter()
+        .filter(|(_, mesh, drop)| *drop && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1))
+        .count();
+    let welded = std::sync::atomic::AtomicUsize::new(0);
     ComputeTaskPool::get().scope(|scope| {
         for (_, mesh, drop_uv1) in taken.iter_mut() {
+            let welded = &welded;
             scope.spawn(async move {
                 if *drop_uv1 {
                     mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
                 }
-                weld(mesh);
+                if weld(mesh) {
+                    welded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             });
         }
     });
     let after: usize = taken.iter().map(|(_, mesh, _)| mesh.count_vertices()).sum();
-    if after < before {
-        debug!(
-            "Meshes welded: {} meshes, {before} vertices -> {after}",
-            taken.len()
-        );
-    }
+    // One line a batch, so a run's log says what the welding did.
+    info!(
+        "Meshes arrived: {count} ({} from files, {made_in_code} made in code, {not_in_assets} not \
+         in the assets); {} welded, {dropped_uv1} without their second UV; vertices {before} -> {after}",
+        taken.len(),
+        welded.load(std::sync::atomic::Ordering::Relaxed),
+    );
     for (id, mesh, _) in taken {
         if let Some(slot) = meshes.get_mut_untracked(id) {
             *slot = mesh;
@@ -243,6 +259,13 @@ pub fn weld(mesh: &mut Mesh) -> bool {
     let attributes: Vec<MeshVertexAttribute> =
         mesh.attributes().map(|(attribute, _)| attribute.clone()).collect();
     // Every attribute's bytes of a vertex, side by side: the vertex's key.
+    // Tangents are the one exception: Bevy makes them at load where a glTF
+    // has none (mikktspace, over the mesh as it is, a vertex for every
+    // corner), and two corners that are one vertex then get tangents that
+    // can differ in their last bits. A tangent is compared to 1/1024 in each
+    // direction and by its handedness (the sign of w), so those come
+    // together and the first one's is kept; tangents that really differ (the
+    // two sides of a mirrored seam) stay apart.
     let mut stride = 0;
     let mut sizes = Vec::with_capacity(attributes.len());
     for attribute in &attributes {
@@ -252,17 +275,32 @@ pub fn weld(mesh: &mut Mesh) -> bool {
         if values.len() != count {
             return false;
         }
-        let size = values.get_bytes().len() / count;
+        let size = match values {
+            VertexAttributeValues::Float32x4(_) if attribute.id == Mesh::ATTRIBUTE_TANGENT.id => 8,
+            _ => values.get_bytes().len() / count,
+        };
         sizes.push(size);
         stride += size;
     }
     let mut keys = vec![0u8; count * stride];
     let mut offset = 0;
     for (attribute, size) in attributes.iter().zip(&sizes) {
-        let bytes = mesh.attribute(attribute.id).map(|values| values.get_bytes()).unwrap_or(&[]);
-        for vertex in 0..count {
-            let to = vertex * stride + offset;
-            keys[to..to + size].copy_from_slice(&bytes[vertex * size..(vertex + 1) * size]);
+        match mesh.attribute(attribute.id) {
+            Some(VertexAttributeValues::Float32x4(tangents))
+                if attribute.id == Mesh::ATTRIBUTE_TANGENT.id =>
+            {
+                for (vertex, tangent) in tangents.iter().enumerate() {
+                    let to = vertex * stride + offset;
+                    keys[to..to + 8].copy_from_slice(&tangent_key(*tangent));
+                }
+            }
+            values => {
+                let bytes = values.map(|values| values.get_bytes()).unwrap_or(&[]);
+                for vertex in 0..count {
+                    let to = vertex * stride + offset;
+                    keys[to..to + size].copy_from_slice(&bytes[vertex * size..(vertex + 1) * size]);
+                }
+            }
         }
         offset += size;
     }
@@ -310,6 +348,16 @@ pub fn weld(mesh: &mut Mesh) -> bool {
         Indices::U32(indices)
     });
     true
+}
+
+/// A tangent as compared when welding: each direction to 1/1024, and its
+/// handedness.
+fn tangent_key(tangent: [f32; 4]) -> [u8; 8] {
+    let step = |value: f32| ((value * 1024.0).round() as i16).to_le_bytes();
+    let [x, y, z] = [step(tangent[0]), step(tangent[1]), step(tangent[2])];
+    let hand: i16 = if tangent[3] < 0.0 { -1 } else { 1 };
+    let w = hand.to_le_bytes();
+    [x[0], x[1], y[0], y[1], z[0], z[1], w[0], w[1]]
 }
 
 /// `values` of the vertices `kept`, in that order.
@@ -421,5 +469,28 @@ mod tests {
         let gltf = gltf::Gltf::from_slice(json.as_bytes()).unwrap();
         let reads: Vec<bool> = gltf.materials().map(|m| material_reads_second_uv(&m)).collect();
         assert_eq!(reads, vec![false, true, true]);
+    }
+
+    #[test]
+    fn tangents_that_differ_in_their_last_bits_come_together() {
+        // As Bevy's mikktspace leaves an unwelded mesh: one corner, two
+        // tangents a rounding apart.
+        let mut mesh = split_quad();
+        let mut tangents = vec![[1.0f32, 0.0, 0.0, 1.0]; 6];
+        tangents[3] = [1.0 - 1e-6, 1e-7, 0.0, 1.0];
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        assert!(weld(&mut mesh));
+        assert_eq!(mesh.count_vertices(), 4);
+    }
+
+    #[test]
+    fn tangents_of_another_handedness_stay_apart() {
+        // A mirrored seam: the same corner, its tangent frame flipped.
+        let mut mesh = split_quad();
+        let mut tangents = vec![[1.0f32, 0.0, 0.0, 1.0]; 6];
+        tangents[3] = [1.0, 0.0, 0.0, -1.0];
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        assert!(weld(&mut mesh));
+        assert_eq!(mesh.count_vertices(), 5);
     }
 }
