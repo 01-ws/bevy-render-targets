@@ -196,10 +196,123 @@ pub fn pack_figures(pack: &Pack) -> Result<SceneFigures, String> {
     Ok(all)
 }
 
+/// The folder, beside the installed packs, where [`pack_figures_cached`]
+/// keeps what it read.
+pub const FIGURES_DIR: &str = ".figures";
+
+fn layout_name(layout: TexelLayout) -> &'static str {
+    match layout {
+        TexelLayout::Rgba8 => "rgba8",
+        TexelLayout::Rg8 => "rg8",
+        TexelLayout::R8 => "r8",
+        TexelLayout::Blocks4x4 => "blocks4x4",
+    }
+}
+
+fn layout_of(name: &str) -> Option<TexelLayout> {
+    Some(match name {
+        "rgba8" => TexelLayout::Rgba8,
+        "rg8" => TexelLayout::Rg8,
+        "r8" => TexelLayout::R8,
+        "blocks4x4" => TexelLayout::Blocks4x4,
+        _ => return None,
+    })
+}
+
+/// [`pack_figures`], read once and kept for a sealed pack whose index has no
+/// image sizes (one sealed before it kept them), which otherwise has every
+/// image read whole each time a scene of it loads. What is kept is in
+/// [`FIGURES_DIR`] beside the pack's file, and holds while the file is the same
+/// size and has the same date. Any other pack is read as it is: from its
+/// index or its files' headers, which costs next to nothing.
+pub fn pack_figures_cached(pack: &Pack) -> Result<SceneFigures, String> {
+    let Some(sealed) = &pack.sealed else {
+        return pack_figures(pack);
+    };
+    if sealed.entries().values().any(|entry| entry.image.is_some()) {
+        return pack_figures(pack);
+    }
+    let stamp = std::fs::metadata(&pack.dir).ok().map(|meta| {
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs());
+        (meta.len(), modified)
+    });
+    let cache = match (pack.dir.parent(), pack.dir.file_name()) {
+        (Some(folder), Some(name)) => {
+            Some(folder.join(FIGURES_DIR).join(format!("{}.json", name.to_string_lossy())))
+        }
+        _ => None,
+    };
+    let read_cache = || -> Option<SceneFigures> {
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(cache.as_ref()?).ok()?).ok()?;
+        let (size, modified) = stamp?;
+        if kept["size"].as_u64()? != size || kept["modified"].as_u64()? != modified {
+            return None;
+        }
+        let mut textures = Vec::new();
+        for texture in kept["textures"].as_array()? {
+            textures.push((
+                texture["path"].as_str()?.to_string(),
+                TextureFigure {
+                    width: texture["width"].as_u64()? as u32,
+                    height: texture["height"].as_u64()? as u32,
+                    layout: layout_of(texture["layout"].as_str()?)?,
+                },
+            ));
+        }
+        Some(SceneFigures {
+            textures,
+            buffer_bytes: kept["buffer_bytes"].as_u64()?,
+            unknown: kept["unknown"]
+                .as_array()?
+                .iter()
+                .filter_map(|path| path.as_str().map(str::to_string))
+                .collect(),
+            read_whole: 0,
+        })
+    };
+    if let Some(kept) = read_cache() {
+        return Ok(kept);
+    }
+    let figures = pack_figures(pack)?;
+    if let (Some(cache), Some((size, modified))) = (&cache, stamp) {
+        let kept = serde_json::json!({
+            "size": size,
+            "modified": modified,
+            "buffer_bytes": figures.buffer_bytes,
+            "unknown": figures.unknown,
+            "textures": figures.textures.iter().map(|(path, figure)| serde_json::json!({
+                "path": path,
+                "width": figure.width,
+                "height": figure.height,
+                "layout": layout_name(figure.layout),
+            })).collect::<Vec<_>>(),
+        });
+        // Kept where it can be: a folder that cannot be written only costs
+        // the next load the same read again.
+        if let Some(folder) = cache.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::write(cache, kept.to_string());
+    }
+    Ok(figures)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::prepare::{Use, encode};
+
+    #[test]
+    fn a_layout_is_kept_by_its_name() {
+        for layout in [TexelLayout::Rgba8, TexelLayout::Rg8, TexelLayout::R8, TexelLayout::Blocks4x4] {
+            assert_eq!(layout_of(layout_name(layout)), Some(layout));
+        }
+        assert_eq!(layout_of("bc9"), None);
+    }
 
     #[test]
     fn a_prepared_textures_size_is_read_from_its_header_as_the_transcoder_reads_it() {

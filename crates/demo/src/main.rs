@@ -1365,7 +1365,7 @@ pub(crate) fn fit_scene_textures(
         return;
     };
     let started = std::time::Instant::now();
-    match bevy_render_packs::figures::pack_figures(&pack) {
+    match bevy_render_packs::figures::pack_figures_cached(&pack) {
         Ok(figures) => {
             let elapsed = started.elapsed();
             if !figures.unknown.is_empty() {

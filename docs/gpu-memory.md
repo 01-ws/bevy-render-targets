@@ -200,7 +200,8 @@ before the GPU first gets it:
      and how the GPU holds it (four channels, two for a normal map, blocks for
      a prepared texture). A sealed pack's index keeps the sizes, so nothing is
      decrypted for them; a pack sealed before that has its images read whole
-     once.
+     the first time (4 to 12 s for Atompunk Factory), and what was read is
+     kept in `.figures` beside it, as long as the pack's file is the same.
   2. The room is the budget (the driver's figure; where the driver gives
      none, the device's memory, and what wgpu's allocator has reserved as what
      is in use), less what is in use and stays (the scene being left is taken
