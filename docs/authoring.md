@@ -43,7 +43,11 @@ lives beside it.
 | `brt-pack from-bsn` | A Jackdaw scene back into a pack: `pack.toml` from the components, `scene.gltf` composed of instanced nodes over the asset library, the terrain exported and converted; then `brt-pack make` or `seal`. | Medium to large |
 | Gizmos | A Jackdaw extension drawing what has no mesh: the water's sheet, a decal's box, the sun's way, scatter points. | Medium |
 
-`pack.toml` stays the source of truth; `.bsn` is a working format.
+The scene as Jackdaw authors it is the shipped scene: `scene.bsn` over a library of
+unique assets, in the pack beside `pack.toml`, which keeps the tables that have no
+component yet (terrain, scatter, water, decals). `blender-to-bevy` writes it
+(`PACK_SCENE=jackdaw`); reading it here is the near-term update in
+[roadmap.md](roadmap.md).
 
 ## What the Unreal export should be for this
 

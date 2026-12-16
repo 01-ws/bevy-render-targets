@@ -43,6 +43,36 @@ The application can withhold any target at run time through
 `RenderTargetPolicy`, from code, an environment variable or the launcher
 manifest.
 
+## Near term
+
+**Load Jackdaw-authored scenes (update required).** A shipped scene is authored in
+Jackdaw ([authoring.md](authoring.md)): its pack holds `scene.bsn` and a `library/` of
+one glTF a unique asset, and its `[[file]]` names the `.bsn`. This repository loads
+each `[[file]]` as a glTF (`packs://<id>/<file>#Scene0`), so it does not draw such a
+pack yet. It needs:
+
+- the `.bsn` read as the pack's scene (Jackdaw's runtime loader or Bevy's own scene
+  reader), its `GltfSource` paths (`<id>/library/<asset>.gltf`) resolved in the packs
+  source;
+- Jackdaw's `Environment` (exposure, fog, sky, ambient) and Bevy's lights in the scene
+  honoured beside the manifest's `[view]`, `[effects]`, `[sun]` and `[[light]]`, with one
+  of each kept as the source;
+- the terrain, scatter, water and decals that `pack.toml` still carries, until each has
+  a component in the scene.
+
+**Compare with Jackdaw's render of the same scene.** Jackdaw draws a Jackdaw scene with
+stock Bevy (glTF PBR, its `Environment`, no streaming): Dragon Graveyard, the first scene
+built this way (2026-12-16), looked right there by default, with its lava, its lighting
+and a smooth viewport. Before this repository reads `.bsn`, compare the two on one scene
+to find what this one does differently or wrongly: emissive scaling (the lava),
+exposure and light units (sun lux, lamp lumens, the EV100 the scene asks for), rect
+lights (drawn as point lights in Jackdaw), shadow cascades and the shadow budget,
+`[[material]]` extras (detail normals), texture formats and mips (Basis UASTC,
+streaming), render layers, and frame time and GPU memory.
+
+Until then `blender-to-bevy` writes a scene either way: `PACK_SCENE=gltf` (one baked
+`scene.gltf`, what this repository reads today) or `PACK_SCENE=jackdaw`.
+
 ## Status
 
 [docs/targets.md](targets.md) lists every target with its state and evidence.
