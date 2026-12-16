@@ -37,6 +37,7 @@ pub mod install;
 pub mod keyderive;
 pub mod landscape;
 pub mod optimize;
+pub mod prepare;
 
 pub use landscape::{GroundLayer, GroundShape, GrowthSpec, RockSpec, SpeciesSpec, TerrainSpec};
 pub mod pak;

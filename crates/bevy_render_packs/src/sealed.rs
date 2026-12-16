@@ -383,12 +383,13 @@ pub fn sha256_of_file(path: &Path) -> Result<String, String> {
 }
 
 /// Files that are compressed already: zstd would spend time on them for
-/// nothing.
+/// nothing. A `.basis` file is not among them: a prepared texture
+/// (`brt-pack prepare`) is UASTC, GPU blocks with no entropy coding, which
+/// zstd makes smaller (an ETC1S one is kept as it is by the check below).
 fn compressed_already(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [
         ".jpg", ".jpeg", ".png", ".webp", ".ktx2", ".zip", ".pak", ".ogg", ".mp3", ".mp4", ".webm",
-        ".basis",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))

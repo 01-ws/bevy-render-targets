@@ -10,6 +10,8 @@
 //! The publisher (its configuration: brt-publisher.toml here, or --config <file>):
 //! brt-pack init [<name>]                       a configuration with a new secret (never committed)
 //! brt-pack publish [<id> ...]                  seal what changed, make updates, sign the catalog
+//! brt-pack prepare <pack folder> <out folder>
+//!                                              the pack with its scene textures as Basis Universal (src/prepare.rs)
 //! brt-pack seal <pack folder> <out.pak> [--previous <old.pak>]
 //!                                              one sealed pack, copying what did not change from the old one
 //! brt-pack unseal <file.pak> <folder>          a sealed pack as a folder again, to change it
@@ -61,7 +63,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     let config = config_path(&mut args);
     let usage = "brt-pack make <pack folder> [<out.pak>] | list <file.pak> | check <file.pak | folder> | \
                  unpack <file.pak> <packs folder> | init [<name>] | publish [<id> ...] | \
-                 seal <pack folder> <out.pak> [--previous <old.pak>] | unseal <file.pak> <folder> | \
+                 prepare <pack folder> <out folder> | seal <pack folder> <out.pak> [--previous <old.pak>] | unseal <file.pak> <folder> | \
                  diff <old.pak> <new.pak> <out.brtpatch> | apply <old.pak> <update.brtpatch> [<out.pak>] | \
                  catalog <catalog.json>  (publisher commands take --config <file>)";
     let publisher = || Publisher::load(&config);
@@ -111,6 +113,32 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     None => println!("{} {}: {}", one.id, one.version, one.what),
                 }
             }
+            Ok(())
+        }
+        [command, folder, out] if command == "prepare" => {
+            // A quarter of the cores: the encoder is the heaviest thing here.
+            let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).max(2));
+            // What was encoded last time, beside the prepared copy (not in it).
+            let stamps = Path::new(out).with_extension("prepare.json");
+            let done = bevy_render_packs::prepare::prepare(
+                Path::new(folder),
+                Path::new(out),
+                &stamps,
+                threads,
+                &|finished, total| {
+                    if finished.is_multiple_of(10) || finished == total {
+                        eprintln!("  {finished} of {total} textures");
+                    }
+                },
+            )?;
+            println!(
+                "{out}: {} textures; {} encoded as Basis Universal ({} as authored, {} as written), {} kept from the last time",
+                done.textures,
+                done.encoded,
+                megabytes(done.bytes_before),
+                megabytes(done.bytes_after),
+                done.kept
+            );
             Ok(())
         }
         [command, folder, out, rest @ ..] if command == "seal" => {

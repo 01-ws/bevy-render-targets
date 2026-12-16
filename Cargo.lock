@@ -1736,8 +1736,10 @@ dependencies = [
 name = "bevy_render_packs"
 version = "0.1.0"
 dependencies = [
+ "basis-universal",
  "bevy",
  "blake3",
+ "brt_texels",
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -2046,6 +2048,7 @@ name = "bevy_textures"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "brt_texels",
 ]
 
 [[package]]
@@ -2405,6 +2408,10 @@ dependencies = [
  "futures-lite",
  "piper",
 ]
+
+[[package]]
+name = "brt_texels"
+version = "0.1.0"
 
 [[package]]
 name = "bumpalo"

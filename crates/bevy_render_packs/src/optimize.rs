@@ -189,7 +189,7 @@ fn scene_textures(gltf: &Path) -> Result<Vec<Texture>, String> {
 }
 
 /// `%20` and its like in a glTF URI.
-fn percent_decode(uri: &str) -> String {
+pub(crate) fn percent_decode(uri: &str) -> String {
     let bytes = uri.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

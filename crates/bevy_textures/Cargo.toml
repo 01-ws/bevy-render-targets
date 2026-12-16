@@ -12,6 +12,7 @@ categories = ["game-development", "rendering"]
 
 [dependencies]
 bevy = "0.20.1"
+brt_texels = { path = "../brt_texels" }
 
 [dev-dependencies]
 # Every texture a StandardMaterial can have, so that tests/sampler_limit.rs

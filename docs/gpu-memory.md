@@ -205,8 +205,41 @@ before the GPU first gets it:
 Other images: a menu card is kept at 800 across; terrain layers, rocks and
 plants are loaded for the CPU only, since the GPU gets the arrays and copies
 made from them; a scene without a `[probe]` keeps a 1-pixel cubemap. There is
-no cap on what goes to the GPU a frame: Bevy sends a mesh it puts off to a
-later frame wrong (CHALLENGES.md, B55).
+no cap on what goes to the GPU a frame: with a texture put off to a later
+frame some materials draw wrongly (CHALLENGES.md, B55, open).
+
+## Textures prepared when a pack is published
+
+`brt-pack publish` prepares each pack before it seals it
+(`bevy_render_packs::prepare`): every texture its glTF files name becomes a
+Basis Universal file (UASTC, `textures/a.png` -> `textures/a.png.basis`)
+with every mip level, and the glTF files point at it. As it loads, the engine
+turns it into the GPU's own compressed format (BC7 where the GPU has BC, ASTC
+on Apple's GPUs without it, ETC2 elsewhere): one byte a texel, against four for
+the uncompressed texture the PNG becomes. The texture limit above still
+applies: the levels over it are left out as the texture loads, never below a
+whole compressed block.
+
+How each texture is made follows its use in the glTF's materials: colour (base
+colour, emissive) as sRGB with its levels averaged in linear light, data
+(metallic-roughness, occlusion) as linear numbers, a normal map with the
+encoder's normal-map tuning, a cut-out's base colour with levels that keep its
+coverage (`brt_texels`, the same code the engine uses for a PNG). The
+authored pack is not changed: the prepared copy is `out/.prepared/<id>`, and
+a texture is encoded again only when its source or its use changed
+(`out/.cache/<id>-prepare.json`). `brt-pack prepare <pack> <out>` does it for
+one pack folder.
+
+Beach House, the same build from the authored pack and from the prepared one
+(Vulkan, a 24 GB GPU, so no texture limit; the bench's own figures): the
+scene's images 7472 MiB authored, 2686 MiB prepared (262 images either way),
+and its textures ready after 9.6 s instead of 22.5 s, as there is nothing
+left to decode or average at load time. The pictures are the same. On disk
+the prepared textures are larger than the PNGs (2116 MB against 1093 MB for
+162 textures): UASTC is GPU blocks with no entropy coding, which the seal
+compresses (zstd, as for any file where it pays), to about 60% in a sample.
+UASTC's rate-distortion mode would let it compress further; it is not used
+yet.
 
 ## A scene's meshes
 

@@ -1,0 +1,9 @@
+[package]
+name = "brt_texels"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Mip levels of 8-bit texels: linear-light averaging and cut-out coverage."
+publish = false
+
+[dependencies]

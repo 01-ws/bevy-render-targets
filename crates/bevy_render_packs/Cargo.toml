@@ -28,6 +28,11 @@ getrandom = "0.4"
 # Sealed packs v3: files compressed (zstd, pure Rust) before they are encrypted; keys derived
 # from the publisher's one secret (BLAKE3); keys and plaintext wiped from memory after use.
 ruzstd = "0.9"
+# The publish step's preparation (src/prepare.rs): textures encoded as UASTC Basis
+# Universal files, with the mip levels the engine makes (brt_texels). basis-universal is in
+# the lockfile already, through Bevy's transcoder.
+basis-universal = "0.3.1"
+brt_texels = { path = "../brt_texels" }
 blake3 = "1"
 zeroize = "1"
 

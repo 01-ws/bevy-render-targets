@@ -274,10 +274,15 @@ pub(crate) struct SceneTextureLoader {
 }
 
 impl SceneTextureLoader {
-    pub(crate) fn new(roles: TextureRoles, limit: TextureLimit) -> Self {
+    pub(crate) fn new(
+        roles: TextureRoles,
+        limit: TextureLimit,
+        compressed: CompressedImageFormats,
+    ) -> Self {
         Self {
-            // A PNG or a JPEG is never a compressed format.
-            inner: ImageLoader::new(CompressedImageFormats::NONE),
+            // The GPU's compressed formats: what a prepared texture is turned
+            // into as it loads (a PNG or a JPEG is never compressed).
+            inner: ImageLoader::new(compressed),
             roles,
             limit,
         }
@@ -301,13 +306,25 @@ impl AssetLoader for SceneTextureLoader {
                 .roles
                 .get(load_context.path())
                 .unwrap_or(TextureRole::Other);
-            prepare(&mut image, role, self.limit.get());
+            if image.texture_descriptor.mip_level_count > 1 {
+                // A prepared texture (`brt-pack prepare`) comes with its levels and its
+                // channels: only the ones over the limit are left out.
+                let limit = match role {
+                    TextureRole::Shown { largest } => {
+                        Some(self.limit.get().map_or(largest, |limit| limit.min(largest)))
+                    }
+                    _ => self.limit.get(),
+                };
+                drop_levels_over(&mut image, limit);
+            } else {
+                prepare(&mut image, role, self.limit.get());
+            }
         }
         Ok(image)
     }
 
     fn extensions(&self) -> &[&str] {
-        &["png", "jpg", "jpeg"]
+        &["png", "jpg", "jpeg", "basis", "ktx2"]
     }
 }
 
@@ -370,6 +387,50 @@ pub fn prepare(image: &mut Image, role: TextureRole, limit: Option<u32>) -> bool
     true
 }
 
+/// The levels of `image` (a texture with its levels, of one layer, in any
+/// format) larger than `limit` on their longer side, left out. Says whether it
+/// left any out.
+pub fn drop_levels_over(image: &mut Image, limit: Option<u32>) -> bool {
+    let Some(limit) = limit else {
+        return false;
+    };
+    let descriptor = &image.texture_descriptor;
+    if descriptor.size.depth_or_array_layers != 1 || descriptor.dimension != TextureDimension::D2 {
+        return false;
+    }
+    let format = descriptor.format;
+    let (block_width, block_height) = format.block_dimensions();
+    let Some(block_bytes) = format.block_copy_size(None) else {
+        return false;
+    };
+    let level_bytes = |w: u32, h: u32| {
+        w.div_ceil(block_width) as usize * h.div_ceil(block_height) as usize * block_bytes as usize
+    };
+    let (mut w, mut h) = (descriptor.size.width, descriptor.size.height);
+    let count = descriptor.mip_level_count;
+    let (mut skip, mut offset) = (0, 0usize);
+    // A compressed texture's top level is a whole number of blocks.
+    let whole = |w: u32, h: u32| w.is_multiple_of(block_width) && h.is_multiple_of(block_height);
+    while w.max(h) > limit && skip + 1 < count && whole((w / 2).max(1), (h / 2).max(1)) {
+        offset += level_bytes(w, h);
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        skip += 1;
+    }
+    let Some(data) = image.data.as_mut() else {
+        return false;
+    };
+    if skip == 0 || offset > data.len() {
+        return false;
+    }
+    data.drain(..offset);
+    let descriptor = &mut image.texture_descriptor;
+    descriptor.size.width = w;
+    descriptor.size.height = h;
+    descriptor.mip_level_count = count - skip;
+    true
+}
+
 /// The first `keep` channels of each four-channel texel.
 fn channels(data: &[u8], keep: usize) -> Vec<u8> {
     data.chunks_exact(4)
@@ -412,6 +473,29 @@ mod tests {
             format,
             RenderAssetUsages::RENDER_WORLD,
         )
+    }
+
+    #[test]
+    fn a_prepared_texture_keeps_its_levels_under_the_limit() {
+        // BC7, 16 by 16 with its five levels: 16 + 4 + 1 + 1 + 1 blocks of 16 bytes.
+        let mut image = Image::new(
+            Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            (0..23u32 * 16).map(|byte| (byte / 16) as u8).collect(),
+            TextureFormat::Bc7RgbaUnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.texture_descriptor.mip_level_count = 5;
+        assert!(drop_levels_over(&mut image, Some(4)));
+        // 16 and 8 left out; 4 is the top, a whole block.
+        assert_eq!(image.texture_descriptor.size.width, 4);
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        assert_eq!(image.data.as_ref().unwrap().len(), 3 * 16);
+        // The first block left is the 4 by 4 level's.
+        assert_eq!(image.data.as_ref().unwrap()[0], 20);
+        // Nothing over a limit of 4: nothing more to leave out, and never past a whole block.
+        assert!(!drop_levels_over(&mut image, Some(2)));
+        assert!(!drop_levels_over(&mut image, None));
     }
 
     #[test]

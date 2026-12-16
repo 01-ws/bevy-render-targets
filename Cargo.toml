@@ -9,6 +9,7 @@ members = [
     "crates/bevy_render_fire",
     "crates/bevy_render_vfx",
     "crates/bevy_textures",
+    "crates/brt_texels",
     "crates/bevy_terrain2",
     "crates/bevy_vegetation",
     "crates/bevy_render_geometry_cache",

@@ -403,7 +403,8 @@ pub struct Published {
 }
 
 /// Publishes the pack folders of `[publish] packs` (or only `only`) into
-/// `[publish] out`: each sealed, or sealed again from its last publication
+/// `[publish] out`: each prepared (its scene textures made for the GPU,
+/// `prepare.rs`, in `out/.prepared/<id>`) and sealed, or sealed again from its last publication
 /// (copying what did not change, with an update from that version), and a
 /// new catalog signed. A pack that did not change keeps its publication; one
 /// that changed without a new version number gets the next one, written
@@ -469,18 +470,39 @@ pub fn publish(
             _ => None,
         };
 
+        // The pack as players get it: its scene textures prepared for the GPU
+        // (prepare.rs), made again only where the authored pack changed. This
+        // copy, not the authored folder, is what is compared and sealed.
+        let stage = out.join(".prepared").join(&id);
+        let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).max(2));
+        let prepared = crate::prepare::prepare(
+            &dir,
+            &stage,
+            &out.join(".cache").join(format!("{id}-prepare.json")),
+            threads,
+            &|finished, total| {
+                if finished == total || finished.is_multiple_of(25) {
+                    eprintln!("  textures {finished} of {total}");
+                }
+            },
+        )?;
+        progress(&format!(
+            "  textures: {} prepared, {} encoded now, {} kept",
+            prepared.textures, prepared.encoded, prepared.kept
+        ));
+
         // Did anything change? The manifest, or any file's content.
         let mut changed = previous_open
             .as_ref()
             .is_none_or(|open| open.public.manifest_text != text);
         if !changed && let Some(open) = &previous_open {
-            let files = sealed::files_of(&dir)?;
+            let files = sealed::files_of(&stage)?;
             changed = files.len() != open.entries().len();
             for file in &files {
                 if changed {
                     break;
                 }
-                let sha = cache.sha256(&dir.join(file))?;
+                let sha = cache.sha256(&stage.join(file))?;
                 changed = open.entries().get(file).is_none_or(|entry| entry.sha256 != sha);
             }
         }
@@ -515,6 +537,8 @@ pub fn publish(
             text = with_version(&text, &version)?;
             std::fs::write(dir.join(MANIFEST), &text)
                 .map_err(|error| format!("{}: {error}", dir.display()))?;
+            std::fs::write(stage.join(MANIFEST), &text)
+                .map_err(|error| format!("{}: {error}", stage.display()))?;
             progress(&format!("  version {} -> {version} (written into its manifest)", manifest.version));
         }
         let manifest = parse(&text)?;
@@ -522,7 +546,7 @@ pub fn publish(
         let folder = out.join(&addresses.folder);
         let pak = folder.join(format!("{id}.{}", crate::pak::EXTENSION));
         let written = sealed::seal(
-            &dir,
+            &stage,
             &pak,
             &signer,
             &current_key,

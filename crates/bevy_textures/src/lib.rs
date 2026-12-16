@@ -132,7 +132,13 @@ impl Plugin for TexturesPlugin {
                 .write_blocking()
                 .push(Box::new(loading::ReadRoles(roles.clone())));
         }
-        app.register_asset_loader(loading::SceneTextureLoader::new(roles, limit));
+        // The GPU's compressed formats, as Bevy's own loader is given them: a
+        // prepared texture (`.basis`) becomes one of them as it loads.
+        let compressed = app
+            .world()
+            .get_resource::<bevy::image::CompressedImageFormatSupport>()
+            .map_or(bevy::image::CompressedImageFormats::NONE, |support| support.0);
+        app.register_asset_loader(loading::SceneTextureLoader::new(roles, limit, compressed));
     }
 }
 
