@@ -46,7 +46,8 @@ use crate::{
 /// Within each slab, or hardware buffer, the underlying allocation algorithm
 /// is [`offset_allocator`], a Rust port of Sebastian Aaltonen's hard-real-time
 /// C++ `OffsetAllocator`. Slabs start small and then grow as their contents
-/// fill up, up to a maximum size limit. To reduce fragmentation, objects that
+/// fill up, up to a maximum size limit, and shrink again when what was freed
+/// leaves most of a slab unused. To reduce fragmentation, objects that
 /// are too large bypass this system and receive their own buffers.
 ///
 /// The [`SlabAllocatorSettings`] allows you to tune the behavior of the
@@ -78,6 +79,11 @@ where
     /// Keys that were resident in a slab whose [`Buffer`] was replaced by growth since
     /// [`Self::clear_displaced_keys`] was last called.
     displaced_keys: Vec<I::Key>,
+
+    /// bevy-render-targets patch: general slabs that something was freed from and that still hold
+    /// something, since the last [`AllocationStage::commit`], which shrinks
+    /// those of them that now use little of their buffer.
+    slabs_with_frees: HashSet<SlabId<I>>,
 }
 
 /// Describes the type of the data that a [`SlabAllocator`] will store.
@@ -328,6 +334,10 @@ where
 
     /// The size of this slab in slots.
     current_slot_capacity: u32,
+
+    /// bevy-render-targets patch: the smallest this slab is shrunk to, in slots:
+    /// [`SlabAllocatorSettings::min_slab_size`].
+    min_slot_capacity: u32,
 }
 
 /// A slab that contains a single object.
@@ -471,6 +481,38 @@ where
         // buffer for a slab we're about to throw away.
         self.allocator.free_empty_slabs(self.empty_slabs.drain());
 
+        // bevy-render-targets patch: shrink the slabs that things were freed from and that now use a
+        // quarter of their buffer or less, to twice what they use (never
+        // under `min_slab_size`). A slab grows and is never made smaller
+        // otherwise: one that kept a single small mesh while a large scene came
+        // and went kept the large scene's size. Halving at a quarter leaves
+        // room to grow before the next reallocation, so a slab does not go back
+        // and forth. A slab that grows this frame is left as it is.
+        let freed: Vec<SlabId<I>> = self.allocator.slabs_with_frees.drain().collect();
+        for slab_id in freed {
+            if self.slabs_to_reallocate.contains_key(&slab_id) {
+                continue;
+            }
+            let Some(Slab::General(slab)) = self.allocator.slabs.get_mut(&slab_id) else {
+                continue;
+            };
+            if slab.buffer.is_none() {
+                continue;
+            }
+            let used = slab.used_slots();
+            let target = used.saturating_mul(2).max(slab.min_slot_capacity);
+            if target.saturating_mul(2) > slab.current_slot_capacity {
+                continue;
+            }
+            slab.current_slot_capacity = target;
+            self.slabs_to_reallocate.insert(
+                slab_id,
+                SlabToReallocate {
+                    old_slot_capacity: used,
+                },
+            );
+        }
+
         for (slab_id, slab_to_grow) in self.slabs_to_reallocate.drain() {
             // The slab may have been freed just above.
             if !self.allocator.slabs.contains_key(&slab_id) {
@@ -573,7 +615,9 @@ where
 /// reallocated.
 #[derive(Default)]
 pub struct SlabToReallocate {
-    /// The capacity of the slab before we decided to grow it.
+    /// The slots copied from the old buffer to the new one: the capacity of
+    /// the slab before we decided to grow it, or, when it shrinks, the slots up
+    /// to the end of its last allocation.
     old_slot_capacity: u32,
 }
 
@@ -601,6 +645,7 @@ where
             slab_layouts: HashMap::default(),
             extra_buffer_usages: BufferUsages::empty(),
             displaced_keys: Vec::new(),
+            slabs_with_frees: HashSet::default(),
         }
     }
 }
@@ -837,6 +882,8 @@ where
 
                 if general_slab.is_empty() {
                     empty_slabs.insert(slab_id);
+                } else {
+                    self.slabs_with_frees.insert(slab_id);
                 }
             }
             Slab::LargeObject(_) => {
@@ -892,6 +939,10 @@ where
         slab.buffer = Some(new_buffer.clone());
 
         let Some(old_buffer) = old_buffer else { return };
+        let copied = slab_to_grow.old_slot_capacity as u64 * slab.element_layout.slot_size();
+        if copied == 0 {
+            return;
+        }
 
         // In order to do buffer copies, we need a command encoder.
         let mut encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
@@ -904,7 +955,7 @@ where
             0,
             &new_buffer,
             0,
-            slab_to_grow.old_slot_capacity as u64 * slab.element_layout.slot_size(),
+            copied,
         );
 
         let command_buffer = encoder.finish();
@@ -1106,6 +1157,7 @@ where
             buffer: None,
             resident_allocations: HashMap::default(),
             pending_allocations: HashMap::default(),
+            min_slot_capacity: settings.min_slab_size.div_ceil(layout.slot_size()) as u32,
             element_layout: layout,
             current_slot_capacity: initial_slab_slot_capacity,
         };
@@ -1164,6 +1216,17 @@ where
     /// Returns true if this slab is empty.
     fn is_empty(&self) -> bool {
         self.resident_allocations.is_empty() && self.pending_allocations.is_empty()
+    }
+
+    /// The slots up to the end of the last allocation in this slab: what a
+    /// smaller buffer has to keep.
+    fn used_slots(&self) -> u32 {
+        self.resident_allocations
+            .values()
+            .chain(self.pending_allocations.values())
+            .map(|slab_allocation| slab_allocation.allocation.offset + slab_allocation.slot_count)
+            .max()
+            .unwrap_or(0)
     }
 }
 

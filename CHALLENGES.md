@@ -548,6 +548,23 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
 - **Upstream:** fixed in bevyengine/bevy#25815; the patch goes when Bevy releases
   it.
 
+#### P27. A mesh slab keeps the size a scene that left gave it
+
+- **Where:** `bevy_render` 0.20.1 (`slab_allocator.rs`, the general slabs of the
+  mesh allocator).
+- **Symptom:** after a switch from Megastructure to Dragon Graveyard and back,
+  the mesh buffers were 79-81 MiB against 7 MiB the first time, on Vulkan
+  (BC-250) and Metal (A18 Pro) alike. Found on 16 December 2026 (memory-4).
+- **Cause:** a general slab grows to fit what is put in it and is given back
+  only when it is empty; one that kept a small mesh while a large scene came
+  and went kept the large scene's size. Searched in Bevy's issues and pull
+  requests on 16 December 2026: not reported.
+- **Change:** a slab that something was freed from and that uses a quarter of
+  its buffer or less is reallocated at twice what it uses (never under
+  `min_slab_size`), through the same path as growth, so its meshes are
+  reported moved. 7 MiB the second time on an RTX 4090, raster and Solari.
+- **Upstream:** to report, with the patch as a pull request.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size

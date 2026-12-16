@@ -1131,6 +1131,71 @@ mod tests {
         assert!(mesh_allocator.mesh_vertex_slice(&mesh_id).is_some());
     }
 
+    /// A slab that grew for many meshes is made smaller again once they are
+    /// gone, keeping what is still in it: a scene that leaves does not leave
+    /// its size behind in a slab that holds one small mesh that stays.
+    #[test]
+    fn a_slab_shrinks_when_what_made_it_grow_is_freed() {
+        let (render_device, render_queue) = create_dummy_device();
+        let settings = MeshAllocatorSettings {
+            slab_allocator_settings: SlabAllocatorSettings {
+                min_slab_size: 1024,
+                max_slab_size: 1 << 20,
+                large_threshold: 1 << 20,
+                growth_factor: 1.5,
+            },
+            extra_buffer_usages: BufferUsages::empty(),
+        };
+        let mut mesh_vertex_buffer_layouts = MeshVertexBufferLayouts::default();
+        let mut mesh_allocator = mesh_allocator(true);
+        let mut run = |mesh_allocator: &mut MeshAllocator, extracted: &ExtractedAssets<RenderMesh>| {
+            mesh_allocator.free_meshes(extracted);
+            mesh_allocator.allocate_meshes(
+                &settings,
+                extracted,
+                &mut mesh_vertex_buffer_layouts,
+                &render_device,
+                &render_queue,
+            );
+        };
+
+        // The mesh that stays, then a hundred that come and go.
+        let keeper = mesh_id(1);
+        run(&mut mesh_allocator, &extracted_mesh(keeper, test_mesh()));
+        let small = mesh_allocator.slabs_size();
+        let mut scene = ExtractedAssets::<RenderMesh>::default();
+        for id in 2..102 {
+            scene.extracted.push((mesh_id(id), test_mesh()));
+            scene.added.insert(mesh_id(id));
+        }
+        run(&mut mesh_allocator, &scene);
+        let grown = mesh_allocator.slabs_size();
+        assert!(grown > 16 * small, "the slab did not grow: {small} -> {grown}");
+        assert_eq!(mesh_allocator.slab_count(), 1);
+
+        let mut gone = ExtractedAssets::<RenderMesh>::default();
+        for id in 2..102 {
+            gone.removed.insert(mesh_id(id));
+        }
+        // As `allocate_and_free_meshes` does each frame.
+        mesh_allocator.clear_displaced_keys();
+        run(&mut mesh_allocator, &gone);
+        let shrunk = mesh_allocator.slabs_size();
+        assert!(shrunk * 4 <= grown, "the slab kept its size: {grown} -> {shrunk}");
+        assert_eq!(mesh_allocator.slab_count(), 1);
+        assert!(mesh_allocator.mesh_vertex_slice(&keeper).is_some());
+        assert!(
+            mesh_allocator
+                .meshes_displaced_by_slab_growth()
+                .any(|id| id == keeper),
+            "the mesh that stayed was moved to a new buffer without saying so"
+        );
+
+        // Nothing freed: it stays the size it is.
+        run(&mut mesh_allocator, &ExtractedAssets::<RenderMesh>::default());
+        assert_eq!(mesh_allocator.slabs_size(), shrunk);
+    }
+
     /// Re-extracting the same mesh ID every frame must reach a steady state.
     #[test]
     fn reextracting_the_same_mesh_does_not_grow_the_slabs() {

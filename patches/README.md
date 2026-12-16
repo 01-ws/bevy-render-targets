@@ -672,3 +672,37 @@ traces its mesh or it cannot be traced; a mesh that cannot be traced gets
 none; the queue keeps only meshes that still have their BLAS.
 
 **Upstream:** both as a pull request to `bevy_solari`.
+
+## `bevy_render` 0.20.1: mesh slabs that shrink again
+
+### What was wrong
+
+A general slab of the mesh allocator (`SlabAllocator`, `slab_allocator.rs`)
+grows when what is put in it does not fit, and is only ever given back whole,
+when nothing is left in it. A slab that kept one small mesh of the scene
+before while a large scene came and went kept the large scene's size: after
+Megastructure, Dragon Graveyard and Megastructure again, the mesh buffers
+were 79-81 MiB against 7 the first time (steamos BC-250 and the Mac's A18 Pro,
+memory-4, 16 December 2026). Not reported upstream. CHALLENGES.md P27.
+
+### What changed (`src/slab_allocator.rs`)
+
+- The allocator remembers each general slab that something was freed from
+  and that still holds something (`slabs_with_frees`).
+- `AllocationStage::commit` shrinks each of them that uses a quarter of its
+  buffer or less (up to the end of its last allocation, `used_slots`) to
+  twice what it uses, never under `min_slab_size`, unless it grows this
+  frame. It goes through the same reallocation as growth: the used part is
+  copied to the new buffer and the keys in it are reported displaced, so
+  what caches the buffers (Solari's acceleration structures among them)
+  rebuilds as it does after growth.
+
+Test in `mesh/allocator.rs` (`a_slab_shrinks_when_what_made_it_grow_is_freed`):
+a slab that grew for a hundred meshes is a quarter of that size or less once
+they are freed, keeps the mesh that stayed and reports it moved, and does not
+change on a frame that frees nothing; the steady-state tests still pass (a
+mesh sent again every frame does not make a slab grow and shrink). The same
+switch on an RTX 4090: 7 MiB of mesh buffers the second time, raster and
+Solari, pictures unchanged.
+
+**Upstream:** as a pull request to `bevy_render`.
