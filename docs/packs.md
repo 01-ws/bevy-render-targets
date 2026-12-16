@@ -190,7 +190,9 @@ repo = "bevy-render-targets-demos"
 
 ```
 brt-pack init [<name>]                         the configuration, with a new secret; prints the public key
-brt-pack publish [<id> ...]                    seal what changed, make updates, sign the catalog
+brt-pack publish [<id> ...]                    seal what changed, make updates, sign the releases
+brt-pack publish --prepare-only [<id> ...]     prepare the packs into the publication (the slow part), seal nothing
+brt-pack --threads <n|all> publish ...         the encoder and the compressor on more cores (a quarter by default)
 brt-pack seal <pack folder> <out.pak> [--previous <old.pak>]
 brt-pack unseal <file.pak> <folder>            a sealed pack as a folder again, to change it
 brt-pack diff <old.pak> <new.pak> <out.brtpatch>
