@@ -237,9 +237,11 @@ and its textures ready after 9.6 s instead of 22.5 s, as there is nothing
 left to decode or average at load time. The pictures are the same. On disk
 the prepared textures are larger than the PNGs (2116 MB against 1093 MB for
 162 textures): UASTC is GPU blocks with no entropy coding, which the seal
-compresses (zstd, as for any file where it pays), to about 60% in a sample.
-UASTC's rate-distortion mode would let it compress further; it is not used
-yet.
+compresses (zstd level 19, as for any file where it pays: 31-72% of the
+size, depending on the texture). UASTC's rate-distortion mode (RDO) is not
+used: measured on Beach House textures, it made them only a few points
+smaller than level 19 alone, at about 10 dB less PSNR, and took minutes on
+some normal maps.
 
 ## A scene's meshes
 

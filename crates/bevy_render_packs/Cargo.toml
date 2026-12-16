@@ -28,6 +28,10 @@ getrandom = "0.4"
 # Sealed packs v3: files compressed (zstd, pure Rust) before they are encrypted; keys derived
 # from the publisher's one secret (BLAKE3); keys and plaintext wiped from memory after use.
 ruzstd = "0.9"
+# Sealing for a publisher (feature `publish`, which brt-pack needs): libzstd at a high
+# level, as ruzstd compresses at its fastest level only. The game reads what either wrote
+# with ruzstd, so it never builds libzstd.
+zstd = { version = "0.13", optional = true, features = ["zstdmt"] }
 # The publish step's preparation (src/prepare.rs): textures encoded as UASTC Basis
 # Universal files, with the mip levels the engine makes (brt_texels). basis-universal is in
 # the lockfile already, through Bevy's transcoder.
@@ -42,3 +46,12 @@ blake3 = "1"
 toml = "1"
 ed25519-dalek = "2"
 getrandom = "0.4"
+
+[features]
+# What a publisher needs and a game does not: sealing with libzstd at a high level.
+publish = ["dep:zstd"]
+
+[[bin]]
+name = "brt-pack"
+path = "src/bin/brt-pack.rs"
+required-features = ["publish"]

@@ -95,7 +95,7 @@ download's staging, a repository's own folder) is not the pack's and is left
 out.
 
 ```
-cargo run -p bevy_render_packs --bin brt-pack -- make packs/<id> <id>.pak
+cargo run -p bevy_render_packs --features publish --bin brt-pack -- make packs/<id> <id>.pak
 brt-pack list <id>.pak              # what it says of itself
 brt-pack check <id>.pak             # read all of it, every file against its checksum
 brt-pack unpack <id>.pak <packs>    # install it: <packs>/<id>
@@ -128,7 +128,9 @@ people build them, pass them on and look inside. A publisher's own packs
 (`bevy_render_packs::sealed`, format 3):
 
 - **every file is encrypted** (ChaCha20-Poly1305) under a key of its own,
-  after it is compressed (zstd) where that pays; the files' names, keys,
+  after it is compressed (zstd, level 19 from `brt-pack`) where that pays;
+  the game reads it in pure Rust (ruzstd), so only the publisher's build
+  (feature `publish`) has libzstd; the files' names, keys,
   sizes and SHA-256s are in an index encrypted under the pack's key, a new
   one every time the pack is sealed. A file is checked against its SHA-256
   as it is read. Two files with the same content are stored once;

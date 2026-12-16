@@ -382,6 +382,32 @@ pub fn sha256_of_file(path: &Path) -> Result<String, String> {
     Ok(hex(&hasher.finalize()))
 }
 
+/// The zstd level a publisher seals with (feature `publish`). Sealing is done
+/// once and again only for what changed, and every download is smaller: on
+/// prepared textures (UASTC) it gives 66-72% of the size where ruzstd's one
+/// level gives 84-94%, losing nothing. ruzstd reads it like any other level.
+#[cfg(feature = "publish")]
+const PUBLISH_LEVEL: i32 = 19;
+
+/// `plain` as a zstd frame: libzstd at [`PUBLISH_LEVEL`] with a publisher's
+/// build (on a quarter of the cores, as the rest of the publish step), ruzstd
+/// at its fastest otherwise.
+fn compress(plain: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "publish")]
+    {
+        let workers = (std::thread::available_parallelism().map_or(1, |n| n.get()) / 4).max(1);
+        let mut compressor = zstd::bulk::Compressor::new(PUBLISH_LEVEL).map_err(|error| error.to_string())?;
+        compressor
+            .multithread(workers as u32)
+            .map_err(|error| error.to_string())?;
+        compressor.compress(plain).map_err(|error| error.to_string())
+    }
+    #[cfg(not(feature = "publish"))]
+    {
+        Ok(ruzstd::encoding::compress_to_vec(plain, ruzstd::encoding::CompressionLevel::Fastest))
+    }
+}
+
 /// Files that are compressed already: zstd would spend time on them for
 /// nothing. A `.basis` file is not among them: a prepared texture
 /// (`brt-pack prepare`) is UASTC, GPU blocks with no entropy coding, which
@@ -482,10 +508,7 @@ pub fn seal(
             let body: &[u8] = if compressed_already(path) || plain.len() < 512 {
                 &plain
             } else {
-                let packed = Zeroizing::new(ruzstd::encoding::compress_to_vec(
-                    plain.as_slice(),
-                    ruzstd::encoding::CompressionLevel::Fastest,
-                ));
+                let packed = Zeroizing::new(compress(plain.as_slice())?);
                 if packed.len() + packed.len() / 20 < plain.len() {
                     zstd = true;
                     stored = packed;
