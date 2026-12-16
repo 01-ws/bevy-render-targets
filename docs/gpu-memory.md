@@ -134,27 +134,12 @@ Logs, once per change of state:
   (a menu could choose it),
 - `INFO GPU memory: XeSS fits again (0.6 GB free)`.
 
-### Solari on small GPUs
-
-On a discrete GPU with less than 5 GiB of local memory Solari is not offered
-at all, whatever is free at the moment: `Solari: not available. needs a GPU
-with at least 5.0 GB of memory; this one has 4.0 GB`. Where the line comes
-from: Solari's working set is about 1 GB at 1920x1200 and 1.8 GB at 4K. Its
-scene's acceleration structures are a few hundred MB. The rasterised scene
-is beside them (a large dense test scene, since removed: about 2.4 GB on the
-RTX 3050 Ti, 2.7-3.0 GB of
-the 4 GB in use once loaded). With the driver's own share, that is about
-4 GB at the least. A 4 GB GPU
-cannot hold it; a 6 GB GPU can at moderate sizes, and the budget gate decides
-there. Shared-memory devices (Apple silicon, integrated GPUs) are left to the
-budget. `GpuMemoryGateSettings::solari_min_local_memory` changes the line.
-
 ### Settings
 
 `GpuMemoryGateSettings` (insert it before `RenderExtrasPlugin`): `enabled`,
-`margin_min`, `margin_fraction`, `solari_min_local_memory`, `settle`,
-`hysteresis`. `BEVY_RENDER_TARGETS_MEMORY_GATE=off` turns the gate and the
-Solari rule off, to reproduce a failure.
+`margin_min`, `margin_fraction`, `settle`, `hysteresis`.
+`BEVY_RENDER_TARGETS_MEMORY_GATE=off` turns the gate off, to reproduce a
+failure.
 
 `BEVY_RENDER_TARGETS_GPU_MEMORY=4G` (or `8GB`, `512M`, a number of MiB) holds
 the device to that much: its total and its budget read as no more than that,
@@ -288,14 +273,11 @@ Build `cargo build -p demo --release --features full`, run Vulkan at
 1920x1200 borderless as the menu fuzz did, with
 `RUST_LOG=info,bevy_render_targets=debug`.
 
-1. At start-up the log has `GPU memory: 3.9 GB of local memory` (about 4),
-   `GPU memory: Solari is not offered: needs a GPU with at least 5.0 GB of
-   memory; this one has 3.9 GB` and `GPU memory (VK_EXT_memory_budget): ...`.
-2. Graphics menu: the first line reads `GPU memory: 2.x of 3.x GB used`. The
-   Lighting row is not shown (Raster is all there is); with
-   `BRT_LIGHTING=solari` the line under Lighting reads `Solari: not
-   available. needs a GPU with at least 5.0 GB ...`, and the demo runs
-   rasterised.
+1. At start-up the log has `GPU memory: 3.9 GB of local memory` (about 4)
+   and `GPU memory (VK_EXT_memory_budget): ...`.
+2. Graphics menu: the first line reads `GPU memory: 2.x of 3.x GB used`.
+   Solari is offered as on any GPU that traces rays; the budget gate prices
+   it against what is free when it is chosen.
 3. `BRT_MENU_FUZZ=30,1,Lighting|Denoiser|Restir,immediate` (group h, which
    quit before; `immediate` makes each press at once, as the menu did before
    staging, docs/demo.md "Applying settings"): no `OutOfMemory`, no invalid

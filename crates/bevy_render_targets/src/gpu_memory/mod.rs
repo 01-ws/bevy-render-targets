@@ -21,13 +21,8 @@
 //!    does not offer it, a camera that asks for it runs without it, and the
 //!    reasons resources say why. A refused quality holds the camera at the
 //!    quality it runs at. When memory frees up, the lock goes.
-//! 4. On a discrete GPU with less than
-//!    [`GpuMemoryGateSettings::solari_min_local_memory`] (5 GiB), Solari is
-//!    not offered at all: its working set and the scene do not fit beside
-//!    each other there (docs/gpu-memory.md).
-//!
-//! `BEVY_RENDER_TARGETS_MEMORY_GATE=off` switches the gate and the Solari
-//! rule off, to reproduce a failure.
+//! `BEVY_RENDER_TARGETS_MEMORY_GATE=off` switches the gate off, to reproduce a
+//! failure.
 //!
 //! `BEVY_RENDER_TARGETS_GPU_MEMORY=4G` (or `4096`, in MiB) holds the device
 //! to that much memory, whatever it has: its size and its budget are read as
@@ -58,7 +53,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::{
-    LightingReasons, RenderFeatures, RenderTarget, RenderTargetPolicy, RendererCapabilities,
+    RenderFeatures, RenderTarget, RenderTargetPolicy, RendererCapabilities,
     SolariDenoiser, SolariDenoiserReasons, UpscalerQuality, UpscalerReasons, UpscalerTechnique,
 };
 use costs::{Setup, MIB};
@@ -216,15 +211,12 @@ pub struct GpuLocalMemory {
 /// built to change it.
 #[derive(Resource, Clone, Debug)]
 pub struct GpuMemoryGateSettings {
-    /// The gate and the Solari rule run. `BEVY_RENDER_TARGETS_MEMORY_GATE=off`
-    /// turns this off.
+    /// The gate runs. `BEVY_RENDER_TARGETS_MEMORY_GATE=off` turns it off.
     pub enabled: bool,
     /// The margin kept free is the larger of this and
     /// [`Self::margin_fraction`] of the budget.
     pub margin_min: u64,
     pub margin_fraction: f32,
-    /// A discrete GPU with less local memory than this is not offered Solari.
-    pub solari_min_local_memory: u64,
     /// How long what was just switched on is counted as spoken for, besides
     /// what the driver reports: its allocations (Solari's scene, an SDK's
     /// context) take a few frames to a few seconds to show.
@@ -249,7 +241,6 @@ impl Default for GpuMemoryGateSettings {
             enabled: true,
             margin_min: 256 * MIB,
             margin_fraction: 0.1,
-            solari_min_local_memory: 5 << 30,
             settle: Duration::from_secs(8),
             hysteresis: 64 * MIB,
         }
@@ -534,9 +525,8 @@ fn mesh_allocator_settings() -> bevy::render::mesh::allocator::MeshAllocatorSett
     settings
 }
 
-/// Reads the device's local memory once, and on a small discrete GPU takes
-/// Solari out of what the device can do. Runs in the plugin's `finish`,
-/// before what the device can do is decided for good.
+/// Reads the device's local memory once, and chooses the scene textures'
+/// largest size from it. Runs in the plugin's `finish`.
 pub(crate) fn finish(app: &mut App) {
     let Some(render_app) = app.get_sub_app(RenderApp) else {
         return;
@@ -559,7 +549,6 @@ pub(crate) fn finish(app: &mut App) {
     if let Some(held) = held_memory() {
         local.total = local.total.min(held);
     }
-    let discrete = info.device_type == wgpu::DeviceType::DiscreteGpu;
     info!(
         "GPU memory: {} of {} memory",
         gate::gigabytes(local.total, false),
@@ -571,40 +560,6 @@ pub(crate) fn finish(app: &mut App) {
     };
     app.insert_resource(local);
     set_texture_limit(app, Some(local));
-
-    let settings = app.world().resource::<GpuMemoryGateSettings>().clone();
-    if let Some(reason) = solari_too_small(&settings, local.total, discrete) {
-        let mut capabilities = *app.world().resource::<RendererCapabilities>();
-        if capabilities.lighting_solari {
-            capabilities.lighting_solari = false;
-            app.insert_resource(capabilities);
-            info!("GPU memory: Solari is not offered: {reason}");
-            app.world_mut().resource_mut::<LightingReasons>().solari = Some(reason);
-        }
-    }
-}
-
-/// Why Solari is not offered on a discrete GPU with `total` bytes of local
-/// memory; `None` where it may be (the budget gate still decides).
-///
-/// Solari needs its working set (about 1 GB at 1920x1200, 1.8 GB at 4K), its
-/// scene's acceleration structures (a few hundred MB) and the rasterised
-/// scene beside it (a large street scene: about 2.4 GB on the RTX 3050 Ti), and the
-/// driver keeps some of the memory for itself: about 4 GB at the least. A
-/// 4 GB GPU cannot hold it; a 6 GB one can, at moderate sizes. The line is
-/// between the two.
-pub fn solari_too_small(
-    settings: &GpuMemoryGateSettings,
-    total: u64,
-    discrete: bool,
-) -> Option<String> {
-    (settings.enabled && discrete && total < settings.solari_min_local_memory).then(|| {
-        format!(
-            "needs a GPU with at least {} of memory; this one has {}",
-            gate::gigabytes(settings.solari_min_local_memory, false),
-            gate::gigabytes(total, false),
-        )
-    })
 }
 
 /// Render world: reads the budget, and adds up the images and meshes, every
@@ -945,27 +900,6 @@ mod tests {
         // A camera the gate has not seen is not priced.
         let other = Entity::from_raw_u32(8).expect("an entity");
         assert_eq!(gate.price(other, &solari, None), Ok(0));
-    }
-
-    #[test]
-    fn solari_is_not_offered_on_a_small_discrete_gpu() {
-        let settings = GpuMemoryGateSettings::default();
-        // The RTX 3050 Ti laptop: 4 GB.
-        let reason = solari_too_small(&settings, 4 << 30, true).expect("refused");
-        assert_eq!(
-            reason,
-            "needs a GPU with at least 5.0 GB of memory; this one has 4.0 GB"
-        );
-        // 6 GB and up: the budget decides.
-        assert_eq!(solari_too_small(&settings, 6 << 30, true), None);
-        // Shared memory is not counted this way.
-        assert_eq!(solari_too_small(&settings, 2 << 30, false), None);
-        // Off is off.
-        let off = GpuMemoryGateSettings {
-            enabled: false,
-            ..default()
-        };
-        assert_eq!(solari_too_small(&off, 4 << 30, true), None);
     }
 
     #[test]
