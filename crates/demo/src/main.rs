@@ -1362,6 +1362,7 @@ pub(crate) fn fit_scene_textures(
     scene: scenes::SceneId,
 ) {
     let Some(pack) = scene.pack() else {
+        fit.clear();
         return;
     };
     let started = std::time::Instant::now();
@@ -1391,7 +1392,10 @@ pub(crate) fn fit_scene_textures(
                 .collect();
             fit.fit(&pack.manifest.id, &textures, figures.buffer_bytes);
         }
-        Err(error) => warn!("{}: its textures' sizes could not be read: {error}", pack.manifest.name),
+        Err(error) => {
+            warn!("{}: its textures' sizes could not be read: {error}", pack.manifest.name);
+            fit.clear();
+        }
     }
 }
 

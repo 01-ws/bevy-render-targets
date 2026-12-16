@@ -51,19 +51,49 @@ use crate::mips::{levels, levels_keeping_coverage};
 
 /// The largest side a scene's texture is given; none by default. Set it
 /// before a scene loads: a texture already loaded keeps the size it has.
+///
+/// A texture can be given a limit of its own ([`Self::set_for`], what
+/// texture streaming does), which then takes the place of the one for all.
 #[derive(Resource, Clone, Default)]
-pub struct TextureLimit(Arc<AtomicU32>);
+pub struct TextureLimit {
+    all: Arc<AtomicU32>,
+    each: Arc<RwLock<HashMap<AssetPath<'static>, u32>>>,
+}
 
 impl TextureLimit {
+    /// The limit for every texture without one of its own.
     pub fn get(&self) -> Option<u32> {
-        match self.0.load(Ordering::Relaxed) {
+        match self.all.load(Ordering::Relaxed) {
             0 => None,
             side => Some(side),
         }
     }
 
     pub fn set(&self, side: Option<u32>) {
-        self.0.store(side.unwrap_or(0), Ordering::Relaxed);
+        self.all.store(side.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// The limit the texture at `path` loads under: its own, or the one for
+    /// all.
+    pub fn for_path(&self, path: &AssetPath<'static>) -> Option<u32> {
+        let each = self.each.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match each.get(path) {
+            Some(0) => None,
+            Some(side) => Some(*side),
+            None => self.get(),
+        }
+    }
+
+    /// Gives the texture at `path` a limit of its own (`None`: as authored).
+    pub fn set_for(&self, path: AssetPath<'static>, side: Option<u32>) {
+        let mut each = self.each.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        each.insert(path, side.unwrap_or(0));
+    }
+
+    /// Takes every texture's own limit away.
+    pub fn clear_each(&self) {
+        let mut each = self.each.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        each.clear();
     }
 }
 
@@ -306,18 +336,19 @@ impl AssetLoader for SceneTextureLoader {
                 .roles
                 .get(load_context.path())
                 .unwrap_or(TextureRole::Other);
+            let own = self.limit.for_path(load_context.path());
             if image.texture_descriptor.mip_level_count > 1 {
                 // A prepared texture (`brt-pack prepare`) comes with its levels and its
                 // channels: only the ones over the limit are left out.
                 let limit = match role {
                     TextureRole::Shown { largest } => {
-                        Some(self.limit.get().map_or(largest, |limit| limit.min(largest)))
+                        Some(own.map_or(largest, |limit| limit.min(largest)))
                     }
-                    _ => self.limit.get(),
+                    _ => own,
                 };
                 drop_levels_over(&mut image, limit);
             } else {
-                prepare(&mut image, role, self.limit.get());
+                prepare(&mut image, role, own);
             }
         }
         Ok(image)

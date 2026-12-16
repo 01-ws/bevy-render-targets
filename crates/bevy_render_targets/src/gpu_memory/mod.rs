@@ -38,10 +38,14 @@ pub mod gate;
 pub mod query;
 #[cfg(feature = "packs")]
 pub mod scene_fit;
+#[cfg(feature = "packs")]
+pub mod streaming;
 pub mod usage;
 
 #[cfg(feature = "packs")]
 pub use scene_fit::{RoomFigures, SceneTextureFit, SceneTexturePlan};
+#[cfg(feature = "packs")]
+pub use streaming::TextureStreaming;
 pub use usage::GpuMemoryUse;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -495,7 +499,8 @@ pub(crate) fn build(app: &mut App) {
     }
     #[cfg(feature = "packs")]
     app.init_resource::<SceneTexturePlan>()
-        .add_systems(Update, scene_fit::refit_scene_textures);
+        .init_resource::<TextureStreaming>()
+        .add_systems(Update, (scene_fit::refit_scene_textures, streaming::stream_textures));
     app.insert_resource(settings)
         .init_resource::<GpuMemoryGate>()
         .init_resource::<BeforeGate>()

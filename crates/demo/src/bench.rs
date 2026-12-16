@@ -1526,6 +1526,7 @@ pub(crate) struct MemoryReading<'w> {
     budget: Option<Res<'w, bevy_render_targets::GpuMemoryBudget>>,
     usage: Option<Res<'w, bevy_render_targets::GpuMemoryUse>>,
     limit: Option<Res<'w, bevy_render_targets::bevy_textures::TextureLimit>>,
+    streaming: Option<Res<'w, bevy_render_targets::gpu_memory::TextureStreaming>>,
 }
 
 impl MemoryReading<'_> {
@@ -1534,7 +1535,11 @@ impl MemoryReading<'_> {
         memory_json(
             self.budget.as_deref(),
             self.usage.as_deref(),
-            self.limit.as_deref().and_then(|limit| limit.get()),
+            // Streamed: the largest side a texture holds; else the limit for all.
+            match self.streaming.as_deref().and_then(|streaming| streaming.largest_side()) {
+                Some(side) => Some(side),
+                None => self.limit.as_deref().and_then(|limit| limit.get()),
+            },
         )
     }
 }

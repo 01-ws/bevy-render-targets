@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use brt_texels::fit::{Fit, TextureFigure, bytes_at, fit, neighbours};
+use brt_texels::fit::{Fit, SMALLEST_LIMIT, TextureFigure, bytes_at, fit, neighbours};
 
 use super::{GpuLocalMemory, GpuMemoryBudget, GpuMemoryGateSettings, GpuMemoryUse, TEXTURE_LIMIT_ENV, gate};
 use crate::RenderReadiness;
@@ -59,6 +59,9 @@ pub struct SceneTexturePlan {
     /// It was stepped down (once it was up, or while it loaded): it is not
     /// stepped up again.
     pub stepped_down: bool,
+    /// How many plans were made before it and it: a scene shown again has a
+    /// new one.
+    pub made: u64,
 }
 
 /// What the room is made from, in bytes.
@@ -121,6 +124,22 @@ impl SceneTextureFit<'_> {
         })
     }
 
+    /// For a scene whose textures are not known (one without a pack): no
+    /// plan, nothing streamed, and the limit from the GPU's memory.
+    pub fn clear(&mut self) {
+        let Some(limit) = self.limit.as_ref() else {
+            return;
+        };
+        limit.clear_each();
+        if std::env::var_os(TEXTURE_LIMIT_ENV).is_none() {
+            limit.set(self.local.as_deref().copied().and_then(super::texture_limit_for));
+        }
+        *self.plan = SceneTexturePlan {
+            made: self.plan.made + 1,
+            ..default()
+        };
+    }
+
     /// Sets the texture limit for `scene`, whose textures are `textures` (by
     /// asset path) and whose meshes take `meshes` bytes in its files, before
     /// its files are asked for. [`TEXTURE_LIMIT_ENV`] still decides where it
@@ -132,6 +151,7 @@ impl SceneTextureFit<'_> {
         }
         let Some(figures) = self.room_figures(meshes) else {
             info!("Scene textures for {scene}: the device's memory is not known; as the GPU's memory says");
+            self.clear();
             return None;
         };
         // Half of it until the scene is up and measured (see the module).
@@ -139,7 +159,15 @@ impl SceneTextureFit<'_> {
         let (assets, textures): (Vec<String>, Vec<TextureFigure>) = textures.iter().cloned().unzip();
         let textures = &textures[..];
         let chosen = fit(textures, room);
-        limit.set(chosen.limit);
+        // Streamed: every texture starts at the smallest size and is given
+        // the size its use on screen needs as the scene comes in
+        // (`streaming`); the whole-scene limit is the fallback.
+        limit.clear_each();
+        if super::streaming::streaming_on() {
+            limit.set(Some(SMALLEST_LIMIT));
+        } else {
+            limit.set(chosen.limit);
+        }
         let gb = |bytes: u64| gate::gigabytes(bytes, false);
         let side = chosen
             .limit
@@ -179,6 +207,7 @@ impl SceneTextureFit<'_> {
             textures: textures.to_vec(),
             assets,
             stepped_down: false,
+            made: self.plan.made + 1,
         };
         Some(chosen)
     }
@@ -245,7 +274,7 @@ pub fn refit_scene_textures(
     let (Some(readiness), Some(budget), Some(limit)) = (readiness, budget, limit) else {
         return;
     };
-    if plan.assets.is_empty() || std::env::var_os(TEXTURE_LIMIT_ENV).is_some() {
+    if plan.assets.is_empty() || std::env::var_os(TEXTURE_LIMIT_ENV).is_some() || super::streaming::streaming_on() {
         wait.since = None;
         return;
     }

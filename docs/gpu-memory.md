@@ -211,15 +211,44 @@ before the GPU first gets it:
      scene are not in its files.
   3. The largest limit under which they fit is set (`brt_texels::fit`, which
      counts the levels as the loader keeps them): as authored where they fit.
-  4. Once the scene is up, what is free is measured each time things settle:
-     under half the margin, its textures are loaded again one size down; where
-     the next size up fits whole beside them (both are there while they are
-     loaded again) with the margin to spare, one size up. A scene stepped down
-     is not stepped up again.
+  4. **Streamed** (`gpu_memory::streaming`, the default since 16 December
+     2026): every texture first loads at 256 (a few tens of megabytes for a
+     whole scene, so no first load runs any GPU out of memory), and once the
+     scene's files are in and its meshes placed, each texture is given the
+     size its nearest use on screen needs, within the room:
+     - a mesh's bounds, seen from the camera that draws to the window, take a
+       side in pixels at their nearest point; a texture is wanted at the next
+       power of two over the largest of its meshes', never over its authored
+       size; one no mesh is seen reading (a material of another kind) is wanted
+       as authored;
+     - the room is the budget, less what is in use that is not these
+       textures, less the margin; one cap is found under which every texture
+       at the smaller of its wanted size and the cap fits: the near ones give
+       way only where all of them cannot fit;
+     - a texture that changes size is loaded again alone under a limit of its
+       own (`TextureLimit::set_for`), and the materials that read it are
+       marked changed once it is in. It goes down when room is short or when it
+       is wanted at a quarter of its size; up when it is wanted larger and fits
+       beside what is free, nearest-wanted first, at most 256 MiB in flight;
+     - the scene counts as ready once its first view has settled (readiness
+       condition `textures_streamed`).
 
-  Held to 4 GB on an RTX 4090: Megastructure as authored (1155 MiB in use),
-  Beach House at 1024 (2209), Atompunk Factory at 1024 (3223). Not held:
-  Beach House as authored. Where nothing is known of the device's memory,
+     `BEVY_RENDER_TARGETS_TEXTURE_STREAMING=off` turns it off, and the whole
+     scene is stepped instead: once it is up, what is free is measured each
+     time things settle: under half the margin, its textures are loaded again
+     one size down; where the next size up fits whole beside them (both are
+     there while they are loaded again) with the margin to spare, one size up.
+     A scene stepped down is not stepped up again.
+
+  Streamed, held to 4 GB on an RTX 4090 (Vulkan): Beach House settled in
+  19 s with 0.8 GB of textures (6 at 4096, 10 at 2048, 41 at 1024, 112 at
+  256; 2243 MiB in use, images 1182); Atompunk Factory in 28 s with 1.2 GB
+  (8 at 4096, 17 at 2048, 60 at 1024, 90 at 256; 3535 MiB in use of 4096,
+  75 fps); Megastructure as authored in 3 s; a switch Megastructure,
+  Atompunk Factory, Megastructure gave each the same sizes as a first load.
+  Stepped as a whole instead (streaming off), held to 4 GB: Megastructure as
+  authored (1155 MiB in use), Beach House at 1024 (2209), Atompunk Factory at
+  1024 (3223). Not held: Beach House as authored. Where nothing is known of the device's memory,
   the limit is the one its size gives at start-up (16 GB and more as
   authored, 8 to 16 GB 2048, 4 to 8 GB 1024, under that 512).
   `BEVY_RENDER_TARGETS_TEXTURE_LIMIT=2048` (or `off`) sets it on any GPU and
