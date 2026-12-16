@@ -39,6 +39,7 @@ pub mod landscape;
 pub mod optimize;
 pub mod figures;
 pub mod prepare;
+pub mod workers;
 
 pub use landscape::{GroundLayer, GroundShape, GrowthSpec, RockSpec, SpeciesSpec, TerrainSpec};
 pub mod pak;

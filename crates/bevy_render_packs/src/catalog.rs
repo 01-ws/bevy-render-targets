@@ -690,7 +690,12 @@ fn latest(releases: &Releases) -> Option<&Release> {
 /// file; one that did not is left as it is. The catalog is signed again only
 /// when a demo is added or renamed. A demo that changed without a new version
 /// number gets the next one, written into its manifest.
-pub fn publish(config: &Path, only: &[String], progress: &mut dyn FnMut(&str)) -> Result<Vec<Published>, String> {
+pub fn publish(
+    config: &Path,
+    only: &[String],
+    prepare_only: bool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Vec<Published>, String> {
     let publisher = crate::publisher::Publisher::load(config)?;
     let base = config.parent().unwrap_or(Path::new("."));
     let packs_dir = base.join(&publisher.publish.packs);
@@ -775,7 +780,7 @@ pub fn publish(config: &Path, only: &[String], progress: &mut dyn FnMut(&str)) -
         // (prepare.rs), made again only where the authored pack changed. This
         // copy, not the authored folder, is what is compared and sealed.
         let stage = out.join(".prepared").join(&id);
-        let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).max(2));
+        let threads = crate::workers::get();
         let prepared = crate::prepare::prepare(
             &dir,
             &stage,
@@ -791,6 +796,16 @@ pub fn publish(config: &Path, only: &[String], progress: &mut dyn FnMut(&str)) -
             "  textures: {} prepared, {} encoded now, {} kept",
             prepared.textures, prepared.encoded, prepared.kept
         ));
+        if prepare_only {
+            done.push(Published {
+                id,
+                version: manifest.version,
+                what: "prepared",
+                written: None,
+                update_size: None,
+            });
+            continue;
+        }
 
         // Did anything change? The manifest, or any file's content.
         let mut changed = previous_open
@@ -939,6 +954,9 @@ pub fn publish(config: &Path, only: &[String], progress: &mut dyn FnMut(&str)) -
             written: Some(written),
             update_size,
         });
+    }
+    if prepare_only {
+        return Ok(done);
     }
     demos.sort_by(|a, b| a.id.cmp(&b.id));
     // The catalog: signed again only when its list of demos changed.
@@ -1151,7 +1169,7 @@ mod tests {
         publisher.publish.out = "cdn".into();
         let config = root.join("brt-publisher.toml");
         std::fs::write(&config, publisher.text().unwrap()).unwrap();
-        let first = publish(&config, &[], &mut |_| {}).unwrap();
+        let first = publish(&config, &[], false, &mut |_| {}).unwrap();
         assert_eq!(first[0].what, "sealed");
         let catalog_bytes = std::fs::read(root.join("cdn").join(FILE)).unwrap();
 
@@ -1183,10 +1201,10 @@ mod tests {
         assert_eq!(installed.sealed.as_ref().unwrap().read("textures/big.png").unwrap(), vec![5u8; 300_000]);
 
         // Nothing changed: kept as it was.
-        assert_eq!(publish(&config, &[], &mut |_| {}).unwrap()[0].what, "kept");
+        assert_eq!(publish(&config, &[], false, &mut |_| {}).unwrap()[0].what, "kept");
         // A file changes: a new version (written into the manifest) and an update.
         std::fs::write(pack_dir.join("scene.glb"), b"a new scene".repeat(30)).unwrap();
-        let second = publish(&config, &[], &mut |_| {}).unwrap();
+        let second = publish(&config, &[], false, &mut |_| {}).unwrap();
         assert_eq!((second[0].what, second[0].version.as_str()), ("updated", "0.1.1"));
         assert!(second[0].update_size.unwrap() < 20_000);
         assert!(std::fs::read_to_string(pack_dir.join(MANIFEST)).unwrap().contains("0.1.1"));

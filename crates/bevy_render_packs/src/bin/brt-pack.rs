@@ -61,11 +61,26 @@ fn open_own(path: &Path, publisher: &Publisher) -> Result<sealed::Sealed, String
 
 fn run(mut args: Vec<String>) -> Result<(), String> {
     let config = config_path(&mut args);
+    // `--threads <n|all>`: the publishing work on more than a quarter of the cores.
+    if let Some(at) = args.iter().position(|arg| arg == "--threads") {
+        let value = args.get(at + 1).cloned().ok_or("--threads takes a number or `all`")?;
+        let threads = bevy_render_packs::workers::parse(&value).ok_or("--threads takes a number or `all`")?;
+        bevy_render_packs::workers::set(threads);
+        args.drain(at..=at + 1);
+    }
+    // `publish --prepare-only`: the packs prepared into the publication, nothing sealed.
+    let prepare_only = match args.iter().position(|arg| arg == "--prepare-only") {
+        Some(at) => {
+            args.remove(at);
+            true
+        }
+        None => false,
+    };
     let usage = "brt-pack make <pack folder> [<out.pak>] | list <file.pak> | check <file.pak | folder> | \
-                 unpack <file.pak> <packs folder> | init [<name>] | publish [<id> ...] | \
+                 unpack <file.pak> <packs folder> | init [<name>] | publish [--prepare-only] [<id> ...] | \
                  prepare <pack folder> <out folder> | seal <pack folder> <out.pak> [--previous <old.pak>] | unseal <file.pak> <folder> | \
                  diff <old.pak> <new.pak> <out.brtpatch> | apply <old.pak> <update.brtpatch> [<out.pak>] | \
-                 catalog <catalog.json>  (publisher commands take --config <file>)";
+                 catalog <catalog.json>  (publisher commands take --config <file>; publish and prepare take --threads <n|all>)";
     let publisher = || Publisher::load(&config);
     match args.as_slice() {
         [command, rest @ ..] if command == "init" && rest.len() <= 1 => {
@@ -89,7 +104,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         [command, ids @ ..] if command == "publish" => {
-            let done = catalog::publish(&config, ids, &mut |line| {
+            let done = catalog::publish(&config, ids, prepare_only, &mut |line| {
                 if !line.starts_with("  ") || line.starts_with("  version") {
                     eprintln!("{line}");
                 }
@@ -116,8 +131,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         [command, folder, out] if command == "prepare" => {
-            // A quarter of the cores: the encoder is the heaviest thing here.
-            let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).max(2));
+            let threads = bevy_render_packs::workers::get();
             // What was encoded last time, beside the prepared copy (not in it).
             let stamps = Path::new(out).with_extension("prepare.json");
             let done = bevy_render_packs::prepare::prepare(

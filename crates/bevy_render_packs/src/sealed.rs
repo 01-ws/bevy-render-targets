@@ -407,12 +407,12 @@ pub fn sha256_of_file(path: &Path) -> Result<String, String> {
 const PUBLISH_LEVEL: i32 = 19;
 
 /// `plain` as a zstd frame: libzstd at [`PUBLISH_LEVEL`] with a publisher's
-/// build (on a quarter of the cores, as the rest of the publish step), ruzstd
-/// at its fastest otherwise.
+/// build (on the publishing threads, `workers.rs`), ruzstd at its fastest
+/// otherwise.
 fn compress(plain: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(feature = "publish")]
     {
-        let workers = (std::thread::available_parallelism().map_or(1, |n| n.get()) / 4).max(1);
+        let workers = crate::workers::get();
         let mut compressor = zstd::bulk::Compressor::new(PUBLISH_LEVEL).map_err(|error| error.to_string())?;
         compressor
             .multithread(workers as u32)

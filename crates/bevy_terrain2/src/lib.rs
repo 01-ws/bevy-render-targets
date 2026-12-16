@@ -514,10 +514,14 @@ impl MaterialExtension for Ground {
     }
 }
 
-/// A chunk of a terrain: its mesh at each level, and the level it is at.
+/// A chunk of a terrain: where it is on the heightfield, and the level its
+/// mesh is at. Only that level is built and held: a chunk that changes level
+/// is built again at the new one, and the old mesh goes (`choose_levels`).
 #[derive(Component, Clone, Debug)]
 pub struct TerrainChunk {
-    pub levels: [Handle<Mesh>; mesh::LEVELS],
+    /// The terrain it is a chunk of, and its place on that terrain's heightfield.
+    pub terrain: Entity,
+    pub place: mesh::ChunkPlace,
     /// Its middle, in the world, and the radius of a sphere round it.
     pub middle: Vec3,
     pub radius: f32,
@@ -718,19 +722,17 @@ fn dress_terrain(
         let chunks: Vec<Entity> = mesh::chunks(&data_map.field, cells)
             .into_iter()
             .map(|place_of| {
-                let levels = core::array::from_fn(|level| {
-                    meshes.add(mesh::chunk_mesh(&data_map.field, place_of, level))
-                });
                 let (middle, radius) = mesh::chunk_bounds(&data_map.field, place_of);
                 let chunk = TerrainChunk {
-                    levels,
+                    terrain: entity,
+                    place: place_of,
                     middle: place + middle,
                     radius,
                     level: coarsest,
                 };
                 commands
                     .spawn((
-                        Mesh3d(chunk.levels[coarsest].clone()),
+                        Mesh3d(meshes.add(mesh::chunk_mesh(&data_map.field, place_of, coarsest))),
                         MeshMaterial3d(material.clone()),
                         Transform::default(),
                         chunk,
@@ -803,12 +805,19 @@ fn rgba8(image: &Image, srgb: bool) -> Image {
     copy
 }
 
-/// Puts every chunk at the level its distance from the viewer asks for.
+/// The most chunk meshes built in one frame: a camera that moves far does not
+/// stall a frame, the nearest chunks are built first and the rest follow.
+pub const BUILDS_PER_FRAME: usize = 64;
+
+/// Puts every chunk at the level its distance from the viewer asks for,
+/// building its mesh at that level and letting the one it had go: only the
+/// level drawn is held, for each chunk.
 fn choose_levels(
     detail: Res<TerrainDetail>,
     viewers: Query<(&GlobalTransform, &Projection, &Camera), With<TerrainViewer>>,
-    mut chunks: Query<(&mut TerrainChunk, &mut Mesh3d)>,
+    mut chunks: Query<(Entity, &mut TerrainChunk, &mut Mesh3d)>,
     terrains: Query<&TerrainMap>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some((eye, projection, camera)) = viewers.iter().find(|(_, _, camera)| camera.is_active)
     else {
@@ -824,13 +833,26 @@ fn choose_levels(
     // The grid's own spacing: an imported heightmap's, not the shape's.
     let spacing = terrains.iter().next().map_or(0.5, |map| map.0.field.spacing);
     let eye = eye.translation();
-    for (mut chunk, mut mesh) in &mut chunks {
-        let distance = (eye.distance(chunk.middle) - chunk.radius).max(0.5);
-        let level = level_for(spacing, distance, focal, detail.pixels);
-        if level != chunk.level {
-            chunk.level = level;
-            mesh.0 = chunk.levels[level].clone();
-        }
+    // The chunks whose level changes, nearest first.
+    let mut wanted: Vec<(f32, Entity, usize)> = chunks
+        .iter()
+        .filter_map(|(entity, chunk, _)| {
+            let distance = (eye.distance(chunk.middle) - chunk.radius).max(0.5);
+            let level = level_for(spacing, distance, focal, detail.pixels);
+            (level != chunk.level).then_some((distance, entity, level))
+        })
+        .collect();
+    wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, entity, level) in wanted.into_iter().take(BUILDS_PER_FRAME) {
+        let Ok((_, mut chunk, mut mesh)) = chunks.get_mut(entity) else {
+            continue;
+        };
+        let Ok(map) = terrains.get(chunk.terrain) else {
+            continue;
+        };
+        // The new level's mesh; the old one goes with its last handle.
+        mesh.0 = meshes.add(mesh::chunk_mesh(&map.0.field, chunk.place, level));
+        chunk.level = level;
     }
 }
 
