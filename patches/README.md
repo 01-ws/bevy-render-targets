@@ -3,8 +3,8 @@
 The workspace `Cargo.toml` replaces these crates through `[patch.crates-io]`.
 Each one is a copy of the published crate with the changes listed here, marked
 `bevy-render-targets patch` in the source. To drop a patch, delete that crate's folder and its
-`[patch.crates-io]` line. Five crates are patched: `wgpu-hal` and the four Bevy crates
-(`bevy_render`, `bevy_render_macros`, `bevy_pbr`, `bevy_post_process`). `bevy_render` and
+`[patch.crates-io]` line. Six crates are patched: `wgpu-hal` and the five Bevy crates
+(`bevy_render`, `bevy_render_macros`, `bevy_pbr`, `bevy_post_process`, `bevy_solari`). `bevy_render` and
 `bevy_render_macros` share one change (bindless materials on DX12) and go together.
 
 ## `wgpu-hal` 30.0.2: core Vulkan features for XeSS
@@ -618,3 +618,47 @@ picture alone. Metering reads the target:
 
 Tests in `mod.rs` check the read-back's layout
 (`cargo test -p bevy_post_process --lib auto_exposure`).
+
+## `bevy_solari` 0.20.1: acceleration structures for what is traced, compacted once
+
+### What was wrong
+
+- `prepare_raytracing_blas` built a BLAS for every mesh that could be traced
+  (`is_mesh_raytracing_compatible`) as it was sent to the GPU, whether or not
+  any camera traced anything. A replaced or unused BLAS waits in
+  `pending_deletions` for two TLAS builds; with no instance in the raytracing
+  scene (Solari off from the start) no TLAS is ever built, so every scene's
+  BLAS stayed. Reported by another project (PVCPC/delirium-physics#41, not
+  merged there), not upstream. CHALLENGES.md S17.
+- Each time a mesh was sent to the GPU its new BLAS was queued for
+  compaction, and the old entry stayed in the queue. A mesh sent again before
+  its first entry was served had two entries for one BLAS, which was then
+  prepared for compaction twice: wgpu's validation error `Blas::
+  prepare_compact_async: Compaction is already being prepared`, which quits
+  the app. Met by another engine (Renzora's r1-alpha8 notes), not reported
+  upstream. CHALLENGES.md S16.
+
+### What changed (`src/scene/blas.rs`)
+
+- `BlasManager::traceable` records, for every mesh as it is sent to the GPU,
+  whether it can be traced, so a BLAS can be built later (Solari switched on
+  after the scene loaded).
+- Each frame `plan_blas` compares the meshes the raytracing scene's instances
+  use (`RaytracingMesh3d` in the render world) with the BLAS there are: a
+  mesh that an instance uses and that can be traced gets a BLAS if it has
+  none; a BLAS whose mesh no instance uses, or which can no longer be traced,
+  is retired. Instances already wait for a missing BLAS (`resolve_instance`
+  deactivates them and retries; `changed_meshes` refreshes them), so the
+  binder is unchanged.
+- `drop_stale_compactions` takes the entries of meshes that have no BLAS at
+  that point (retired, or sent again and about to get a new one) out of the
+  compaction queue before the frame's new BLAS are queued: one entry per BLAS.
+- A mesh whose GPU slices are not there yet waits for a later frame instead
+  of unwrapping.
+
+Tests in `blas.rs` (`cargo test -p bevy_solari --lib blas`): nothing is built
+while nothing traces; a traced mesh gets one BLAS; a BLAS goes when nothing
+traces its mesh or it cannot be traced; a mesh that cannot be traced gets
+none; the queue keeps only meshes that still have their BLAS.
+
+**Upstream:** both as a pull request to `bevy_solari`.

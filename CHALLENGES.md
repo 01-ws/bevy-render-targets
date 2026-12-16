@@ -55,7 +55,7 @@ not listed here.
 
 ### 1. Local patches to dependencies
 
-The workspace replaces five crates through `[patch.crates-io]`. Each change is
+The workspace replaces six crates through `[patch.crates-io]`. Each change is
 marked `bevy-render-targets patch` in the source. Detail and tables are in
 `patches/README.md`.
 
@@ -505,6 +505,31 @@ marked `bevy-render-targets patch` in the source. Detail and tables are in
   88 fps).
 - **Upstream:** a wgpu bug report and fix.
 
+#### P25. Solari builds and keeps an acceleration structure for every mesh, and prepares one twice
+
+- **Where:** `bevy_solari` 0.20.1 (`scene/blas.rs`, `prepare_raytracing_blas`).
+- **Symptom:** with Solari off, every scene's BLAS was built and kept: on the
+  RTX 4090, Dragon Graveyard then Megastructure then Dragon Graveyard left
+  1,423, 1,980 and 1,981 MiB of `rest`. Beach House quit on the RTX 4090
+  and the RTX 3050 Ti with `Blas::prepare_compact_async: Compaction is
+  already being prepared` when its meshes were sent to the GPU twice.
+  Found on 15 December 2026 (S16, S17).
+- **Cause:** a BLAS was built for every mesh that could be traced, whether or
+  not an instance traced it, and a retired one is freed only after two TLAS
+  builds, which never come while nothing is traced. Each time a mesh was sent
+  to the GPU its new BLAS was queued for compaction and the old entry stayed,
+  so one BLAS could be prepared for compaction twice.
+- **Change:** a BLAS for each mesh an instance of the raytracing scene uses,
+  built when it is first used (Solari switched on later included) and retired
+  when no instance uses it; the compaction queue holds one entry per BLAS.
+  The same switch now leaves 1,027, 1,137 and 1,076 MiB of `rest` (49 MiB
+  more on the way back, against 558). Beach House with Solari ran twice
+  without an error, and Solari's Dragon Graveyard, Megastructure, Dragon
+  Graveyard switch too. Tests in `blas.rs`.
+- **Upstream:** a pull request to `bevy_solari`. Another project met the
+  retention (PVCPC/delirium-physics#41) and another engine the crash
+  (Renzora's r1-alpha8 notes); neither is reported upstream.
+
 ### 2. Bevy 0.20.1, handled without a patch
 
 #### 2.1 Views drawn below their textures' size
@@ -604,8 +629,8 @@ An upscaled view draws into the top-left corner of full-size textures
 | S10 | The guide-buffer shader (`resolve_dlss_rr_textures.wesl`) compiles only under Bevy's own `dlss` feature. | Own guide pass (R5). It has no primary surface replacement: a mirror is described as the mirror. | Re-implemented, part Open | `crates/bevy_render_targets/src/solari_denoise.rs` |
 | S11 | Solari's picture is exposed, and the G-buffer's emission is not. | The SVGF shader scales the emission by the camera's exposure. An exposure change lags by the history length. | Worked around | `docs/svgf.md` |
 | S15 | `bevy_solari` builds a BLAS for every mesh with its layout, traced or not, and keeps it until the mesh changes; the TLAS buffers keep their largest size. The meshes `make_ready` converts keep the layout (S5). The first activation therefore adds GPU memory that switching Solari off does not return. | Documented in `solari.rs` and logged on the first activation (`solari: N meshes ... converted`). Conversion stays lazy: converting at load would charge every run on a ray-query GPU. | Open | `crates/bevy_render_targets/src/solari.rs`; `bevy_solari` `scene/blas.rs` |
-| S16 | `bevy_solari` queues a mesh's acceleration structure for compaction each time the mesh is sent to the GPU. A mesh sent again before its first entry is served is prepared for compaction twice, and wgpu's validation quits the app (`Blas::prepare_compact_async: Compaction is already being prepared`). Met by another engine when meshes are rebuilt quickly (Renzora Engine's r1-alpha8 notes); not reported upstream (searched 2026-12-15). | None yet: to be fixed in `bevy_solari` (a mesh queued once, whatever is sent again), with a test, and offered upstream. | Open | `bevy_solari` `scene/blas.rs` |
-| S17 | `bevy_solari`'s scene plugin builds an acceleration structure (BLAS) for every mesh it could trace, whether or not any camera traces, and frees a replaced or unused one only after the scene's TLAS has been built twice, which never happens while no camera traces. Every scene's BLAS are built and kept while Solari is off: on Dragon Graveyard about 150 MiB of `rest` on the RTX 4090, and the switch back to it 558 MiB of growth against 375 without them. Reported by another project (PVCPC/delirium-physics#41, a fix not merged there); not reported upstream (searched 2026-12-15). | None yet: to be fixed in `bevy_solari` (BLAS for the meshes the raytracing scene holds; retired ones freed when no TLAS can still point at them), with a test, and offered upstream. | Open | `bevy_solari` `scene/blas.rs`, `scene/binder/tlas.rs` |
+| S16 | `bevy_solari` queues a mesh's acceleration structure for compaction each time the mesh is sent to the GPU. A mesh sent again before its first entry is served is prepared for compaction twice, and wgpu's validation quits the app (`Blas::prepare_compact_async: Compaction is already being prepared`). Met by another engine when meshes are rebuilt quickly (Renzora Engine's r1-alpha8 notes); not reported upstream (searched 2026-12-15). | The compaction queue holds one entry per BLAS (P25). | Patched | `bevy_solari` `scene/blas.rs` |
+| S17 | `bevy_solari`'s scene plugin builds an acceleration structure (BLAS) for every mesh it could trace, whether or not any camera traces, and frees a replaced or unused one only after the scene's TLAS has been built twice, which never happens while no camera traces. Every scene's BLAS are built and kept while Solari is off: on Dragon Graveyard about 150 MiB of `rest` on the RTX 4090, and the switch back to it 558 MiB of growth against 375 without them. Reported by another project (PVCPC/delirium-physics#41, a fix not merged there); not reported upstream (searched 2026-12-15). | BLAS for the meshes the raytracing scene uses, retired when none uses them (P25). | Patched | `bevy_solari` `scene/blas.rs`, `scene/binder/tlas.rs` |
 
 ### 5. Vendor SDKs and third-party crates
 

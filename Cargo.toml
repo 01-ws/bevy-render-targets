@@ -51,4 +51,5 @@ bevy_pbr = { path = "patches/bevy_pbr" }
 bevy_post_process = { path = "patches/bevy_post_process" }
 bevy_render = { path = "patches/bevy_render" }
 bevy_render_macros = { path = "patches/bevy_render_macros" }
+bevy_solari = { path = "patches/bevy_solari" }
 wgpu-hal = { path = "patches/wgpu-hal" }
