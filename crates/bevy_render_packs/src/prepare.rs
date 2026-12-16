@@ -71,9 +71,22 @@ pub fn prepared_name(source: &str) -> String {
     format!("{source}.basis")
 }
 
-/// The textures one glTF document names by URI, with how its materials use
-/// each: `(the URI as written, its path relative to the glTF's folder, use)`.
+/// The PNG and JPEG textures one glTF document names by URI (what
+/// [`prepare`] encodes), with how its materials use each: `(the URI as
+/// written, its path relative to the glTF's folder, use)`.
 pub fn uses_of(scene: &serde_json::Value) -> Vec<(String, String, Use)> {
+    image_uses(scene)
+        .into_iter()
+        .filter(|(_, relative, _)| {
+            let lower = relative.to_ascii_lowercase();
+            lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+        })
+        .collect()
+}
+
+/// Every image one glTF document names by URI (a prepared `.basis` or
+/// `.ktx2` among them), with how its materials use each, as [`uses_of`].
+pub fn image_uses(scene: &serde_json::Value) -> Vec<(String, String, Use)> {
     let list = |key: &str| scene[key].as_array().cloned().unwrap_or_default();
     let images = list("images");
     let textures = list("textures");
@@ -112,9 +125,10 @@ pub fn uses_of(scene: &serde_json::Value) -> Vec<(String, String, Use)> {
             relative = rest.to_string();
         }
         let lower = relative.to_ascii_lowercase();
-        if !crate::safe_relative(&relative)
-            || !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg"))
-        {
+        let image = [".png", ".jpg", ".jpeg", ".basis", ".ktx2"]
+            .iter()
+            .any(|extension| lower.ends_with(extension));
+        if !crate::safe_relative(&relative) || !image {
             continue;
         }
         found.push((uri.to_string(), relative, uses[index]));

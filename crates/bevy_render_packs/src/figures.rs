@@ -16,7 +16,7 @@ use brt_texels::fit::{TexelLayout, TextureFigure};
 use brt_texels::header::{HEAD, image_size};
 
 use crate::Pack;
-use crate::prepare::uses_of;
+use crate::prepare::image_uses;
 
 /// What [`scene_figures`] finds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,7 +83,7 @@ pub fn scene_figures(pack: &Pack, scene_file: &str) -> Result<SceneFigures, Stri
             .unwrap_or(0),
         ..default()
     };
-    for (_, relative, usage) in uses_of(&scene) {
+    for (_, relative, usage) in image_uses(&scene) {
         let file = folder.join(&relative).to_string_lossy().replace('\\', "/");
         let indexed = pack
             .sealed
@@ -212,6 +212,33 @@ mod tests {
         let size = image_size(&file[..file.len().min(HEAD)]).expect("read");
         assert_eq!((size.width, size.height), (level.original_width, level.original_height));
         assert!(size.compressed);
+    }
+
+    #[test]
+    fn a_prepared_scenes_textures_are_counted_as_blocks() {
+        let dir = std::env::temp_dir().join(format!("brt-figures-prepared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        let top = vec![200u8; 64 * 64 * 4];
+        let file = encode(top, 64, 64, Use { colour: true, normal: false, cutoff: None }).unwrap();
+        std::fs::write(dir.join("textures/a.png.basis"), file).unwrap();
+        let gltf = serde_json::json!({
+            "images": [{ "uri": "textures/a.png.basis" }],
+            "textures": [{ "source": 0 }],
+            "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }]
+        });
+        std::fs::write(dir.join("scene.gltf"), gltf.to_string()).unwrap();
+        let mut pack = Pack::in_memory("t", "t", "");
+        pack.dir = dir.clone();
+        let found = scene_figures(&pack, "scene.gltf").unwrap();
+        assert_eq!(
+            found.textures,
+            vec![(
+                "textures/a.png.basis".to_string(),
+                TextureFigure { width: 64, height: 64, layout: TexelLayout::Blocks4x4 }
+            )]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
