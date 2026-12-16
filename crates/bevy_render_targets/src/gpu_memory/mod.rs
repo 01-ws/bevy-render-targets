@@ -507,9 +507,31 @@ pub(crate) fn build(app: &mut App) {
         let shared = Shared::default();
         render_app
             .insert_resource(shared.clone())
+            .insert_resource(mesh_allocator_settings())
             .add_systems(Render, poll.in_set(RenderSystems::Cleanup));
         app.insert_resource(shared);
     }
+}
+
+/// The largest buffer Bevy's mesh allocator holds meshes in (a slab).
+///
+/// A slab grows as meshes go into it and never shrinks; it is let go only
+/// when nothing is left in it. Bevy's default lets one grow to 512 MiB. A mesh
+/// that outlives the scenes (the sky's, the clouds', the menu's) then sits in
+/// a slab the biggest scene grew, and holds all of it after that scene is
+/// left: on Dragon Graveyard then Megastructure, 566 MiB of slabs for 9 MiB
+/// of Megastructure's meshes, on Vulkan and Metal alike. With slabs of at most
+/// 32 MiB, a scene's meshes fill slabs of their own that are let go with the
+/// scene, and what such a mesh can hold is one slab. A mesh larger than that
+/// gets a buffer of its own, let go with it. Drawing is batched per slab, so
+/// a scene of a gigabyte of meshes is some 30 batches instead of a few.
+pub const MESH_SLAB_LARGEST: u64 = 32 << 20;
+
+fn mesh_allocator_settings() -> bevy::render::mesh::allocator::MeshAllocatorSettings {
+    let mut settings = bevy::render::mesh::allocator::MeshAllocatorSettings::default();
+    settings.slab_allocator_settings.max_slab_size = MESH_SLAB_LARGEST;
+    settings.slab_allocator_settings.large_threshold = MESH_SLAB_LARGEST;
+    settings
 }
 
 /// Reads the device's local memory once, and on a small discrete GPU takes
@@ -955,6 +977,14 @@ mod tests {
         assert_eq!(parse_memory("1.5G"), Some(3 << 29));
         assert_eq!(parse_memory("lots"), None);
         assert_eq!(parse_memory("0"), None);
+    }
+
+    #[test]
+    fn a_mesh_slab_holds_at_most_32_mib() {
+        let settings = mesh_allocator_settings();
+        assert_eq!(settings.slab_allocator_settings.max_slab_size, 32 << 20);
+        // A mesh too big for a slab gets a buffer of its own, let go with it.
+        assert_eq!(settings.slab_allocator_settings.large_threshold, 32 << 20);
     }
 
     #[test]

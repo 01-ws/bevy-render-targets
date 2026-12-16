@@ -26,6 +26,9 @@ pub struct GpuMemoryUse {
     /// The meshes' own data: their vertices and indices.
     pub meshes: u64,
     pub mesh_count: u32,
+    /// The meshes' vertices, all of them: what welding (`crate::weld`) is
+    /// seen to take off on the GPU.
+    pub mesh_vertices: u64,
     /// The buffers Bevy's mesh allocator holds the meshes in (its slabs),
     /// all of them: what is in use and what is not. A slab grows and does
     /// not shrink, and is let go only when nothing is left in it, so this is
@@ -61,6 +64,7 @@ impl GpuMemoryUse {
         for (_, mesh) in meshes.iter() {
             usage.meshes += mesh_bytes(mesh.vertex_count, mesh.layout.0.layout(), &mesh.buffer_info);
             usage.mesh_count += 1;
+            usage.mesh_vertices += mesh.vertex_count as u64;
         }
         usage
     }

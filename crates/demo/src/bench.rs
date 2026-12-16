@@ -1571,6 +1571,7 @@ pub(crate) fn memory_json(
         }
         fields.push(format!("\"image_count\":{}", usage.image_count));
         fields.push(format!("\"mesh_count\":{}", usage.mesh_count));
+        fields.push(format!("\"mesh_vertices\":{}", usage.mesh_vertices));
     }
     fields.push(format!(
         "\"texture_limit\":{}",

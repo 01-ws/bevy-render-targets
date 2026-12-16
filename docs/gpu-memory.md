@@ -173,7 +173,8 @@ API's report carry all of it as `gpu_memory_mib`: `used`, `budget`,
 `available`, `source`, `images`, `meshes` (the meshes' own data),
 `mesh_buffers` and `mesh_slabs` (the buffers Bevy's mesh allocator holds
 them in, used or not: a slab grows, never shrinks, and goes only when
-empty), `rest`, `image_count`, `mesh_count` and `texture_limit`.
+empty), `rest`, `image_count`, `mesh_count`, `mesh_vertices` (every mesh's
+vertices on the GPU, which shows what welding took off) and `texture_limit`.
 
 Measured on an RTX 4090 before this work (alpha-0.2.0, default settings):
 
@@ -233,6 +234,15 @@ exact; nothing drawn changes. The second texture coordinates (`UV_1`) are
 dropped from a primitive whose material, as the glTF says, reads none of its
 textures with them. Meshes with morph targets, and meshes made in code, are
 left as they are.
+
+Bevy's mesh allocator keeps meshes in shared buffers (slabs) that grow as
+meshes go in, never shrink, and are let go only when empty; by default one
+grows to 512 MiB. A mesh that outlives the scenes (the sky's, the clouds',
+the menu's) then holds a slab the biggest scene grew: Megastructure after
+Dragon Graveyard held 566 MiB of slabs for 9 MiB of its meshes, on Vulkan and
+Metal. `bevy_render_targets` holds a slab to 32 MiB (`MESH_SLAB_LARGEST`):
+a scene's meshes fill slabs of their own that go with the scene, a mesh
+larger than that gets a buffer of its own, and drawing is batched per slab.
 
 
 ## In the demo
