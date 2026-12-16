@@ -199,7 +199,7 @@ brt-pack diff <old.pak> <new.pak> <out.brtpatch>
 brt-pack apply <old.pak> <update.brtpatch> [<out.pak>]
 brt-pack list <file.pak>                       what it says of itself and who signed it
 brt-pack check <file.pak>                      open it and read every file
-brt-pack catalog <catalog.json>                what a catalog lists, and whether it holds
+brt-pack catalog <catalog-v2.json>             what a catalog and its demos' releases list, and whether they hold
 brt-pack keyring <out.toml>                    what a build needs to open the packs, without the secret
 ```
 
@@ -238,9 +238,7 @@ A build fetches the catalog, then each demo's releases, and takes the latest
 release it opens (`catalog::choose`, against `catalog::READS`): a build
 that predates prepared textures keeps the version it can open. Both files
 count up, so an older one is not taken for a newer one. Each file's name
-carries its format, so a later format is a new file older builds never meet;
-the first catalog, `catalog.json` (format 1, one version per pack), is kept
-as the builds that read it last saw it.
+carries its format, so a later format is a new file older builds never meet.
 
 ```
 dist/cdn/catalog-v2.json

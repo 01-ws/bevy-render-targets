@@ -12,8 +12,7 @@
 //! Both are signed by the publisher, and both count up (`sequence`), so an
 //! older file is not taken for a newer one. Each file's name carries its
 //! format: a build reads the names of the formats it knows, so a later format
-//! is a new file that older builds never meet (the first catalog, format 1,
-//! `catalog.json`, stays as the builds that read it last saw it).
+//! is a new file that older builds never meet.
 //!
 //! What [`publish`] writes (`[publish] out`), served as it is from a CDN:
 //!
@@ -65,10 +64,6 @@ const FORMAT: u32 = 2;
 /// A demo's releases, beside its manifest: format 1.
 pub const RELEASES: &str = "releases-v1.json";
 const RELEASES_FORMAT: u32 = 1;
-/// The first catalog's file (format 1: every pack's one version in it). Left
-/// as it was for the builds that read it; [`publish`] reads it once, to carry
-/// what it listed into each demo's releases.
-pub const FILE_V1: &str = "catalog.json";
 
 /// What a pack can need of the build that opens it.
 pub mod needs {
@@ -145,17 +140,6 @@ pub struct Release {
     /// Updates to this version.
     #[serde(default)]
     pub updates: Vec<Update>,
-}
-
-/// The first catalog (format 1), as [`FILE_V1`] holds it.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogV1 {
-    pub format: u32,
-    pub publisher: String,
-    pub sequence: u64,
-    pub generated: String,
-    pub packs: Vec<Listed>,
 }
 
 /// A demo as this build takes it: the release [`choose`] took, with its
@@ -291,15 +275,6 @@ pub fn verify_releases(bytes: &[u8], id: &str, publisher: &str, trusted: bool) -
         }
     }
     Ok(releases)
-}
-
-/// The first catalog's file (format 1), if its signature holds.
-pub fn verify_v1(bytes: &[u8]) -> Result<CatalogV1, String> {
-    let catalog: CatalogV1 = open_value(bytes, "a catalog", |catalog: &CatalogV1| &catalog.publisher, false)?;
-    if catalog.format != 1 {
-        return Err(format!("a catalog of format {}, not 1", catalog.format));
-    }
-    Ok(catalog)
 }
 
 /// The latest release a build that reads `reads` opens: one that needs
@@ -640,40 +615,6 @@ fn releases_paths(publish: &crate::publisher::Publish, id: &str) -> (String, Str
     (in_out, address)
 }
 
-/// What the first catalog (format 1) listed of a demo, as its first release:
-/// sealed before image sizes and prepared textures, so it needs only the
-/// sealed format. Its addresses as a releases' file names them.
-fn release_from_v1(entry: &Listed, published: &str, publish: &crate::publisher::Publish) -> Release {
-    let addresses = publish.addresses(&entry.id, &entry.version);
-    let pak = format!("{}.{}", entry.id, crate::pak::EXTENSION);
-    Release {
-        version: entry.version.clone(),
-        published: published.to_string(),
-        needs: vec![needs::SEALED_3.to_string()],
-        url: release_address(publish, &addresses, &pak),
-        size: entry.size,
-        sha256: entry.sha256.clone(),
-        manifest_url: if publish.github.is_empty() {
-            release_address(publish, &addresses, MANIFEST)
-        } else {
-            addresses.manifest.clone()
-        },
-        pictures: entry.pictures.clone(),
-        updates: entry
-            .updates
-            .iter()
-            .map(|update| Update {
-                url: release_address(
-                    publish,
-                    &addresses,
-                    &format!("{}-{}-{}.{}", entry.id, update.from_version, entry.version, patch::EXTENSION),
-                ),
-                ..update.clone()
-            })
-            .collect(),
-    }
-}
-
 /// The latest release, whatever it needs.
 fn latest(releases: &Releases) -> Option<&Release> {
     releases.releases.iter().fold(None, |best: Option<&Release>, release| match best {
@@ -713,12 +654,6 @@ pub fn publish(
         .map(|bytes| verify(&bytes, false))
         .transpose()?
         .filter(|catalog| catalog.publisher == public);
-    // What the first catalog listed: each demo's first release, until the
-    // demo has a releases' file of its own.
-    let v1 = std::fs::read(out.join(FILE_V1))
-        .ok()
-        .and_then(|bytes| verify_v1(&bytes).ok())
-        .filter(|catalog| catalog.publisher == public);
     let mut demos: Vec<Demo> = previous.as_ref().map(|c| c.demos.clone()).unwrap_or_default();
 
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&packs_dir)
@@ -745,15 +680,9 @@ pub fn publish(
                 publisher: public.clone(),
                 id: id.clone(),
                 sequence: 0,
-                releases: v1
-                    .iter()
-                    .flat_map(|catalog| catalog.packs.iter().map(move |pack| (pack, &catalog.generated)))
-                    .filter(|(pack, _)| pack.id == id)
-                    .map(|(pack, generated)| release_from_v1(pack, generated, &publisher.publish))
-                    .collect(),
+                releases: Vec::new(),
             },
         };
-        let first_file = releases.sequence == 0 && !releases.releases.is_empty();
         let cache_path = out.join(".cache").join(format!("{id}.json"));
         std::fs::create_dir_all(cache_path.parent().unwrap_or(&out)).map_err(|error| error.to_string())?;
         let mut cache = sealed::HashCache::load(&cache_path);
@@ -828,10 +757,6 @@ pub fn publish(
             .is_some_and(|generation| publisher.stale(generation));
         if !changed && !stale {
             cache.save(&cache_path)?;
-            if first_file {
-                // Carried over from the first catalog: its file, as it was.
-                write_releases(&releases_path, &mut releases, &signer)?;
-            }
             add_demo(&mut demos, &id, &manifest.name, &releases_address);
             done.push(Published {
                 id,

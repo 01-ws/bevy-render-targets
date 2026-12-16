@@ -6,8 +6,7 @@
 #   2. that version's release: its sealed file and its update, as the release's assets;
 #   3. its releases' file, <id>/releases-v1.json, once every version it lists is released.
 #
-# Then the catalog, catalog-v2.json at the top, only when its list of demos changed. The
-# first catalog, catalog.json (format 1), is left as the builds that read it last saw it.
+# Then the catalog, catalog-v2.json at the top, only when its list of demos changed.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\release_packs.ps1 -Org 01-ws
 #   powershell -ExecutionPolicy Bypass -File scripts\release_packs.ps1 -Org 01-ws -WhatIf
@@ -144,8 +143,7 @@ version it opens. Releasing one demo changes that demo's folder and nothing else
 
 The packs are sealed (encrypted and signed) and are the assets of this repository's
 releases, one release per demo and version (``<id>-v<version>``). They open in the
-publisher's builds of the demo. ``catalog.json`` is the first catalog (format 1), kept as it
-was for the builds that read it.
+publisher's builds of the demo.
 
 | Demo | Latest | Sealed | Needs |
 | --- | --- | --- | --- |
