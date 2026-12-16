@@ -30,6 +30,7 @@ mod solari_denoise;
 mod solari_svgf;
 #[cfg(feature = "upscaling")]
 mod upscaling;
+pub mod weld;
 #[cfg(feature = "upscaling")]
 use upscaling::sync_upscaler;
 
@@ -44,6 +45,7 @@ use bevy_cortao::{Cortao, CortaoPlugin};
 
 pub use ao::*;
 /// The texture crate: a scene texture's roles and largest size (`bevy_textures::loading`).
+#[cfg(feature = "packs")]
 pub use bevy_textures;
 /// The upscaler crate, for apps that want its components directly.
 #[cfg(feature = "upscaling")]
@@ -673,6 +675,10 @@ impl Plugin for RenderExtrasPlugin {
             app.add_plugins(ScreenSpaceAmbientOcclusionPlugin);
         }
         app.add_plugins(effects::CameraEffectsPlugin);
+        // A scene file's meshes, each vertex once (weld.rs).
+        if !app.is_plugin_added::<weld::MeshWeldPlugin>() {
+            app.add_plugins(weld::MeshWeldPlugin);
+        }
         #[cfg(feature = "packs")]
         app.add_plugins((dress::DressPlugin, landscape::LandscapePlugin));
 

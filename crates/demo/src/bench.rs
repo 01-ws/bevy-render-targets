@@ -15,7 +15,12 @@
 //! - `BRT_GPU_TIMINGS=1` adds Bevy's per-pass GPU timestamps
 //!   (`RenderDiagnosticsPlugin`) to the output, when the adapter supports
 //!   timestamp queries. Timestamps cost a little, so they are opt-in.
-//! - `BRT_BENCH_LABEL` is copied into the line to identify the cell.
+//! - `BRT_BENCH_LABEL` is copied into the line to identify the cell, and
+//!   `scene` says which scene the line measured.
+//! - `BRT_BENCH_THEN=<id>,<id>,...`: after the first scene, switch to each of
+//!   these in turn and measure it the same way, a line each, then exit. A
+//!   scene measured again after others shows in `gpu_memory_mib` what they
+//!   left behind (images and meshes are ours; the rest is the driver's).
 //! - `BRT_BENCH_FRAMES=1` adds every measured frame time (`frame_ms`), to
 //!   see stutter that the percentiles average away.
 //! - After measuring, the demo saves a screenshot of its own frame (read back
@@ -178,6 +183,8 @@ impl Plugin for BenchPlugin {
                 out: std::env::var("BRT_BENCH_OUT")
                     .unwrap_or_else(|_| "demo_bench.jsonl".to_string()),
                 summary: String::new(),
+                then: then_scenes(),
+                awaiting: None,
             });
         } else if self.player {
             app.insert_resource(Bench::for_player());
@@ -203,6 +210,23 @@ pub(crate) struct Bench {
     out: String,
     /// The player's result, as text.
     summary: String,
+    /// `BRT_BENCH_THEN`: the scenes measured after the first, in turn, each
+    /// with a line of its own, in the one run. A scene measured again after
+    /// others shows what they left behind in `gpu_memory_mib`.
+    then: std::collections::VecDeque<String>,
+    /// The scene switched to, until it is the one shown.
+    awaiting: Option<crate::scenes::SceneId>,
+}
+
+/// `BRT_BENCH_THEN=megastructure-scifi,dragon-graveyard`: pack ids.
+fn then_scenes() -> std::collections::VecDeque<String> {
+    std::env::var("BRT_BENCH_THEN")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 impl Bench {
@@ -225,6 +249,8 @@ impl Bench {
                 dir.join("benchmark.jsonl").to_string_lossy().into_owned()
             }),
             summary: String::new(),
+            then: Default::default(),
+            awaiting: None,
         }
     }
 
@@ -864,6 +890,15 @@ fn run_bench(
     match &mut bench.phase {
         Phase::Loading => {
             let (readiness, loading) = ready;
+            // After a switch, the last scene's readiness is not the new one's:
+            // wait until the new scene is the one shown (its readiness rearmed).
+            if let Some(next) = bench.awaiting {
+                if crate::scenes::current() != next {
+                    return;
+                }
+                bench.awaiting = None;
+                return;
+            }
             if readiness.timed_out() && !bench.player {
                 // A measurement of a scene still loading would mean nothing.
                 error!("bench: {}", readiness.summary());
@@ -945,6 +980,7 @@ fn run_bench(
                     &denoiser_reasons,
                 );
                 let mut line = with_field(&line, "motion", json_str(bench.motion.name()));
+                line = with_field(&line, "scene", json_str(crate::scenes::current().name()));
                 if let Some(memory) = memory.field() {
                     line = with_field(&line, "gpu_memory_mib", memory);
                 }
@@ -1038,6 +1074,24 @@ fn run_bench(
                 }
                 tour.stop();
                 commands.insert_resource(BenchResult(text));
+            } else if let Some(next) = bench.then.pop_front() {
+                // The next scene of `BRT_BENCH_THEN`, measured the same way.
+                match crate::scenes::SceneId::from_name(&next) {
+                    Some(scene) => {
+                        info!("bench: switching to {next}");
+                        commands.insert_resource(crate::scenes::SceneChangeRequest(Some(scene)));
+                        bench.frames.clear();
+                        bench.shots_taken = 0;
+                        bench.awaiting = Some(scene);
+                        bench.phase = Phase::Loading;
+                        return;
+                    }
+                    None => {
+                        error!("bench: BRT_BENCH_THEN names no scene `{next}`");
+                        eprintln!("error: BRT_BENCH_THEN names no scene `{next}`");
+                        exit.write(AppExit::from_code(3));
+                    }
+                }
             } else {
                 exit.write(AppExit::Success);
             }
@@ -1502,6 +1556,7 @@ pub(crate) fn memory_json(
     if let Some(budget) = budget {
         fields.push(format!("\"used\":{}", mib(budget.used)));
         fields.push(format!("\"budget\":{}", mib(budget.budget)));
+        fields.push(format!("\"available\":{}", mib(budget.available)));
         fields.push(format!("\"source\":{}", json_str(budget.source)));
     }
     if let Some(usage) = usage {

@@ -106,6 +106,7 @@ fn parse_memory(value: &str) -> Option<u64> {
 /// Sets the largest side of a scene's texture: the side
 /// [`TEXTURE_LIMIT_ENV`] names, or [`texture_limit_for`] the GPU's memory
 /// (none where its memory is not known).
+#[cfg(feature = "packs")]
 fn set_texture_limit(app: &mut App, memory: Option<GpuLocalMemory>) {
     let Some(limit) = app.world().get_resource::<bevy_textures::TextureLimit>() else {
         return;
@@ -127,11 +128,16 @@ fn set_texture_limit(app: &mut App, memory: Option<GpuLocalMemory>) {
     }
 }
 
+/// Without the `packs` feature there are no scene textures to limit.
+#[cfg(not(feature = "packs"))]
+fn set_texture_limit(_app: &mut App, _memory: Option<GpuLocalMemory>) {}
+
 /// The largest side of a scene's texture, whatever the GPU's memory: a
 /// number of texels, or `off` for none.
 pub const TEXTURE_LIMIT_ENV: &str = "BEVY_RENDER_TARGETS_TEXTURE_LIMIT";
 
 /// `Some(None)`: no limit.
+#[cfg_attr(not(feature = "packs"), allow(dead_code))]
 fn parse_texture_limit(value: &str) -> Option<Option<u32>> {
     match value.trim().to_ascii_lowercase().as_str() {
         "off" | "none" | "full" | "0" => Some(None),

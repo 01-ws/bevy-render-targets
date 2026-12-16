@@ -47,7 +47,7 @@ use bevy::{
     },
 };
 use bevy_render_targets::{
-    GpuMemoryBudget, GpuMemoryGate, LightingReasons, LightingTechnique, ReadinessOutcome,
+    GpuMemoryGate, LightingReasons, LightingTechnique, ReadinessOutcome,
     RenderFeatures, RenderReadiness, RendererCapabilities, SolariDenoiserReasons, UpscalerReasons,
 };
 use serde_json::{Value, json};
@@ -433,7 +433,7 @@ struct Controls<'w, 's> {
     upscaler_reasons: Res<'w, UpscalerReasons>,
     /// What does not fit in the GPU's memory (`GpuMemoryGate`), and the memory.
     memory: Option<Res<'w, GpuMemoryGate>>,
-    gpu_memory: Option<Res<'w, GpuMemoryBudget>>,
+    gpu_memory: crate::bench::MemoryReading<'w>,
     mode: ResMut<'w, CameraMode>,
     shown_camera: ResMut<'w, ShownCamera>,
     knobs: Option<ResMut<'w, PerfKnobs>>,
@@ -1391,7 +1391,7 @@ fn capture_line(
         readings.adapter.as_deref(),
         view,
         &can_run,
-        controls.gpu_memory.as_deref(),
+        controls.gpu_memory.field(),
         window.windows.single().ok(),
     );
 
@@ -1484,7 +1484,7 @@ pub(crate) fn running_line(
     adapter: Option<&RenderAdapterInfo>,
     view: Option<(&RenderFeatures, Option<&Upscaling>, &Camera)>,
     can_run: &CanRun,
-    gpu_memory: Option<&GpuMemoryBudget>,
+    gpu_memory: Option<String>,
     window: Option<&Window>,
 ) -> String {
     let features = view.map(|(features, ..)| features);
@@ -1515,17 +1515,10 @@ pub(crate) fn running_line(
             extra.push(("ao_running", capture_plan::ao_name(features.ao).into()));
         }
     }
-    // The GPU memory as the line is written, and what does not fit in it.
-    if let Some(budget) = gpu_memory {
-        extra.push((
-            "gpu_memory_mib",
-            json!({
-                "used": budget.used >> 20,
-                "budget": budget.budget >> 20,
-                "available": budget.available >> 20,
-                "source": budget.source,
-            }),
-        ));
+    // The GPU memory as the line is written (what it goes to:
+    // `bench::memory_json`), and what does not fit in it.
+    if let Some(memory) = gpu_memory.and_then(|memory| serde_json::from_str::<Value>(&memory).ok()) {
+        extra.push(("gpu_memory_mib", memory));
     }
     if let Some(memory) = can_run.memory
         && !memory.refusals().is_empty()

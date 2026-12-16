@@ -1,0 +1,425 @@
+//! A scene file's meshes welded as they arrive: each vertex once.
+//!
+//! A glTF primitive often has a vertex of its own at every corner of every
+//! triangle, though most of them are the same vertex as a neighbour's: the
+//! same position, normal, tangent and texture coordinates to the bit. Such a
+//! mesh holds up to six times the vertices it needs, on the GPU and on the
+//! CPU (the meshes keep their CPU copy: Solari reads it). Welding keeps one of
+//! each and points the triangles at it, through indices of 16 bits where the
+//! vertices fit. It is exact: a vertex is merged only with one equal to it in
+//! every byte of every attribute, so nothing drawn changes.
+//!
+//! The second set of texture coordinates (`UV_1`) is dropped from a primitive
+//! whose material reads none of its textures with it, as the glTF says: an
+//! exporter writes it for every mesh that has a lightmap channel in the
+//! source. A primitive whose material does read it, or whose file says
+//! nothing (a mesh made in code), keeps it.
+//!
+//! Meshes with morph targets (which address the vertices by position in the
+//! list), and meshes made in code (no asset path), are left as they are.
+//!
+//! The welding runs in the main world once a mesh has arrived and before the
+//! render world first takes it ([`WeldSystems`], after Bevy's asset events in
+//! `PostUpdate`), so the GPU only ever gets the welded mesh. It does not mark
+//! the mesh changed. Many meshes arriving together are welded in parallel.
+
+use std::collections::hash_map::Entry;
+use std::collections::HashMap as StdHashMap;
+use std::sync::{Arc, RwLock};
+
+use bevy::asset::{AssetEventSystems, AssetPath, LoadContext};
+use bevy::gltf::{
+    extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
+    gltf, GltfAssetLabel, GltfLoaderSettings,
+};
+use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
+use bevy::platform::collections::HashSet;
+use bevy::prelude::*;
+use bevy::tasks::ComputeTaskPool;
+
+/// Welds a scene file's meshes as they arrive.
+pub struct MeshWeldPlugin;
+
+/// The system that welds, in `PostUpdate` after Bevy's asset events.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WeldSystems;
+
+impl Plugin for MeshWeldPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<WithoutSecondUv>()
+            .add_systems(PostUpdate, weld_arrivals.in_set(WeldSystems).after(AssetEventSystems));
+    }
+
+    fn finish(&self, app: &mut App) {
+        let without = app.world().resource::<WithoutSecondUv>().clone();
+        if let Some(handlers) = app.world().get_resource::<GltfExtensionHandlers>() {
+            handlers
+                .0
+                .write_blocking()
+                .push(Box::new(ReadUvUse(without)));
+        }
+    }
+}
+
+/// The primitives (by asset path, `file.gltf#Mesh3/Primitive0`) whose
+/// material reads no texture with the second texture coordinates.
+#[derive(Resource, Clone, Default)]
+pub struct WithoutSecondUv(Arc<RwLock<HashSet<AssetPath<'static>>>>);
+
+impl WithoutSecondUv {
+    fn contains(&self, path: &AssetPath<'static>) -> bool {
+        let set = self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.contains(path)
+    }
+}
+
+/// Reads off each glTF, as it starts loading, which primitives' materials
+/// read the second texture coordinates.
+#[derive(Clone)]
+struct ReadUvUse(WithoutSecondUv);
+
+impl GltfExtensionHandler for ReadUvUse {
+    fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
+        Box::new(self.clone())
+    }
+
+    fn on_root(
+        &mut self,
+        load_context: &mut LoadContext<'_>,
+        gltf: &gltf::Gltf,
+        _settings: &GltfLoaderSettings,
+    ) {
+        let file = load_context.path().clone();
+        let mut set = self.0 .0.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for mesh in gltf.meshes() {
+            for primitive in mesh.primitives() {
+                if material_reads_second_uv(&primitive.material()) {
+                    continue;
+                }
+                let label = GltfAssetLabel::Primitive {
+                    mesh: mesh.index(),
+                    primitive: primitive.index(),
+                };
+                set.insert(file.clone().with_label(label.to_string()));
+            }
+        }
+    }
+}
+
+/// Whether any texture of `material` is read with texture coordinates other
+/// than the first: a `texCoord` (or a texture transform's) of 1 or more on
+/// any of its textures, its extensions' among them.
+fn material_reads_second_uv(material: &gltf::Material<'_>) -> bool {
+    let info_uses = |coord: u32, transform: Option<gltf::texture::TextureTransform<'_>>| {
+        transform
+            .and_then(|transform| transform.tex_coord())
+            .unwrap_or(coord)
+            > 0
+    };
+    let pbr = material.pbr_metallic_roughness();
+    let typed = [
+        pbr.base_color_texture()
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+        pbr.metallic_roughness_texture()
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+        material
+            .emissive_texture()
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+        material.normal_texture().map(|normal| normal.tex_coord() > 0),
+        material.occlusion_texture().map(|occlusion| occlusion.tex_coord() > 0),
+        material
+            .transmission()
+            .and_then(|transmission| transmission.transmission_texture())
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+        material
+            .volume()
+            .and_then(|volume| volume.thickness_texture())
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+        material
+            .specular()
+            .and_then(|specular| specular.specular_texture())
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+        material
+            .specular()
+            .and_then(|specular| specular.specular_color_texture())
+            .map(|info| info_uses(info.tex_coord(), info.texture_transform())),
+    ];
+    if typed.into_iter().flatten().any(|reads| reads) {
+        return true;
+    }
+    material
+        .extensions()
+        .is_some_and(|extensions| extensions.values().any(json_reads_second_uv))
+}
+
+/// A `"texCoord"` of 1 or more anywhere in an extension's JSON.
+fn json_reads_second_uv(value: &gltf::json::Value) -> bool {
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        if let Some(object) = value.as_object() {
+            for (key, inner) in object {
+                if key == "texCoord" && inner.as_u64().is_some_and(|coord| coord > 0) {
+                    return true;
+                }
+                stack.push(inner);
+            }
+        } else if let Some(array) = value.as_array() {
+            stack.extend(array);
+        }
+    }
+    false
+}
+
+/// Welds the meshes that arrived this frame from a file.
+fn weld_arrivals(
+    mut events: MessageReader<AssetEvent<Mesh>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    assets: Res<AssetServer>,
+    without: Res<WithoutSecondUv>,
+) {
+    let arrived: Vec<AssetId<Mesh>> = events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Added { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if arrived.is_empty() {
+        return;
+    }
+    // Taken out of the assets to be welded in parallel, put back unmarked.
+    let mut taken: Vec<(AssetId<Mesh>, Mesh, bool)> = Vec::new();
+    for id in arrived {
+        let Some(path) = assets.get_path(id) else {
+            continue;
+        };
+        let Some(mesh) = meshes.get_mut_untracked(id) else {
+            continue;
+        };
+        let drop_uv1 = without.contains(&path.into_owned());
+        let placeholder = Mesh::new(mesh.primitive_topology(), mesh.asset_usage);
+        taken.push((id, std::mem::replace(mesh, placeholder), drop_uv1));
+    }
+    if taken.is_empty() {
+        return;
+    }
+    let before: usize = taken.iter().map(|(_, mesh, _)| mesh.count_vertices()).sum();
+    ComputeTaskPool::get().scope(|scope| {
+        for (_, mesh, drop_uv1) in taken.iter_mut() {
+            scope.spawn(async move {
+                if *drop_uv1 {
+                    mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
+                }
+                weld(mesh);
+            });
+        }
+    });
+    let after: usize = taken.iter().map(|(_, mesh, _)| mesh.count_vertices()).sum();
+    if after < before {
+        debug!(
+            "Meshes welded: {} meshes, {before} vertices -> {after}",
+            taken.len()
+        );
+    }
+    for (id, mesh, _) in taken {
+        if let Some(slot) = meshes.get_mut_untracked(id) {
+            *slot = mesh;
+        }
+    }
+}
+
+/// Welds `mesh`: each vertex once, its triangles through indices (16 bits
+/// where the vertices fit). Says whether it changed it. A mesh that is not a
+/// triangle list, has morph targets or has no vertex to merge is left as it
+/// is.
+pub fn weld(mesh: &mut Mesh) -> bool {
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList || mesh.has_morph_targets() {
+        return false;
+    }
+    let count = mesh.count_vertices();
+    if count == 0 {
+        return false;
+    }
+    let attributes: Vec<MeshVertexAttribute> =
+        mesh.attributes().map(|(attribute, _)| attribute.clone()).collect();
+    // Every attribute's bytes of a vertex, side by side: the vertex's key.
+    let mut stride = 0;
+    let mut sizes = Vec::with_capacity(attributes.len());
+    for attribute in &attributes {
+        let Some(values) = mesh.attribute(attribute.id) else {
+            return false;
+        };
+        if values.len() != count {
+            return false;
+        }
+        let size = values.get_bytes().len() / count;
+        sizes.push(size);
+        stride += size;
+    }
+    let mut keys = vec![0u8; count * stride];
+    let mut offset = 0;
+    for (attribute, size) in attributes.iter().zip(&sizes) {
+        let bytes = mesh.attribute(attribute.id).map(|values| values.get_bytes()).unwrap_or(&[]);
+        for vertex in 0..count {
+            let to = vertex * stride + offset;
+            keys[to..to + size].copy_from_slice(&bytes[vertex * size..(vertex + 1) * size]);
+        }
+        offset += size;
+    }
+    let mut first: StdHashMap<&[u8], u32> = StdHashMap::with_capacity(count);
+    let mut remap = Vec::with_capacity(count);
+    let mut kept: Vec<usize> = Vec::new();
+    for vertex in 0..count {
+        let key = &keys[vertex * stride..(vertex + 1) * stride];
+        match first.entry(key) {
+            Entry::Occupied(entry) => remap.push(*entry.get()),
+            Entry::Vacant(entry) => {
+                let index = kept.len() as u32;
+                entry.insert(index);
+                kept.push(vertex);
+                remap.push(index);
+            }
+        }
+    }
+    if kept.len() == count {
+        return false;
+    }
+    drop(first);
+    drop(keys);
+
+    // Every attribute gathered before anything changes: a kind of attribute
+    // this does not know leaves the mesh as it was.
+    let mut rebuilt = Vec::with_capacity(attributes.len());
+    for attribute in attributes {
+        let Some(values) = mesh.attribute(attribute.id).and_then(|values| gathered(values, &kept))
+        else {
+            return false;
+        };
+        rebuilt.push((attribute, values));
+    }
+    let indices: Vec<u32> = match mesh.indices() {
+        Some(indices) => indices.iter().map(|index| remap[index]).collect(),
+        None => remap,
+    };
+    for (attribute, values) in rebuilt {
+        mesh.insert_attribute(attribute, values);
+    }
+    mesh.insert_indices(if kept.len() <= u16::MAX as usize + 1 {
+        Indices::U16(indices.into_iter().map(|index| index as u16).collect())
+    } else {
+        Indices::U32(indices)
+    });
+    true
+}
+
+/// `values` of the vertices `kept`, in that order.
+fn gathered(values: &VertexAttributeValues, kept: &[usize]) -> Option<VertexAttributeValues> {
+    macro_rules! gather {
+        ($($variant:ident),* $(,)?) => {
+            match values {
+                $(VertexAttributeValues::$variant(list) => {
+                    VertexAttributeValues::$variant(kept.iter().map(|&at| list[at]).collect())
+                })*
+                #[allow(unreachable_patterns)]
+                _ => return None,
+            }
+        };
+    }
+    Some(gather!(
+        Uint8, Uint8x2, Uint8x4, Sint8, Sint8x2, Sint8x4, Unorm8, Unorm8x2, Unorm8x4, Snorm8,
+        Snorm8x2, Snorm8x4, Uint16, Uint16x2, Uint16x4, Sint16, Sint16x2, Sint16x4, Unorm16,
+        Unorm16x2, Unorm16x4, Snorm16, Snorm16x2, Snorm16x4, Float16, Float16x2, Float16x4,
+        Float32, Float32x2, Float32x3, Float32x4, Uint32, Uint32x2, Uint32x3, Uint32x4, Sint32,
+        Sint32x2, Sint32x3, Sint32x4, Float64,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::asset::RenderAssetUsages;
+
+    /// A quad as two triangles with a vertex of their own at each corner.
+    fn split_quad() -> Mesh {
+        let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let order = [0, 1, 2, 0, 2, 3];
+        let positions: Vec<[f32; 3]> = order.iter().map(|&at| corners[at]).collect();
+        let uvs: Vec<[f32; 2]> = order
+            .iter()
+            .map(|&at| [corners[at][0], corners[at][1]])
+            .collect();
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 6])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    }
+
+    fn triangles(mesh: &Mesh) -> Vec<[[f32; 3]; 3]> {
+        let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions");
+        };
+        let order: Vec<usize> = match mesh.indices() {
+            Some(indices) => indices.iter().collect(),
+            None => (0..positions.len()).collect(),
+        };
+        order
+            .chunks(3)
+            .map(|tri| [positions[tri[0]], positions[tri[1]], positions[tri[2]]])
+            .collect()
+    }
+
+    #[test]
+    fn a_split_quad_keeps_four_vertices_and_draws_the_same() {
+        let mut mesh = split_quad();
+        let before = triangles(&mesh);
+        assert!(weld(&mut mesh));
+        assert_eq!(mesh.count_vertices(), 4);
+        assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
+        assert_eq!(triangles(&mesh), before);
+    }
+
+    #[test]
+    fn vertices_that_differ_in_any_attribute_stay_apart() {
+        // A hard edge: the same corner with two normals.
+        let mut mesh = split_quad();
+        let mut normals = vec![[0.0f32, 0.0, 1.0]; 6];
+        normals[3] = [0.0, 1.0, 0.0];
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        assert!(weld(&mut mesh));
+        assert_eq!(mesh.count_vertices(), 5);
+    }
+
+    #[test]
+    fn an_indexed_mesh_keeps_its_triangles() {
+        let mut mesh = split_quad();
+        mesh.insert_indices(Indices::U32(vec![5, 4, 3, 2, 1, 0]));
+        let before = triangles(&mesh);
+        assert!(weld(&mut mesh));
+        assert_eq!(triangles(&mesh), before);
+    }
+
+    #[test]
+    fn a_welded_mesh_is_left_as_it_is() {
+        let mut mesh = split_quad();
+        weld(&mut mesh);
+        assert!(!weld(&mut mesh));
+    }
+
+    #[test]
+    fn only_a_material_that_reads_the_second_uv_keeps_it() {
+        let json = r#"{
+            "asset": {"version": "2.0"},
+            "images": [{"uri": "a.png"}],
+            "textures": [{"source": 0}],
+            "materials": [
+                {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+                {"occlusionTexture": {"index": 0, "texCoord": 1}},
+                {"extensions": {"KHR_materials_clearcoat": {"clearcoatTexture": {"index": 0, "texCoord": 1}}}}
+            ]
+        }"#;
+        let gltf = gltf::Gltf::from_slice(json.as_bytes()).unwrap();
+        let reads: Vec<bool> = gltf.materials().map(|m| material_reads_second_uv(&m)).collect();
+        assert_eq!(reads, vec![false, true, true]);
+    }
+}

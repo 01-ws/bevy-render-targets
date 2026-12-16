@@ -42,7 +42,7 @@ use bevy::{
     window::{Monitor, PrimaryMonitor, PrimaryWindow},
 };
 use bevy_render_targets::{
-    GpuMemoryBudget, GpuMemoryGate, LightingReasons, ReadinessOutcome, RenderFeatures,
+    GpuMemoryGate, LightingReasons, ReadinessOutcome, RenderFeatures,
     RenderReadiness, RenderSide, RendererCapabilities, SolariDenoiserReasons, UpscalerReasons,
 };
 use serde_json::{Map, Value, json};
@@ -1208,7 +1208,7 @@ struct Look<'w, 's> {
     lighting_reasons: Res<'w, LightingReasons>,
     denoisers: Res<'w, SolariDenoiserReasons>,
     memory: Option<Res<'w, GpuMemoryGate>>,
-    gpu_memory: Option<Res<'w, GpuMemoryBudget>>,
+    gpu_memory: crate::bench::MemoryReading<'w>,
     diagnostics: Res<'w, DiagnosticsStore>,
     adapter: Option<Res<'w, RenderAdapterInfo>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
@@ -1398,7 +1398,7 @@ impl Look<'_, '_> {
             self.adapter.as_deref(),
             view,
             &self.can_run(),
-            self.gpu_memory.as_deref(),
+            self.gpu_memory.field(),
             self.windows.single().ok(),
         );
         let mut report = match serde_json::from_str::<Value>(&line) {

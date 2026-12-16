@@ -168,8 +168,9 @@ With the budget the render world adds up its images and meshes from their
 descriptors (the bytes they need, not what the allocator rounded them to), and
 the main world gets `GpuMemoryUse { images, image_count, meshes, mesh_count }`.
 The rest of `used` is render targets, shadow maps, the probe, Solari's scene
-and the driver's own. A benchmark line carries all of it as `gpu_memory_mib`:
-`used`, `budget`, `source`, `images`, `meshes`, `rest`, `image_count`,
+and the driver's own. A benchmark line, a capture plan's line and the dev
+API's report carry all of it as `gpu_memory_mib`: `used`, `budget`,
+`available`, `source`, `images`, `meshes`, `rest`, `image_count`,
 `mesh_count` and `texture_limit`.
 
 Measured on an RTX 4090 before this work (alpha-0.2.0, default settings):
@@ -217,6 +218,19 @@ Other images: a menu card is kept at 800 across; terrain layers, rocks and
 plants are loaded for the CPU only, since the GPU gets the arrays and copies
 made from them; a scene without a `[probe]` keeps a 1-pixel cubemap; scene
 textures go to the GPU at most 256 MiB a frame (`RenderAssetBytesPerFrame`).
+
+## A scene's meshes
+
+A glTF primitive often has a vertex of its own at every corner of every
+triangle, most of them the same as a neighbour's. `bevy_render_targets::weld`
+welds every mesh that arrives from a file, in the main world before the render
+world first takes it (so the GPU only gets the welded mesh), many in parallel:
+each vertex equal in every byte of every attribute is kept once, and the
+triangles point at it through 16-bit indices where the vertices fit. It is
+exact; nothing drawn changes. The second texture coordinates (`UV_1`) are
+dropped from a primitive whose material, as the glTF says, reads none of its
+textures with them. Meshes with morph targets, and meshes made in code, are
+left as they are.
 
 
 ## In the demo
