@@ -884,7 +884,9 @@ mod tests {
         gate.running
             .insert(camera, (Setup::of(&taa, &runnable, None), output));
         // FSR 3.1 alone fits in 600 MiB less the margin; with Solari and
-        // frame generation the set does not, and Solari is named first.
+        // frame generation the set does not. Solari is taken whatever is free
+        // (it is never refused), so what is named is the first part after it
+        // that no longer fits: frame generation.
         gate.free = 600 * MIB;
         let fsr = RenderFeatures {
             upscaler: UpscalerTechnique::Fsr31,
@@ -892,10 +894,7 @@ mod tests {
         };
         assert!(gate.price(camera, &fsr, None).is_ok_and(|bytes| bytes > 0));
         let refusal = gate.price(camera, &solari, None).expect_err("too much");
-        assert_eq!(
-            refusal.change,
-            Change::Target(RenderTarget::Lighting(crate::LightingTechnique::Solari))
-        );
+        assert_eq!(refusal.change, Change::Target(RenderTarget::FrameGeneration));
         assert!(refusal.reason.starts_with("needs about"), "{refusal}");
         // A camera the gate has not seen is not priced.
         let other = Entity::from_raw_u32(8).expect("an entity");

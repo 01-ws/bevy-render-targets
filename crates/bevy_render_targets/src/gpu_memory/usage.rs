@@ -30,9 +30,10 @@ pub struct GpuMemoryUse {
     /// seen to take off on the GPU.
     pub mesh_vertices: u64,
     /// The buffers Bevy's mesh allocator holds the meshes in (its slabs),
-    /// all of them: what is in use and what is not. A slab grows and does
-    /// not shrink, and is let go only when nothing is left in it, so this is
-    /// at least `meshes`, and what it is more is room held for nothing.
+    /// all of them: what is in use and what is not. A slab grows as meshes
+    /// come, shrinks again once most of it is freed (CHALLENGES.md P27) and is
+    /// let go when nothing is left in it, so this is at least `meshes`, and
+    /// what it is more is room held for what may come.
     pub mesh_buffers: u64,
     pub mesh_slabs: u32,
 }

@@ -14,10 +14,12 @@
 //!    fits in what is free less the margin; otherwise it is refused. Switching
 //!    something off is always taken.
 //! 3. Every other choice a settings menu could make from there (each
-//!    upscaler, Solari, each denoiser, each quality, frame generation) is
-//!    priced the same way; one that does not fit is not offered.
+//!    upscaler, each denoiser, each quality, frame generation) is priced the
+//!    same way; one that does not fit is not offered.
 //!
-//! What runs is never refused: its memory is spent already.
+//! What runs is never refused: its memory is spent already. Solari is never
+//! refused or left out of a menu either, on any GPU that can trace rays: it is
+//! taken whatever is free, and its cost is counted against the parts after it.
 
 use bevy::prelude::*;
 
@@ -396,7 +398,11 @@ pub(crate) fn decide(
         }
         let need = bytes(&candidate) - bytes(&planned);
         match switched_on(part, &requested) {
-            Some(change) if !fits(need, free, margin_for(change)) => {
+            // Solari is taken whatever is free: which lighting a game runs is
+            // its developer's and its player's choice where the GPU can trace
+            // rays. Its cost is still counted, so what comes after it is priced
+            // against what is left.
+            Some(change) if part != Part::Solari && !fits(need, free, margin_for(change)) => {
                 match part {
                     Part::Solari => effective.lighting = LightingTechnique::Raster,
                     Part::Denoiser => effective.solari_denoiser = SolariDenoiser::None,
@@ -429,6 +435,10 @@ pub(crate) fn decide(
         let Some(part) = part_of(change) else {
             continue;
         };
+        // Solari is always offered (see the walk above).
+        if part == Part::Solari {
+            continue;
+        }
         let held = if matches!(change, Change::Quality(_)) {
             None
         } else {
@@ -675,16 +685,46 @@ mod tests {
     #[test]
     fn a_menu_is_not_offered_what_does_not_fit_and_is_once_it_does() {
         let taa = RenderFeatures::default();
-        let small = decide_for(&taa, &taa, 600 * MIB);
-        // Solari needs more than a GB at 1920x1200; FSR 3.1 is small.
-        assert!(refused(&small, SOLARI).is_some());
+        let small = decide_for(&taa, &taa, 400 * MIB);
+        // XeSS needs about 300 MiB at 1920x1200 over the margin; FSR 3.1 is
+        // small. Solari, which needs more than a GB, is offered all the same.
+        assert!(refused(&small, XESS).is_some_and(|refused| !refused.requested));
         assert!(refused(
             &small,
             Change::Target(RenderTarget::Upscaler(UpscalerTechnique::Fsr31))
         )
         .is_none());
+        assert!(refused(&small, SOLARI).is_none());
         let large = decide_for(&taa, &taa, 4 * GIB);
         assert!(large.refused.is_empty(), "{:?}", large.refused);
+    }
+
+    #[test]
+    fn solari_is_taken_and_offered_whatever_is_free() {
+        let taa = RenderFeatures::default();
+        let solari = RenderFeatures {
+            lighting: LightingTechnique::Solari,
+            ..default()
+        };
+        // Asked for with nothing free: taken, its cost counted.
+        let decision = decide_for(&taa, &solari, 0);
+        assert!(refused(&decision, SOLARI).is_none());
+        assert!(decision.planned.solari);
+        assert!(decision.taken > 0);
+        // Offered to a menu with nothing free.
+        assert!(refused(&decide_for(&taa, &taa, 0), SOLARI).is_none());
+        // What comes after it is priced against what is left: XeSS asked for
+        // with Solari, in room for Solari and the margin only, is refused.
+        let solari_xess = RenderFeatures {
+            lighting: LightingTechnique::Solari,
+            upscaler: UpscalerTechnique::Xess,
+            ..default()
+        };
+        let cost = |features: &RenderFeatures| Setup::of(features, &everything(), None).bytes(WUXGA);
+        let room_for_solari = cost(&solari) - cost(&taa) + 256 * MIB + 16 * MIB;
+        let decision = decide_for(&taa, &solari_xess, room_for_solari);
+        assert!(decision.planned.solari);
+        assert!(refused(&decision, XESS).is_some_and(|refused| refused.requested));
     }
 
     #[test]

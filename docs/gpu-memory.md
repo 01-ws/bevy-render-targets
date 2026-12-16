@@ -104,9 +104,16 @@ camera:
    something off is always taken. Two requests at once (start-up) share the
    room: the second sees what the first took.
 3. **The menu**: every other choice a menu could make from there (each
-   upscaler, Solari, each denoiser, each quality, frame generation) is priced
-   the same way. One that does not fit is not offered.
+   upscaler, each denoiser, each quality, frame generation) is priced the
+   same way. One that does not fit is not offered.
 4. What runs is never refused: its memory is spent.
+5. **Solari is never refused or left out of a menu** on a GPU that can trace
+   rays (since 16 December 2026): which lighting runs is the developer's and
+   the player's choice, not the gate's. It is taken whatever is free, and its
+   cost is counted, so the parts after it (its denoiser, an upscaler) are
+   priced against what is left. Where it does not fit, what fails is to be
+   found and fixed where it fails: the out-of-memory quit below is what that
+   used to be, before textures were sized from the GPU's memory.
 
 - **Margin**: `max(256 MiB, 10% of the budget)`, 380 MiB on a 3.7 GB budget.
 - **Reserved**: what was switched on in the last 8 s, on top of the driver's
@@ -130,7 +137,7 @@ Logs, once per change of state:
 
 - `WARN GPU memory: XeSS refused: needs about 0.3 GB of GPU memory; 0.1 GB free`
   (a camera asks for it),
-- `INFO GPU memory: Solari not offered: needs about 1.1 GB of GPU memory; 0.3 GB free`
+- `INFO GPU memory: SVGF not offered: needs about 0.1 GB of GPU memory; 0.0 GB free`
   (a menu could choose it),
 - `INFO GPU memory: XeSS fits again (0.6 GB free)`.
 

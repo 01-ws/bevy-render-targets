@@ -198,8 +198,8 @@ The answer comes three frames later, with the state then:
 ```json
 {
   "applied": false,
-  "set": { "lighting": "solari" },
-  "refused": "Solari: needs about 1.6 GB of GPU memory; 0.4 GB free",
+  "set": { "upscaler": "xess" },
+  "refused": "XeSS: needs about 0.3 GB of GPU memory; 0.1 GB free",
   "state": { "...": "..." }
 }
 ```
