@@ -327,6 +327,39 @@ a scene's meshes fill slabs of their own that go with the scene, a mesh
 larger than that gets a buffer of its own, and drawing is batched per slab.
 
 
+
+A terrain's ground (`bevy_terrain2`) is made in code from its heightmap, in
+chunks, each at the level of detail its distance asks for. A chunk is built
+only at the level drawn, the nearest chunks first and at most 64 a frame, and
+the mesh it had goes when it changes level: every level of every chunk was
+held before, 18,816 meshes for Atompunk Factory's 4,704 chunks. Atompunk
+Factory held to 4 GB (RTX 4090, Vulkan): meshes 721 -> 203 MiB, mesh buffers
+731 -> 219 MiB, vertices 11.2 M -> 3.8 M.
+
+## Shadow maps
+
+Bevy draws a spot light's shadow map as a layer of the directional lights'
+shadow texture array, at the sun's size (16 MiB at 2048), and a point light's
+as a cubemap: every lamp with shadows in view holds its share, lit or not.
+`gpu_memory::shadows` keeps each pack lamp's author's wish (`ShadowWish`) and,
+twice a second, gives shadow maps to the lamps that wish for them in order of
+what they bring to the view (lit, in reach of the view, intensity over
+distance squared), while they fit a sixteenth of the GPU's budget less the
+sun's cascades; none under Solari, which traces them. A GPU with room keeps
+every shadow its author gave. Atompunk Factory by day, held to 4 GB: its 26
+night-only street lamps had taken 416 MiB of shadow layers; shadow maps 464 ->
+48 MiB, in use 2911 -> 2469 MiB, 59 -> 141 fps, the picture the same.
+
+## Terrain layers
+
+A terrain's layers (colour, normal and data maps, tiled every few metres) are
+three texture arrays. They are stacked at the next power of two over the
+pixels one repeat covers from the viewer's height above the ground (no less
+than 256, never over the authored size), and stacked again when that changes:
+larger at once when the viewer comes down to the ground, smaller when they are
+two sizes over what is needed. Atompunk Factory's 2048 layers are held at 1024
+from eye height: images 1606 -> 1364 MiB.
+
 ## In the demo
 
 - The Graphics menu starts with a line: `GPU memory: 3.1 of 3.7 GB used`,
