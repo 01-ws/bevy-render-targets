@@ -156,7 +156,7 @@ technique, which are primary wherever they stand.
 | SVGF patent note | Open decision before a release (`solari-denoising.md`). |
 | HBAO patent note | Open decision, US 8,878,849 B2 (`demo.md`, "HBAO"). |
 | macOS notarisation | The bundle is signed ad hoc. Notarisation needs a Developer ID identity; the process is documented in `shipping.md` and has not been run. |
-| Pack hosting | Official packs are signed (sealed) and too large for the repository; none is hosted. Until a CDN serves them they are placed into `packs/<id>/` by hand. |
+| Pack hosting | Official packs are signed (sealed) and too large for the repository; none is hosted. Until a CDN serves them they are placed into `packs/<id>/` by hand. The publication of the 17 packs at 0.2.0 (never released) and its prepared textures (15 GB of Basis encodes) were moved out of `dist/cdn/` on 2026-12-16 while `develop` is worked on; move them back there before publishing, or every texture is encoded again. |
 | The package | Not rebuilt since the scenes became packs: what it contains, its size and its names (`dist/brt-demo`) are those of the old product. |
 | Hardware-recommended presets | Deferred on 2026-12-06. Requires a per-GPU default-benchmark table with one upscaler row per GPU. |
 
