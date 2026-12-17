@@ -46,19 +46,27 @@ manifest.
 ## Near term
 
 **Load Jackdaw-authored scenes (update required).** A shipped scene is authored in
-Jackdaw ([authoring.md](authoring.md)): its pack holds `scene.bsn` and a `library/` of
-one glTF a unique asset, and its `[[file]]` names the `.bsn`. This repository loads
-each `[[file]]` as a glTF (`packs://<id>/<file>#Scene0`), so it does not draw such a
-pack yet. It needs:
+Jackdaw ([authoring.md](authoring.md)) as the Jackdaw project's own content, and
+bevy-ship packs it (since 2026-12-16): the pack holds the scene,
+`scenes/<level>.bsn`, and every file it uses, as they sit under the project's
+`assets/`: `models/<level>/<asset>.gltf` (one a unique asset),
+`materials/<level>/<name>.material.bsn` (Jackdaw material assets, Bevy's
+`StandardMaterial`) and `textures/<level>/` (Basis UASTC once prepared). Its
+`pack.toml` has the id, name and version and one `[[file]]`, the scene; none of the
+scene tables. This repository loads each `[[file]]` as a glTF
+(`packs://<id>/<file>#Scene0`), so it does not draw such a pack yet. It needs:
 
 - the `.bsn` read as the pack's scene (Jackdaw's runtime loader or Bevy's own scene
-  reader), its `GltfSource` paths (`<id>/library/<asset>.gltf`) resolved in the packs
-  source;
+  reader), with its paths (`models/...`, `materials/...`, from the asset root)
+  resolved inside the pack;
+- `GltfSource` placements, and `MaterialOverrides` putting each glTF material name's
+  material asset (`.material.bsn`) on the placed model's parts;
 - Jackdaw's `Environment` (exposure, fog, sky, ambient) and Bevy's lights in the scene
-  honoured beside the manifest's `[view]`, `[effects]`, `[sun]` and `[[light]]`, with one
-  of each kept as the source;
-- the terrain, scatter, water and decals that `pack.toml` still carries, until each has
-  a component in the scene.
+  taken as the scene's view, effects, sun and lights, in place of the manifest's
+  `[view]`, `[effects]`, `[sun]` and `[[light]]`;
+- the terrain, scatter, water and decals, which reach a Jackdaw scene only as markers
+  carrying their Unreal data (`Markers/<kind>`, `CustomProperties`), until each has a
+  component in the scene.
 
 **Compare with Jackdaw's render of the same scene.** Jackdaw draws a Jackdaw scene with
 stock Bevy (glTF PBR, its `Environment`, no streaming): Dragon Graveyard, the first scene
@@ -70,8 +78,14 @@ lights (drawn as point lights in Jackdaw), shadow cascades and the shadow budget
 `[[material]]` extras (detail normals), texture formats and mips (Basis UASTC,
 streaming), render layers, and frame time and GPU memory.
 
-Until then `blender-to-bevy` writes a scene either way: `PACK_SCENE=gltf` (one baked
-`scene.gltf`, what this repository reads today) or `PACK_SCENE=jackdaw`.
+Until then `blender-to-bevy` writes a scene either way: into a Jackdaw project (the
+default), or with `PACK_SCENE=gltf` into a pack folder with one baked `scene.gltf`,
+what this repository reads today.
+
+**Depend on bevy-ship.** `bevy_render_packs` and `brt-pack` are this repository's own
+copy of the packing code that moved to bevy-ship, which has gone on since (packs made
+from a Jackdaw scene, textures named by material assets prepared). Depend on bevy-ship
+and drop the copy; rename the publisher's files and `BRT_*` variables with it.
 
 ## Status
 

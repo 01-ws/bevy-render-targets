@@ -590,7 +590,7 @@ fn parse_memory_hints(value: Option<&str>) -> bevy::render::settings::MemoryHint
             },
             None => {
                 bevy::log::warn!(
-                    "BEVY_RENDER_TARGETS_MEMORY_HINTS={value:?} is not performance, memory or                      manual:<MiB>; using memory"
+                    "BEVY_RENDER_TARGETS_MEMORY_HINTS={value:?} is not performance, memory or manual:<MiB>; using memory"
                 );
                 Hints::MemoryUsage
             }

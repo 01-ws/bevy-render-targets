@@ -741,9 +741,12 @@ fn settle_from(
     if !(settle.stable_threshold.is_finite() && settle.stable_threshold > 0.0) {
         errors.push("settle stable_threshold must be more than 0".into());
     }
-    match errors.pop() {
-        Some(error) => Err(error),
-        None => Ok(settle),
+    if errors.is_empty() {
+        Ok(settle)
+    } else {
+        // Every mistake at once, as the top-level checks do: one run per
+        // typo is what the file format promises to avoid.
+        Err(errors.join("; "))
     }
 }
 
@@ -1374,6 +1377,10 @@ mod tests {
         );
         assert!(error("[[step]]\ncapture = { name = \"a\", frames = 0 }").contains("at least 1"));
         assert!(error("[[step]]\nsettle = { seconds = -1.0 }").contains("0 or more"));
+        // Both mistakes at once: a settle is not checked one error per run.
+        let both = error("[[step]]\nsettle = { seconds = -1.0, stable_threshold = 0.0 }");
+        assert!(both.contains("0 or more"), "{both}");
+        assert!(both.contains("stable_threshold"), "{both}");
         assert!(
             error("[[step]]\nsettle = { seconds = 5.0, max_seconds = 2.0 }")
                 .contains("max_seconds")
